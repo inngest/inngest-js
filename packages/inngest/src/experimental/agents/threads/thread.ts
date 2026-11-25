@@ -392,11 +392,6 @@ export const wakingEvent = <
 };
 
 /**
- * What a thread sends its loop to watch for an event, or to stop.
- */
-export const threadListenEvent = "agent/thread.listen";
-
-/**
  * A subscription a thread holds because the agent asked for it while it ran.
  */
 export interface ThreadListen {

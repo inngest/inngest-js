@@ -20,7 +20,9 @@ export const createLoopWiring = (options: {
   /**
    * The handler's own inbox.
    */
-  inbox: { take: () => Promise<AgentEvent[] | null | undefined> };
+  inbox: {
+    take: (options: { timeout: 0 }) => Promise<AgentEvent[] | null | undefined>;
+  };
 
   limits: LimitState;
 
@@ -51,9 +53,11 @@ export const createLoopWiring = (options: {
     history,
     async drain() {
       // The handler's inbox. The run's trigger is the handler's to give.
-      const taken = ((await inbox.take()) ?? []).filter((event) => {
-        return !triggerId || event.id !== triggerId;
-      });
+      const taken = ((await inbox.take({ timeout: 0 })) ?? []).filter(
+        (event) => {
+          return !triggerId || event.id !== triggerId;
+        },
+      );
 
       // An answer is shown once; a second or late one is dropped.
       return taken.filter((event) => {

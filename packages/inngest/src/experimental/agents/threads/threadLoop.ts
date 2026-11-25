@@ -11,8 +11,16 @@
 
 import type { Inngest } from "../../../components/Inngest.ts";
 import type { InngestFunction } from "../../../components/InngestFunction.ts";
-import type { BatchOptions, Inbox } from "../../../components/inbox/Inbox.ts";
+import type {
+  BatchOptions,
+  Inbox,
+  ReadOptions,
+  ReadTimeout,
+} from "../../../components/inbox/Inbox.ts";
 import { createLoop } from "../../../components/LoopFunction.ts";
+import { internalEvents } from "../../../helpers/consts.ts";
+import { finishedOf, summarize } from "../agent/recovery.ts";
+import type { ThreadListen } from "./thread.ts";
 
 /**
  * What an agent run sends its thread: entries of its own to keep, and how far
@@ -44,6 +52,16 @@ export type ThreadEntry = {
   own?: true;
 };
 
+/**
+ * What an agent run sends its thread to watch for an event, or to stop.
+ */
+export const threadListenEvent = "agent/thread.listen";
+
+/**
+ * What tells the sender of a message how the run that took it ended.
+ */
+const messageResultEvent = "agent/message.result";
+
 export type ThreadState = {
   log: ThreadEntry[];
 
@@ -51,6 +69,12 @@ export type ThreadState = {
    * The `seq` up to which the agent's runs have read.
    */
   taken: number;
+
+  /**
+   * The `seq` up to which every sender that waits has been told how the run
+   * that took its message ended.
+   */
+  settled?: number;
 
   /**
    * The IDs of the events appended most recently, so an event that arrives
@@ -64,6 +88,38 @@ export type ThreadAppendData = {
   thread: string;
   entries?: { name: string; data: unknown }[];
   taken?: number;
+};
+
+export type ThreadListenData = {
+  agent: string;
+  thread: string;
+  listen: ThreadListen;
+  remove?: boolean;
+};
+
+/**
+ * The subscription ID of a listen: the same event and filter give the same ID,
+ * so a second listen replaces the first and a drop finds it.
+ */
+const listenId = (asked: ThreadListen): string => {
+  return `listen:${asked.event}:${asked.if ?? ""}`
+    .replace(/[^a-zA-Z0-9:._-]/g, "_")
+    .slice(0, 200);
+};
+
+/**
+ * Whether the sender of an entry waits to hear how the run that took it ended.
+ */
+const awaitsResult = (
+  entry: ThreadEntry,
+): entry is ThreadEntry & {
+  id: string;
+} => {
+  return (
+    !entry.own &&
+    entry.name === "agent/message" &&
+    entry.id?.startsWith("msg:") === true
+  );
 };
 
 const seenKept = 200;
@@ -122,6 +178,7 @@ export const createThreadLoop = (
   },
 ) => {
   const ref = `${client.id}/${options.agentId}`;
+  const own = `event.data.agent == "${ref}"`;
 
   return createLoop(
     client,
@@ -130,15 +187,52 @@ export const createThreadLoop = (
       retries: 3,
       triggers: [
         ...options.triggers,
-        { event: threadAppendEvent, if: `event.data.agent == "${ref}"` },
+        { event: threadAppendEvent, if: own },
+        { event: threadListenEvent, if: own },
+
+        // How each of the agent's runs ended, whichever way it ended.
+        {
+          event: internalEvents.FunctionFinished,
+          if: `event.data.function_id == "${client.id}-${options.agentId}"`,
+        },
       ],
-      key: options.key,
+
+      // A run's ending carries the poke that started the run.
+      key: `event.name == "${internalEvents.FunctionFinished}" ? event.data.event.data.thread : (${options.key})`,
       state: { log: [], taken: 0, seen: [] } as ThreadState,
     },
     async ({ event, input, state, step, loop }) => {
       const append = (entry: Omit<ThreadEntry, "seq">) => {
         state.log.push({ ...entry, seq: (state.log.at(-1)?.seq ?? 0) + 1 });
       };
+
+      const arrive = (arrived: {
+        id?: string;
+        name: string;
+        data?: unknown;
+        ts?: number;
+      }) => {
+        if (arrived.id && state.seen.includes(arrived.id)) {
+          return;
+        }
+
+        append({
+          ...(arrived.id && { id: arrived.id }),
+          name: arrived.name,
+          data: arrived.data,
+          ts: arrived.ts ?? 0,
+        });
+
+        if (arrived.id) {
+          state.seen = [...state.seen, arrived.id].slice(-seenKept);
+        }
+      };
+
+      if (input.kind === "subscription" && input.id) {
+        for (const message of (await loop.inbox(input.id).take()) ?? []) {
+          arrive(message);
+        }
+      }
 
       if (input.kind === "event") {
         const arrived = event as {
@@ -158,17 +252,63 @@ export const createThreadLoop = (
           if (typeof data.taken === "number") {
             state.taken = Math.max(state.taken, data.taken);
           }
-        } else if (!arrived.id || !state.seen.includes(arrived.id)) {
-          append({
-            ...(arrived.id && { id: arrived.id }),
-            name: arrived.name,
-            data: arrived.data,
-            ts: arrived.ts ?? 0,
-          });
+        } else if (arrived.name === threadListenEvent) {
+          const { listen, remove } = arrived.data as ThreadListenData;
 
-          if (arrived.id) {
-            state.seen = [...state.seen, arrived.id].slice(-seenKept);
+          if (remove) {
+            loop.unsubscribe(listenId(listen));
+          } else {
+            loop.subscribe(listenId(listen), {
+              event: listen.event,
+              ...(listen.if && { if: listen.if }),
+            });
           }
+        } else if (arrived.name === internalEvents.FunctionFinished) {
+          const data = arrived.data as Record<string, unknown>;
+          const finished = finishedOf(data);
+          const settled = state.settled ?? 0;
+
+          if (finished.status !== "completed") {
+            // A run that did not complete told nobody. What it had read is
+            // past `settled`; one that ended before it said how far it read
+            // held at least the oldest unread entry, which is not offered to
+            // another run: a message that fails every run would wake one
+            // forever.
+            if (state.taken <= settled) {
+              state.taken = unreadOf(state, state.taken)[0]?.seq ?? state.taken;
+            }
+
+            const told = state.log
+              .filter((entry) => {
+                return entry.seq > settled && entry.seq <= state.taken;
+              })
+              .filter(awaitsResult);
+
+            if (told.length > 0) {
+              await step.sendEvent(
+                "results",
+                told.map((entry) => {
+                  return {
+                    name: messageResultEvent,
+                    data: {
+                      id: entry.id,
+                      run_id: String(data.run_id ?? ""),
+                      ...(finished.status === "failed"
+                        ? {
+                            status: "failed",
+                            error: summarize(finished.error?.message),
+                          }
+                        : { status: "stopped" }),
+                    },
+                  };
+                }),
+              );
+            }
+          }
+
+          state.settled = state.taken;
+        } else {
+          arrive(arrived);
         }
       }
 
@@ -176,9 +316,9 @@ export const createThreadLoop = (
         return;
       }
 
-      // The poke is skipped when a run is live, and a run can end just before
-      // an arrival it never read. The wake pokes again until `taken` catches
-      // up, so the entry is read late and never lost.
+      // The poke is skipped when a run is live, and wakes one that waits on
+      // its inbox. A run can end just before an arrival it never read: its
+      // ending pokes again, and so does the wake, until `taken` catches up.
       await step.sendEvent("poke", {
         name: threadPokeEvent,
         data: { agent: ref, thread: input.key },
@@ -224,8 +364,9 @@ export const pullThread = async (
  * holds unread and pulls the log only when it holds nothing, so the run never
  * subscribes to anything.
  *
- * No read waits: with nothing unread, `take()` and `next()` return `null`
- * whatever the timeout, and `batches()` and `for await` end.
+ * A read with nothing unread waits for the thread's next poke and pulls again,
+ * up to its `timeout`, and returns `null` when that passes. A `timeout` of `0`
+ * never waits.
  */
 export const pulledInbox = <TMessage>(source: {
   /**
@@ -238,6 +379,11 @@ export const pulledInbox = <TMessage>(source: {
    * entries when the run replays.
    */
   read: () => Promise<ThreadEntry[]>;
+
+  /**
+   * Waits for the thread's next poke. `false` when `timeout` passed first.
+   */
+  wait: (timeout: ReadTimeout | undefined, taken: number) => Promise<boolean>;
 
   /**
    * An entry as the handler sees it, or `undefined` to drop it.
@@ -270,7 +416,7 @@ export const pulledInbox = <TMessage>(source: {
 
   const filled = hold(source.first);
 
-  const take = async (options?: BatchOptions) => {
+  const take = async (options?: BatchOptions & Partial<ReadOptions>) => {
     await filled;
 
     if (closed) {
@@ -278,6 +424,16 @@ export const pulledInbox = <TMessage>(source: {
     }
 
     if (held.length === 0) {
+      await hold(await source.read());
+    }
+
+    // One wait: a poke that brings nothing this run can use (a dropped
+    // entry) reads as a timeout.
+    if (
+      held.length === 0 &&
+      options?.timeout !== 0 &&
+      (await source.wait(options?.timeout, pulled))
+    ) {
       await hold(await source.read());
     }
 
@@ -293,8 +449,8 @@ export const pulledInbox = <TMessage>(source: {
       : null;
   };
 
-  const next = async () => {
-    const batch = await take({ max: 1 });
+  const next = async (options?: ReadOptions) => {
+    const batch = await take({ ...options, max: 1 });
 
     return batch ? batch[0] : batch;
   };
@@ -302,7 +458,7 @@ export const pulledInbox = <TMessage>(source: {
   const inbox = {
     take,
     next,
-    async *batches(options?: BatchOptions) {
+    async *batches(options?: BatchOptions & Partial<ReadOptions>) {
       for (
         let batch = await take(options);
         batch;

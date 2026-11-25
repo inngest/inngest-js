@@ -28,7 +28,10 @@ import {
   internalLoggerSymbol,
 } from "../../../components/Inngest.ts";
 import type { InngestFunction } from "../../../components/InngestFunction.ts";
-import type { UntypedInboxMessage } from "../../../components/inbox/Inbox.ts";
+import type {
+  ReadTimeout,
+  UntypedInboxMessage,
+} from "../../../components/inbox/Inbox.ts";
 import { NonRetriableError } from "../../../components/NonRetriableError.ts";
 import type { SourceLocation } from "../../../components/sandbox/callSite.ts";
 import {
@@ -103,7 +106,6 @@ import {
   reservedListenEvent,
   type ThreadListen,
   threadHandle,
-  threadListenEvent,
   threadSessions,
 } from "../threads/thread.ts";
 import {
@@ -113,6 +115,7 @@ import {
   type ThreadAppendData,
   type ThreadEntry,
   threadAppendEvent,
+  threadListenEvent,
   threadPokeEvent,
   unreadOf,
 } from "../threads/threadLoop.ts";
@@ -230,7 +233,7 @@ const defaultModelBody: AgentBody<{ model: AgentModel }> = async ({
 }) => {
   let answer: unknown;
 
-  for await (const batch of inbox.batches()) {
+  for await (const batch of inbox.batches({ timeout: 0 })) {
     const result = await loop(batch);
 
     answer = result.text;
@@ -640,6 +643,38 @@ export function createAgentFunction(
           };
         };
 
+        // A read that found nothing waits for the thread's next poke. The run
+        // first says how far it has read, so the thread stops poking for what
+        // the run already holds.
+        let waits = 0;
+        const wait = async (
+          timeout: ReadTimeout | undefined,
+          read: number,
+        ): Promise<boolean> => {
+          const n = waits++;
+
+          if (read > appended) {
+            appended = read;
+
+            await step.sendEvent(`thread:wait:${n}:taken`, {
+              name: threadAppendEvent,
+              data: {
+                agent: ref,
+                thread: threadKey,
+                taken: read,
+              } satisfies ThreadAppendData,
+            });
+          }
+
+          const poke = await step.waitForEvent(`thread:wait:${n}`, {
+            event: threadPokeEvent,
+            if: `async.data.agent == ${quote(ref)} && async.data.thread == ${quote(threadKey)}`,
+            timeout: timeout ?? "365d",
+          });
+
+          return poke !== null;
+        };
+
         // The grant a start carries, checked: a start that claims a starter
         // but has no valid grant fails for good, so limits, report routes and
         // lends only come from a signed grant.
@@ -914,7 +949,12 @@ export function createAgentFunction(
           return unwrapped as unknown as AgentMessage;
         };
 
-        const { inbox, taken } = pulledInbox({ first: unread, read, present });
+        const { inbox, taken } = pulledInbox({
+          first: unread,
+          read,
+          wait,
+          present,
+        });
 
         // What the run owes: the reports its start event carries, and which of
         // them it has sent.
@@ -975,9 +1015,8 @@ export function createAgentFunction(
           },
         });
 
-        // Asks the thread to watch for an event, or to stop.
-        // TODO: the loop does not take this event until `loop.subscribe()`
-        // exists, so nothing is watched yet.
+        // Asks the thread to watch for an event, or to stop. The thread's
+        // loop subscribes, and what matches reaches the log like any arrival.
         let listens = 0;
         const listen = async (asked: ThreadListen, remove?: boolean) => {
           await step.sendEvent(`thread:listen:${listens++}`, {
@@ -1208,7 +1247,8 @@ export function createAgentFunction(
 
           // The run tells its thread how far it read, when no turn already
           // did, and tells each sender that waits how it ended. A run that
-          // fails sends neither: the thread pokes again for what it left.
+          // fails or is cancelled sends neither: its thread hears how it ended
+          // and tells them.
           const read = taken();
           const closing = [
             ...(read > appended ? [appendEvent()] : []),
