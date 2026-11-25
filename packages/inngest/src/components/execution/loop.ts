@@ -87,6 +87,46 @@ export interface LoopSubscribeOptions {
 }
 
 /**
+ * an event a subscription matched, as the loop reads it from the inbox.
+ */
+export interface LoopInboxMessage {
+  id?: string;
+  name: string;
+  // biome-ignore lint/suspicious/noExplicitAny: the event is not typed here
+  data?: any;
+  ts?: number;
+  v?: string;
+}
+
+/**
+ * the inbox of one subscription.  the server keeps the events a
+ * subscription matched, at most 100, across the runs of the instance.  a
+ * read never waits: it takes what the inbox holds now.  each read is one
+ * step, so a replay of the run returns the same events.
+ */
+export interface LoopInbox {
+  /**
+   * takes up to `max` events from the head of the inbox, or all of them.
+   * returns null when the inbox is empty, never an empty array.
+   */
+  take(options?: { max?: number }): Promise<LoopInboxMessage[] | null>;
+
+  /**
+   * takes the oldest event, or null when the inbox is empty.
+   */
+  next(): Promise<LoopInboxMessage | null>;
+}
+
+/**
+ * reads the inbox of a subscription through one step op.  the engine sets
+ * it, because the step tools live there.
+ */
+export type LoopInboxReader = (
+  stepId: string,
+  opts: { id: string; max?: number },
+) => Promise<unknown>;
+
+/**
  * the calls an fsm handler makes to say what happens after the run.  the
  * calls are collected during the run and sent once, when the handler
  * returns.  a handler that throws sends none of them.
@@ -113,9 +153,17 @@ export interface LoopTools extends FSMTools {
   /**
    * runs the instance again when an event matches.  that run has `input.kind`
    * set to "subscription" and `input.id` set to `id`.  the last call for an
-   * id in a run wins.
+   * id in a run wins, and a call for an id the instance already has replaces
+   * that subscription and keeps its unread events.  the subscription starts
+   * when the run commits.  returns the inbox of the subscription.
    */
-  subscribe(id: string, options: LoopSubscribeOptions): void;
+  subscribe(id: string, options: LoopSubscribeOptions): LoopInbox;
+
+  /**
+   * returns the inbox of a subscription an earlier run made, without
+   * subscribing again.
+   */
+  inbox(id: string): LoopInbox;
 
   /**
    * removes the subscription with the id.
@@ -153,6 +201,12 @@ export class LoopRun {
   private ended = false;
   private readonly subscriptions = new Map<string, LoopSubscription>();
   private readonly unsubscriptions = new Set<string>();
+  private readonly inboxReads = new Map<string, number>();
+
+  /**
+   * set by the engine once the step tools exist.
+   */
+  public readInbox?: LoopInboxReader;
 
   constructor(opts: {
     kind: LoopKind;
@@ -188,7 +242,15 @@ export class LoopRun {
     this.tools = {
       wake: (id, after) => this.addWake(id, after),
       end: () => this.addEnd(),
-      subscribe: (id, options) => this.addSubscribe(id, options),
+      subscribe: (id, options) => {
+        this.addSubscribe(id, options);
+        return this.inbox(id);
+      },
+      inbox: (id) => {
+        this.assertLoop("loop.inbox");
+        assertId("loop.inbox", id);
+        return this.inbox(id);
+      },
       unsubscribe: (id) => this.addUnsubscribe(id),
     };
   }
@@ -249,13 +311,51 @@ export class LoopRun {
     this.ended = true;
   }
 
-  private addSubscribe(id: string, options: LoopSubscribeOptions): void {
-    this.assertInHandlerBody("loop.subscribe");
+  private assertLoop(name: string): void {
     if (this.kind === "fsm") {
       throw new NonRetriableError(
-        "loop.subscribe called in an fsm.  an fsm cannot subscribe to events",
+        `${name} called in an fsm.  an fsm cannot subscribe to events`,
       );
     }
+  }
+
+  private inbox(id: string): LoopInbox {
+    const take: LoopInbox["take"] = async (options) => {
+      this.assertInHandlerBody("a loop inbox read");
+      const max = options?.max;
+      if (max !== undefined && (!Number.isInteger(max) || max < 1)) {
+        throw new NonRetriableError(
+          "a loop inbox read requires max to be a whole number above zero",
+        );
+      }
+      if (!this.readInbox) {
+        throw new NonRetriableError("a loop inbox was read outside a loop run");
+      }
+
+      // the nth read of a subscription in a run has the same step id on
+      // every request of the run, so it is answered from the saved step.
+      const n = (this.inboxReads.get(id) ?? 0) + 1;
+      this.inboxReads.set(id, n);
+
+      const taken = await this.readInbox(`loop.inbox:${id}:${n}`, {
+        id,
+        ...(max === undefined ? {} : { max }),
+      });
+
+      return Array.isArray(taken) && taken.length > 0
+        ? (taken as LoopInboxMessage[])
+        : null;
+    };
+
+    return {
+      take,
+      next: async () => (await take({ max: 1 }))?.[0] ?? null,
+    };
+  }
+
+  private addSubscribe(id: string, options: LoopSubscribeOptions): void {
+    this.assertInHandlerBody("loop.subscribe");
+    this.assertLoop("loop.subscribe");
     assertId("loop.subscribe", id);
 
     const event =

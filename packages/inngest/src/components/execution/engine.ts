@@ -2464,6 +2464,9 @@ class InngestExecutionEngine
     }
 
     if (this.loopRun) {
+      this.loopRun.readInbox = (stepId, opts) =>
+        step["~loopInboxRead"](stepId, opts);
+
       Object.assign(fnArg, {
         state: this.loopRun.state,
         input: this.loopRun.input,

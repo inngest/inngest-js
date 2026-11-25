@@ -61,8 +61,8 @@ The options are the options of `inngest.createFunction` with these differences.
 | -------- | --------------------------------------------------------------------------------------- |
 | `state`  | The state of the instance.  Change it in place.                                         |
 | `input`  | `kind` (`event`, `tick`, `wake`, `subscription`), `id`, `key`, and `version`.           |
-| `event`  | The trigger event, or `inngest/loop.tick`, `inngest/loop.wake`, or a subscribed event.  |
-| `loop`   | `wake`, `end`, and for a loop `subscribe` and `unsubscribe`.                            |
+| `event`  | The trigger event, or `inngest/loop.tick`, `inngest/loop.wake`, or `inngest/loop.inbox`. |
+| `loop`   | `wake`, `end`, and for a loop `subscribe`, `inbox`, and `unsubscribe`.                  |
 | `step`   | The step tools without `sleep`, `sleepUntil`, `waitForEvent`, and `waitForSignal`.      |
 
 Rules.
@@ -77,6 +77,33 @@ The `loop` calls are collected during the run and sent once, when the handler re
 - `loop.wake(id, after)` runs the instance again after the duration.  The last call in a run wins.
 - `loop.end()` ends the instance.  The server deletes its state and timers.  A wake from the same run is dropped.  The next trigger event for the key starts a new instance.
 - `loop.subscribe(id, { event, if, ttl })` and `loop.unsubscribe(id)` add and remove a subscription.  The last call for an id wins.  They fail the run in an fsm.
+- A subscription outlives the run.  It starts when the run commits and lasts until `loop.unsubscribe(id)`, `loop.end()`, or its `ttl`.  A subscribe for an id the instance already has replaces the subscription and keeps its unread events.
+- `if` is a CEL expression over the incoming event, which it reads as `async`: `"async.data.room == 'a'"`.  There is no trigger event to compare with.
+
+### The inbox
+
+`loop.subscribe()` returns the inbox of the subscription.  `loop.inbox(id)` returns the same inbox in a later run, without subscribing again.
+
+```ts
+async ({ state, input, loop }) => {
+  if (input.kind === "event") {
+    loop.subscribe("messages", { event: "chat/message", if: `async.data.room == '${input.key}'` });
+    return;
+  }
+
+  const messages = await loop.inbox("messages").take({ max: 10 });
+  if (messages) {
+    state.seen += messages.length;
+  }
+};
+```
+
+- The server keeps the events a subscription matched in the inbox, at most 100.  An event that arrives at a full inbox is dropped.  Events nobody took stay for the next run.
+- Every event that goes into the inbox starts one run with `input.kind` set to `"subscription"` and `input.id` set to the subscription id.  The run's `event` is `inngest/loop.inbox`, which has the key, the subscription id, and the id of the matched event, and not the event itself.  The run reads the inbox to get it.
+- `inbox.take({ max })` takes up to `max` events from the head, or all of them.  It returns `null` when the inbox is empty, never an empty array.  `inbox.next()` is `take({ max: 1 })` and returns one event or `null`.
+- A read never waits.  It takes what the inbox holds now.  One run can take the events of several matches, and the runs those matches started then read `null`.
+- A read is one step.  The events move from the inbox into the run, so a replay of the run gets the same events and no other run gets them.
+- A read inside `step.run()` fails the step.
 - A `loop` call inside `step.run()` fails the step, for the same reason as a state change there.
 
 ## Wire protocol
@@ -104,12 +131,25 @@ Response.  A run ends with one `LoopReturn` opcode in a 206.  `version` is the r
 } }]
 ```
 
+Inbox read.  A `LoopInboxRead` opcode in a 206, on its own or with other steps, and never next to the `LoopReturn`.  `opts.id` is the subscription id, and `opts.max` is left out to take everything.  The op id is the hash of `loop.inbox:<subscription id>:<n>`, where `n` counts the reads of that subscription in the run.  The server saves the events as the step's `data`, an empty array for an empty inbox, and calls the SDK again.
+
+```json
+[{ "op": "LoopInboxRead", "id": "<hash>", "name": "loop.inbox:messages:1", "opts": { "id": "messages", "max": 10 } }]
+```
+
+Subscription run.  The run's event is `inngest/loop.inbox`, and the `loop` block has `input.kind` `"subscription"` with the subscription id.
+
+```json
+{ "name": "inngest/loop.inbox", "data": { "key": "app_123", "id": "messages", "event_id": "01J...", "opened_by": "01J..." } }
+```
+
 ## In the engine
 
 `LoopRun` in `loop.ts` holds the state and the collected `loop` calls of one request.  The engine creates one when the function is a `LoopFunction` and the request runs its main handler.
 
 - `createFnArg` adds `state`, `input`, and `loop` to the context.
 - The step handler rejects the opcodes in `loopRejectedOps`.
+- `createFnArg` gives the `LoopRun` its inbox reader, the internal `~loopInboxRead` step tool.  A read is an async step: the response reports the op, and the next request has its events in `steps`.
 - The `function-resolved` handler returns `steps-found` with one `LoopReturn` in place of a plain 200.  The server fails a loop run that ends without one.
 - The server does not accept a `LoopReturn` in a checkpoint.  With checkpointing, the steps that are not checkpointed yet go in the same response, before the `LoopReturn`.  The server saves them and then commits the state.
 - Every other response is the same as for a normal function.  A step result, a planned step, or an error has no `LoopReturn`, and the server calls the SDK again or retries.
@@ -117,7 +157,9 @@ Response.  A run ends with one `LoopReturn` opcode in a 206.  `version` is the r
 
 ## Limits
 
-- The server does not support subscriptions yet.  It fails a run whose `LoopReturn` has `subscribe` or `unsubscribe`.
+- Subscriptions need a server with `LoopInboxRead`.  An older server fails a run whose `LoopReturn` has `subscribe` or `unsubscribe`.
+- A queued subscription run is not cancelled when an earlier run already took its event.  It runs, reads `null`, and ends.
+- The inbox types (`LoopInbox`, `LoopInboxMessage`) are not exported from `inngest/experimental` yet.
 - `defer()` is skipped with a logged error.  The server accepts only step outputs next to a `LoopReturn`.
 - Middleware does not see the state on its way out.  `wrapFunctionHandler` gets `undefined` as the output, so the encryption middleware does not encrypt the state.
 - The server caps the state at 512KB.  A larger state fails the run without retry.

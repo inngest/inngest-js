@@ -130,6 +130,8 @@ export function stepTypeFromOpCode(
     return "subscribe.close";
   } else if (op === StepOpCode.SubscribeRead) {
     return "subscribe.read";
+  } else if (op === StepOpCode.LoopInboxRead) {
+    return "loop.inbox";
   }
 
   logger.warn({ op, type: opts?.type }, "Unknown step type");

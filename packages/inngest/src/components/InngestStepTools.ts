@@ -680,6 +680,32 @@ export const createStepTools = <
     }),
 
     /**
+     * the op of a read of a loop subscription's inbox.  used by the inbox
+     * that `loop.subscribe` returns.  it settles with the events the executor
+     * moved from the inbox into the run, and with an empty array when the
+     * inbox is empty.
+     */
+    "~loopInboxRead": createTool<
+      (
+        idOrOptions: StepOptionsOrId,
+        opts: { id: string; max?: number },
+      ) => Promise<unknown>
+    >(({ id, name }, opts) => {
+      return {
+        id,
+        mode: StepMode.Async,
+        op: StepOpCode.LoopInboxRead,
+        name: id,
+        displayName: name ?? id,
+        opts: {
+          id: opts.id,
+          ...(opts.max === undefined ? {} : { max: opts.max }),
+        },
+        userland: { id },
+      };
+    }),
+
+    /**
      * The lazy op that reports the messages a read took. Used by the
      * `step.subscribe` that `inboxMiddleware` adds. It rides on the next
      * message to the executor and has no answer.
