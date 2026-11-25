@@ -236,6 +236,36 @@ export class InngestApi {
     });
   }
 
+  /**
+   * The committed state of a loop instance: what the last run for `key`
+   * committed. `state` is null until the first commit.
+   */
+  async getLoopState(
+    appId: string,
+    functionId: string,
+    key: string,
+  ): Promise<Result<{ state: unknown; version: number }, ErrorResponse>> {
+    const result = await this.req(
+      `/v1/apps/${encodeURIComponent(appId)}/functions/${encodeURIComponent(functionId)}/loop?key=${encodeURIComponent(key)}`,
+    );
+
+    if (result.ok) {
+      const res = result.value;
+      const data: unknown = await res.json();
+
+      if (res.ok) {
+        return ok(data as { state: unknown; version: number });
+      }
+
+      return err(errorSchema.parse(data));
+    }
+
+    return err({
+      error: getErrorMessage(result.error, "Unknown error reading loop state"),
+      status: 500,
+    });
+  }
+
   async publish(
     publishOptions: InngestApi.PublishOptions,
     // biome-ignore lint/suspicious/noExplicitAny: anything is acceptable
