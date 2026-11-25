@@ -1,21 +1,10 @@
-/**
- * @module
- * Tests for the agent function body against a fake executor.
- */
-import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { z } from "zod";
-import { getAsyncCtxSync } from "../../../components/execution/als.ts";
 import { Inngest } from "../../../components/Inngest.ts";
 import type { InngestFunction } from "../../../components/InngestFunction.ts";
 import { Middleware } from "../../../components/middleware/middleware.ts";
-import {
-  eventType,
-  invoke,
-  staticSchema,
-} from "../../../components/triggers/triggers.ts";
+import { eventType, invoke } from "../../../components/triggers/triggers.ts";
 import { testClientId } from "../../../test/helpers.ts";
 import { agentMessage } from "../inbox/events.ts";
-import type { Kv } from "../kv/kv.ts";
 import type { AgentModelResponse, ModelMessage } from "../loop/loop.ts";
 import { model } from "../loop/loopKit.ts";
 import { sandbox } from "../sandboxes/defs.ts";
@@ -28,11 +17,8 @@ import { createAgentFunction } from "./agentFunction.ts";
 import { createAgents } from "./agents.ts";
 import { mintGrant, proofOf } from "./grant.ts";
 import { freshKv, run, textOf } from "./test-helpers.ts";
-import type { AgentFunctionConfig } from "./types.ts";
 
-beforeEach(() => {
-  freshKv();
-});
+beforeEach(() => {});
 
 /**
  * The sources a thread's holder subscribes with. Every source a definition
@@ -872,7 +858,6 @@ describe("agent cleanup", () => {
 describe("createAgents", () => {
   test("functions() lists each agent's function and cleanup, in order", () => {
     const client = makeClient();
-    freshKv();
     const agents = createAgents(client);
 
     expect(agents.functions()).toEqual([]);
@@ -904,7 +889,6 @@ describe("createAgents", () => {
 
   test("agents of another factory are not listed", () => {
     const client = makeClient();
-    freshKv();
 
     createAgents(client).agent({ id: "a" }, async () => {});
 
@@ -1000,7 +984,6 @@ describe("thread state", () => {
   });
 
   test("a message waited for after the first marks the thread waiting", async () => {
-    freshKv();
     const { fn } = createAgentFunction(
       makeClient(),
       { id: "bot" },
@@ -1017,7 +1000,6 @@ describe("thread state", () => {
   });
 
   test("batches() ends with nothing unread, so the thread is not left waiting", async () => {
-    freshKv();
     const { fn } = createAgentFunction(
       makeClient(),
       { id: "bot" },
@@ -1100,8 +1082,6 @@ describe("thread state", () => {
   });
 
   test("a finished run marks its own record idle and leaves a newer run's alone", async () => {
-    freshKv();
-
     const { cleanup } = createAgentFunction(
       makeClient(),
       { id: "bot" },
@@ -1304,7 +1284,6 @@ describe("agent limits", () => {
 
 describe("inherited limits persist on the thread", () => {
   test("a later run started by a plain message keeps the limits the sub-agent inherited", async () => {
-    freshKv();
     const { fn } = createAgentFunction(
       makeClient(),
       { id: "bot" },

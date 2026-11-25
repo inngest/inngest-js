@@ -20,7 +20,6 @@ import {
   type OutgoingOp,
   StepOpCode,
 } from "../../../types.ts";
-import { type Kv, kv, memoryKvAdapter, setAppKvStore } from "../kv/kv.ts";
 import {
   emptySnapshot,
   type ThreadSnapshot,
@@ -831,7 +830,5 @@ export const textOf = (
  * agent kept.
  */
 export const freshKv = (app: string = testClientId): Kv => {
-  setAppKvStore(app, memoryKvAdapter());
-
   return kv;
 };

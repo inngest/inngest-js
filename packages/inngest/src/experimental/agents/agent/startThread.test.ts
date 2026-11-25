@@ -9,9 +9,8 @@ import { z } from "zod";
 import { Inngest } from "../../../components/Inngest.ts";
 import { invoke } from "../../../components/triggers/triggers.ts";
 import { testClientId } from "../../../test/helpers.ts";
-import { memoryKvAdapter, setAppKvStore } from "../kv/kv.ts";
 import { createAgents } from "./agents.ts";
-import { mintGrant, proofOf, verifyGrant } from "./grant.ts";
+import { mintGrant, proofOf } from "./grant.ts";
 import { run } from "./test-helpers.ts";
 
 type Sent = { id?: string; name: string; data: Record<string, unknown> };
@@ -36,7 +35,6 @@ const setup = () => {
       return new Response(JSON.stringify({ ids: ["1"], status: 200 }));
     }) as unknown as typeof fetch,
   });
-  setAppKvStore(client.id, memoryKvAdapter());
   const agents = createAgents(client);
 
   return { agents, client, sent };

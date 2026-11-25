@@ -12,15 +12,18 @@ const wiringFor = (questions: QuestionBook, events: AgentEvent[]) => {
   return createLoopWiring({
     config: { id: "bot" },
     inbox: {
-      drain: async () => {
+      take: async () => {
         return events;
       },
     },
     limits: { limits: {}, used: { input: 0, output: 0 } },
-    recorder: {} as never,
-    threadKey: "t1",
     questions,
-    agent: "app/bot",
+    history: {
+      read: () => {
+        return undefined;
+      },
+      add: async () => {},
+    },
   });
 };
 

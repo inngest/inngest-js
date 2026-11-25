@@ -18,7 +18,7 @@ describe("messaging types", () => {
       agents.agent(
         { id: "tools-1", triggers: [created], model },
         async ({ inbox, loop }) => {
-          const result = await loop(await inbox.drain());
+          const result = await loop((await inbox.take()) ?? []);
 
           for (const call of result.toolCalls) {
             if (call.isError) {

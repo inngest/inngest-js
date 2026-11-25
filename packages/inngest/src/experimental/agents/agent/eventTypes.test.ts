@@ -8,11 +8,9 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { z } from "zod";
 import { Inngest } from "../../../components/Inngest.ts";
-import { step } from "../../../components/InngestStepTools.ts";
 import { eventType, invoke } from "../../../components/triggers/triggers.ts";
 import { testClientId } from "../../../test/helpers.ts";
 import { agentMessage } from "../inbox/events.ts";
-import { createKv, memoryKvAdapter } from "../kv/kv.ts";
 import { agentMessageEvent } from "../threads/thread.ts";
 import {
   compileTriggers,
@@ -21,11 +19,9 @@ import {
 } from "../threads/threadTrigger.ts";
 import { createAgentFunction } from "./agentFunction.ts";
 import { createAgents } from "./agents.ts";
-import { freshKv, run } from "./test-helpers.ts";
+import { run } from "./test-helpers.ts";
 
-beforeEach(() => {
-  freshKv();
-});
+beforeEach(() => {});
 
 const order = eventType("shop/order.created", {
   schema: z.object({ id: z.string(), total: z.number() }),
@@ -119,7 +115,7 @@ describe("triggers", () => {
       },
       noop,
     );
-    const options = fnOptions(agent.threadRun);
+    const options = fnOptions(agent.threadLoop);
 
     expect(options.triggers).toEqual(
       expect.arrayContaining([

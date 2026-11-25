@@ -8,7 +8,6 @@ import { z } from "zod";
 import { Inngest } from "../../../components/Inngest.ts";
 import { eventType } from "../../../components/triggers/triggers.ts";
 import { testClientId } from "../../../test/helpers.ts";
-import { memoryKvAdapter, setAppKvStore } from "../kv/kv.ts";
 import {
   applyThreadWriteEvent,
   emptySnapshot,
@@ -26,7 +25,6 @@ const makeClient = () => {
 describe("an agent with no handler", () => {
   test("runs, posts nothing and ends with output undefined", async () => {
     const agentsClient = makeClient();
-    setAppKvStore(agentsClient.id, memoryKvAdapter());
     const agents = createAgents(agentsClient);
     const defined = agents.agent({
       id: "plain",
@@ -112,7 +110,6 @@ describe("the handler's event, thread and inbox", () => {
     schema: z.object({ id: z.string() }),
   });
   const agentsClient = makeClient();
-  setAppKvStore(agentsClient.id, memoryKvAdapter());
   const agents = createAgents(agentsClient);
   const config = {
     id: "shop",
@@ -183,7 +180,6 @@ describe("a trigger with nothing at its thread path", () => {
       id: testClientId,
       logger: { info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() },
     });
-    setAppKvStore(client.id, memoryKvAdapter());
     const agents = createAgents(client);
     let key = "";
     const { fn } = agents.agent(
@@ -220,7 +216,6 @@ describe("a trigger with nothing at its thread path", () => {
       id: testClientId,
       logger: { info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() },
     });
-    setAppKvStore(client.id, memoryKvAdapter());
     const agents = createAgents(client);
     let key = "";
     const { fn } = agents.agent(

@@ -17,7 +17,7 @@ import {
 } from "../discovery/discovery.ts";
 import { checkAgainstSchema } from "../discovery/inputCheck.ts";
 import { reportSenderProblem } from "../inbox/reports.ts";
-import { resentAs } from "../inbox/threadInbox.ts";
+import { resentAs } from "../threads/thread.ts";
 import {
   attenuate,
   lendDigest,

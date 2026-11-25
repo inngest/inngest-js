@@ -8,8 +8,6 @@ import { Inngest } from "../../../components/Inngest.ts";
 import { resolveToolCall } from "../../../components/sandbox/tools.ts";
 import { invoke } from "../../../components/triggers/triggers.ts";
 import { testClientId } from "../../../test/helpers.ts";
-import { memoryKvAdapter, setAppKvStore } from "../kv/kv.ts";
-import { threadKv, threadRecordKey } from "../threads/thread.ts";
 import { createAgents } from "./agents.ts";
 import {
   agentToolSet,
@@ -27,7 +25,6 @@ import { relatedKey } from "./relations.ts";
 import { run } from "./test-helpers.ts";
 
 const client = new Inngest({ id: testClientId });
-setAppKvStore(client.id, memoryKvAdapter());
 const agents = createAgents(client);
 
 const plain = agents.agent({ id: "plain" });
@@ -552,57 +549,6 @@ describe("ask_agent", () => {
         },
       },
     ]);
-  });
-});
-
-describe("stop_agent", () => {
-  const cancelled = () => {
-    return vi
-      .spyOn(
-        (client as unknown as { inngestApi: { cancelRun: () => unknown } })
-          .inngestApi,
-        "cancelRun",
-      )
-      .mockResolvedValue({ ok: true } as never);
-  };
-
-  test("cancels the live run of the thread", async () => {
-    const cancel = cancelled();
-
-    await threadKv(client, childOf("t-live")).set(
-      threadRecordKey(plain.card.address),
-      {
-        runId: "run-1",
-        status: "running",
-      },
-    );
-
-    const { results } = await callTools([
-      { tool: "stop_agent", input: { thread: childOf("t-live") } },
-    ]);
-
-    expect(results).toEqual([{ ok: true }]);
-    expect(cancel).toHaveBeenCalledWith("run-1");
-  });
-
-  test("does nothing for a thread with no live run", async () => {
-    const cancel = cancelled();
-
-    await threadKv(client, childOf("t-idle")).set(
-      threadRecordKey(plain.card.address),
-      {
-        runId: "run-2",
-        status: "idle",
-      },
-    );
-
-    const { results } = await callTools([
-      { tool: "stop_agent", input: { thread: childOf("t-idle") } },
-      { tool: "stop_agent", input: { thread: childOf("t-never") } },
-    ]);
-
-    expect(results).toEqual([{ ok: true }, { ok: true }]);
-    expect(cancel).not.toHaveBeenCalled();
   });
 });
 

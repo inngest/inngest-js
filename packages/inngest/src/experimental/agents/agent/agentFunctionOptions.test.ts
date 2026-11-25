@@ -43,7 +43,8 @@ describe("inbox.next", () => {
         const ended = await inbox.next();
 
         expectTypeOf(ended).toEqualTypeOf<
-          Awaited<ReturnType<typeof inbox.drain>>[number] | undefined
+          | NonNullable<Awaited<ReturnType<typeof inbox.take>>>[number]
+          | undefined
         >();
 
         const waited = await inbox.next({ timeout: "1m" });

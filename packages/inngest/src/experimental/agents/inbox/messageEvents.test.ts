@@ -13,7 +13,6 @@ import {
   agentMessage,
   agentQuestion,
 } from "./events.ts";
-import { inflightOf } from "./threadInbox.ts";
 
 test("the event names are agent/question, agent/answer and agent/finished", () => {
   expect(agentQuestion.name).toBe("agent/question");
@@ -70,13 +69,4 @@ test("agent/message carries JSON content and a sender with a depth", async () =>
     key: "k1",
     depth: 2,
   });
-});
-
-test("a turn in flight keeps JSON content, as a failed run resends it", () => {
-  expect(
-    inflightOf({
-      name: "agent/message",
-      data: { agent: "app/bot", thread: "t1", content: { n: 1 } },
-    }),
-  ).toEqual({ content: { n: 1 } });
 });

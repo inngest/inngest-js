@@ -7,11 +7,9 @@
  */
 import { z } from "zod/v4";
 import { Inngest } from "../../../components/Inngest.ts";
-import { tool, toolDefinitions } from "../../../components/sandbox/tools.ts";
-import { eventType } from "../../../components/triggers/triggers.ts";
+import { tool } from "../../../components/sandbox/tools.ts";
 import { testClientId } from "../../../test/helpers.ts";
 import { reportTool } from "../inbox/reports.ts";
-import { memoryKvAdapter, setAppKvStore } from "../kv/kv.ts";
 import type { AgentModelRequest, AgentModelResponse } from "../loop/loop.ts";
 import { model } from "../loop/loopKit.ts";
 import { createAgentFunction } from "./agentFunction.ts";
@@ -30,11 +28,9 @@ import {
   toolFacts,
 } from "./briefing.ts";
 import { relatedKey } from "./relations.ts";
-import { freshKv, run } from "./test-helpers.ts";
+import { run } from "./test-helpers.ts";
 
-beforeEach(() => {
-  freshKv();
-});
+beforeEach(() => {});
 
 const say = (text: string): AgentModelResponse => {
   return {
@@ -615,7 +611,6 @@ describe("a started child", () => {
       },
       say("started"),
     ]);
-    setAppKvStore(client.id, memoryKvAdapter());
     const agents = createAgents(client);
 
     agents.agent({ id: "child" });

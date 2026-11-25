@@ -5,13 +5,11 @@
  */
 import { Inngest } from "../../../components/Inngest.ts";
 import { testClientId } from "../../../test/helpers.ts";
-import { memoryKvAdapter, setAppKvStore } from "../kv/kv.ts";
 import { createAgents } from "./agents.ts";
 import { run } from "./test-helpers.ts";
 
 const make = () => {
   const client = new Inngest({ id: testClientId });
-  setAppKvStore(client.id, memoryKvAdapter());
   const agents = createAgents(client);
 
   return agents.agent({ id: "bot" }, async ({ inbox }) => {
@@ -101,7 +99,6 @@ describe("me.message()", () => {
         return new Response(JSON.stringify({ ids: ["1"], status: 200 }));
       }) as unknown as typeof fetch,
     });
-    setAppKvStore(client.id, memoryKvAdapter());
     const agents = createAgents(client);
     const bot = agents.agent({ id: "bot" }, async ({ thread }) => {
       return await thread.message({ note: "remember" });
