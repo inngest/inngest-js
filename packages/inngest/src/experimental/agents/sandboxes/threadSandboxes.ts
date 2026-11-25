@@ -56,21 +56,90 @@ import {
 } from "../../../components/sandbox/snapshotCache.ts";
 import type { DurableSandbox } from "../../../components/sandbox/types.ts";
 import type { DeferHandle } from "../../../types.ts";
-import { type KvScopeInstance, typedKey } from "../kv/kv.ts";
-import {
-  generationScore,
-  newestSandboxGeneration,
-  type PausedSandbox,
-  recordSandboxGeneration,
-  runScore,
-  type ShellPlace,
-  sandboxGenerations,
-  sandboxPausedKey,
-  sandboxReadyKey,
-  sandboxShellKey,
-} from "../threads/threadState.ts";
+import { runScore } from "../agent/recovery.ts";
 
 const { sha256 } = hashjs;
+
+/**
+ * Where a thread's sandboxes keep what outlives a run. Not rebuilt on loops
+ * yet: nothing implements it, so no owner is made (see `runSandboxes.ts`).
+ */
+export interface SandboxStore {
+  get<T = unknown>(key: string): Promise<T | undefined>;
+  set(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<void>;
+  index(name: string): {
+    add(member: string, score: number): Promise<void>;
+    range(options?: {
+      max?: number;
+      order?: "asc" | "desc";
+      limit?: number;
+    }): Promise<{ member: string; score: number }[]>;
+    remove(member: string): Promise<void>;
+  };
+}
+
+/**
+ * A thread's paused sandbox, and the generation it was paused at.
+ */
+export interface PausedSandbox {
+  id: string;
+  generation: string;
+}
+
+/**
+ * Where a sandbox's shell was left: its directory and environment.
+ */
+export interface ShellPlace {
+  cwd?: string;
+  env: Record<string, string>;
+  unset: string[];
+}
+
+const generationScore = (generation: string): number => {
+  return runScore(generation.split(".")[0] ?? generation);
+};
+
+const sandboxGenerations = (scope: SandboxStore, ref: string, name: string) => {
+  return scope.index(`__sandbox:${ref}:${name}`);
+};
+
+const recordSandboxGeneration = async (
+  scope: SandboxStore,
+  ref: string,
+  name: string,
+  generation: string,
+): Promise<void> => {
+  await sandboxGenerations(scope, ref, name).add(
+    generation,
+    generationScore(generation),
+  );
+};
+
+const newestSandboxGeneration = async (
+  scope: SandboxStore,
+  ref: string,
+  name: string,
+): Promise<string | undefined> => {
+  const [newest] = await sandboxGenerations(scope, ref, name).range({
+    order: "desc",
+    limit: 1,
+  });
+
+  return newest?.member;
+};
+
+const sandboxReadyKey = (ref: string, name: string, runId: string): string => {
+  return `__sandbox-ready:${ref}:${name}:${runId}`;
+};
+
+const sandboxPausedKey = (ref: string, name: string): string => {
+  return `__sandbox-paused:${ref}:${name}`;
+};
+
+const sandboxShellKey = (ref: string, name: string): string => {
+  return `__sandbox-shell:${ref}:${name}`;
+};
 
 /**
  * What a thread's sandbox becomes when its run is done with it: `"pause"`
@@ -324,7 +393,7 @@ export interface ThreadSandboxOptions {
   /**
    * The thread's KV scope, which holds the generations of each sandbox.
    */
-  scope: KvScopeInstance;
+  scope: SandboxStore;
 
   /**
    * Runs a lookup once per run, such as `step.run`.
@@ -387,7 +456,7 @@ const forget = async (
   /**
    * The thread's KV scope.
    */
-  scope: KvScopeInstance,
+  scope: SandboxStore,
   /**
    * The ready key.
    */
@@ -528,7 +597,7 @@ export const threadSandboxOwner = (
     },
 
     takePaused: async (name) => {
-      const key = typedKey<PausedSandbox>(sandboxPausedKey(ref, name));
+      const key = sandboxPausedKey(ref, name);
 
       // A plain read and delete, with no atomic take anywhere near it.
       //
@@ -538,7 +607,7 @@ export const threadSandboxOwner = (
       // invariant paying for itself: it bought a simplification rather than
       // costing one. An atomic take added back here would be solving a problem
       // the design has already removed.
-      const held = await scope.get(key);
+      const held = await scope.get<PausedSandbox>(key);
 
       if (held) {
         await scope.delete(key);
@@ -550,13 +619,13 @@ export const threadSandboxOwner = (
     pause: async (name, sandbox, epoch = 0) => {
       const suffix = epoch > 0 ? `:g${epoch}` : "";
 
-      const key = typedKey<PausedSandbox>(sandboxPausedKey(ref, name));
+      const key = sandboxPausedKey(ref, name);
 
       try {
         // The record comes first: one that points at a sandbox the pause then
         // failed to stop is harmless (it is resumed as it runs), while a
         // paused sandbox nothing records would be lost.
-        const held = await scope.get(key);
+        const held = await scope.get<PausedSandbox>(key);
 
         await scope.set(key, {
           id: sandbox.id,
@@ -570,7 +639,7 @@ export const threadSandboxOwner = (
           if (held) {
             await scope.set(key, held);
           } else {
-            await forget(scope, key.name);
+            await forget(scope, key);
           }
 
           throw error;
@@ -626,11 +695,11 @@ export const threadSandboxOwner = (
     },
 
     loadShell: async (name) => {
-      return scope.get(typedKey<ShellPlace>(sandboxShellKey(ref, name)));
+      return scope.get<ShellPlace>(sandboxShellKey(ref, name));
     },
 
     saveShell: async (name, place) => {
-      await scope.set(typedKey<ShellPlace>(sandboxShellKey(ref, name)), place);
+      await scope.set(sandboxShellKey(ref, name), place);
     },
 
     ready: async (name) => {
@@ -659,7 +728,7 @@ export interface CleanupThreadSandboxOptions {
    * The run that ended.
    */
   runId: string;
-  scope: KvScopeInstance;
+  scope: SandboxStore;
   sandbox: ThreadSandboxCleanup;
 
   /**
@@ -684,13 +753,11 @@ export const cleanupThreadSandbox = async (
   const { client, ref, thread, runId, scope, sandbox } = options;
   const readyKey = sandboxReadyKey(ref, sandbox.name, runId);
   const generation = sandboxGeneration(runId, sandbox.epoch);
-  const ready = (await scope.get(typedKey<boolean>(readyKey))) === true;
+  const ready = (await scope.get(readyKey)) === true;
 
   if (ready && (sandbox.idle ?? defaultSandboxIdle) === "pause") {
-    const pausedKey = typedKey<PausedSandbox>(
-      sandboxPausedKey(ref, sandbox.name),
-    );
-    const held = await scope.get(pausedKey);
+    const pausedKey = sandboxPausedKey(ref, sandbox.name);
+    const held = await scope.get<PausedSandbox>(pausedKey);
 
     // This sandbox is the one the thread already holds: the run paused it
     // itself and ended before it gave up its cleanup.
@@ -721,7 +788,7 @@ export const cleanupThreadSandbox = async (
         if (paused) {
           // A newer run may have paused its own sandbox while this one was
           // being paused: its record stays, and this sandbox is not kept.
-          const now = await scope.get(pausedKey);
+          const now = await scope.get<PausedSandbox>(pausedKey);
 
           if (now?.id === sandbox.sandboxId) {
             await forget(scope, readyKey);

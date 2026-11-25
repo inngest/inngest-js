@@ -21,7 +21,6 @@ import type {
   EventIs,
   EventShape,
 } from "../../../components/triggers/typeHelpers.ts";
-import type { DurationInput } from "../../../helpers/duration.ts";
 import type {
   ApplyAllMiddlewareCtxExtensions,
   ApplyAllMiddlewareGroupExtensions,
@@ -557,35 +556,6 @@ export interface StartOptions extends LendOptions {
 }
 
 /**
- * What a thread keeps for your code, as `kv.thread`. A shape users recognise
- * over a log they do not need to see - not a store, and nothing here reaches
- * one.
- */
-export interface AgentThreadKeys {
-  /**
-   * Reads a key from the state this run already holds. Local: no round trip
-   * and no step.
-   */
-  get<T = unknown>(key: string): Promise<T | undefined>;
-
-  /**
-   * Sends the thread one write. One event, one step, no wait: the thread is
-   * the only writer and applies it in the one order it has.
-   */
-  set(key: string, value: Json): Promise<void>;
-
-  /**
-   * Sends the thread a write that drops a key.
-   */
-  delete(key: string): Promise<void>;
-
-  /**
-   * Every key this run holds.
-   */
-  all(): Promise<Record<string, unknown>>;
-}
-
-/**
  * The handle to a run's own thread.
  */
 export interface AgentThread {
@@ -686,20 +656,6 @@ export interface AgentBodyFields<TTypes extends AgentTypes = AgentTypes> {
    * The handle to this run's own thread.
    */
   thread: AgentThread;
-
-  /**
-   * EXPERIMENTAL: what this thread keeps, in a shape you already know. It is
-   * **not** a key-value store and there is no store behind it: `get` reads the
-   * state the run already holds, obtained when it started and kept current by
-   * what the thread forwards, so it is local and costs no round trip; `set`
-   * sends the thread one write, which is one step and no wait.
-   *
-   * ```ts
-   * await kv.thread.set("stage", "triage");
-   * const stage = await kv.thread.get("stage");
-   * ```
-   */
-  kv: { thread: AgentThreadKeys };
 
   /**
    * How many agents deep this run is when another agent started it: 1 for
@@ -1046,32 +1002,10 @@ export interface AgentFunction<TOutput = unknown, TInput = Json> {
   fn: InngestFunction.Any;
 
   /**
-   * Runs after every run of `fn` ends, whichever way, and removes the run's
-   * run-scoped KV keys.
+   * The thread's loop: one per agent, keyed by the thread. It keeps the log
+   * and pokes `fn` when something in it is unread.
    */
-  cleanup: InngestFunction.Any;
-
-  /**
-   * Runs when the executor reports that a run of `fn` ended, whichever way,
-   * and writes the thread's `lastRun`. It also reports a
-   * failure and resends the turn.
-   */
-  finished: InngestFunction.Any;
-
-  /**
-   * The supervisor of the agent's threads: one live run per thread, keyed on
-   * the thread alone, which does nothing but keep that key and invoke the
-   * holder. It never ends between two holders, so an arrival cannot start a
-   * second, empty thread while state moves from one to the next.
-   */
-  threadRun: InngestFunction.Any;
-
-  /**
-   * The holder of a thread: long-lived, invoked by the supervisor, the only
-   * writer to the thread's state and the holder of every subscription and the
-   * log. Runs of `fn` are short-lived and many; this is the long-lived one.
-   */
-  threadHolder: InngestFunction.Any;
+  threadLoop: InngestFunction.Any;
 
   /**
    * The agent's address, `"<appId>/<functionId>"`.

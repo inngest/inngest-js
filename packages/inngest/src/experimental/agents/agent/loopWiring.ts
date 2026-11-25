@@ -4,13 +4,9 @@
  * they fold from and the record of each turn.
  */
 
-import { getAsyncCtxSync } from "../../../components/execution/als.ts";
 import type { QuestionBook } from "../inbox/questionBook.ts";
 import { owedReports, type ReportBook } from "../inbox/reports.ts";
-import type { Reader } from "../inbox/threadInbox.ts";
 import type { AgentEvent, AgentLoopWiring, AgentTurn } from "../loop/loop.ts";
-import type { ThreadRecord } from "../threads/thread.ts";
-import type { threadRecorder } from "../threads/threadState.ts";
 import type { LimitState } from "./limits.ts";
 import type { AgentFunctionConfig } from "./types.ts";
 
@@ -24,11 +20,9 @@ export const createLoopWiring = (options: {
   /**
    * The handler's own inbox.
    */
-  inbox: Pick<Reader<AgentEvent>, "drain" | "~fold">;
+  inbox: { take: () => Promise<AgentEvent[] | null | undefined> };
 
   limits: LimitState;
-  recorder: ReturnType<typeof threadRecorder>;
-  threadKey: string;
 
   /**
    * The questions of this run.
@@ -47,43 +41,17 @@ export const createLoopWiring = (options: {
   reports?: ReportBook;
 
   /**
-   * The agent, as `"appId/functionId"`: its history is its own on the thread.
+   * The history the thread keeps for the agent.
    */
-  agent: string;
-
-  /**
-   * Whether a turn is recorded inside its model step (a store), so a replay
-   * does not write it again. The ledger cannot be written inside a step: the
-   * turn is recorded after it.
-   */
-  recordInStep?: boolean;
+  history: NonNullable<AgentLoopWiring["history"]>;
 }): AgentLoopWiring => {
-  // The agent function closes the run's thread copies on every way out of the
-  // body, so they may keep a background reader from here on.
-  const instance = getAsyncCtxSync()?.execution?.instance;
-
-  if (instance) {
-  }
-
-  const {
-    inbox,
-    limits,
-    recorder,
-    threadKey,
-    questions,
-    triggerId,
-    reports,
-    agent,
-    recordInStep = true,
-  } = options;
+  const { inbox, limits, questions, triggerId, reports, history } = options;
 
   return {
-    agent,
-    async drain({ turn }) {
+    history,
+    async drain() {
       // The handler's inbox. The run's trigger is the handler's to give.
-      const taken: AgentEvent[] = (
-        await (inbox["~fold"]?.(turn) ?? inbox.drain())
-      ).filter((event) => {
+      const taken = ((await inbox.take()) ?? []).filter((event) => {
         return !triggerId || event.id !== triggerId;
       });
 
@@ -104,22 +72,13 @@ export const createLoopWiring = (options: {
     questionArrived() {
       return questions.hasReceived();
     },
-    ...(recordInStep && {
-      async recordTurn(turn: AgentTurn) {
-        const next = await recorder.turn(turn, threadKey);
-
-        return { usage: next.usage, restarts: next.restarts ?? 0 };
-      },
-    }),
-    async observeTurn(turn: AgentTurn, recorded: unknown) {
-      // A turn recorded inside its step came back with the reply, also on a
-      // replay. One from before that is recorded now.
-      const kept = recorded as
-        | { usage: ThreadRecord["usage"]; restarts: number }
-        | undefined;
-      const next = kept ? recorder.observe(kept) : await recorder.turn(turn);
-
-      limits.used = { ...next.usage };
+    // Not rebuilt on loops yet: the usage of the thread's earlier runs. A
+    // limit counts this run's turns only.
+    async observeTurn(turn: AgentTurn) {
+      limits.used = {
+        input: (limits.used?.input ?? 0) + (turn.usage?.input ?? 0),
+        output: (limits.used?.output ?? 0) + (turn.usage?.output ?? 0),
+      };
     },
   };
 };

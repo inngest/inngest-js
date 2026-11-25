@@ -35,8 +35,6 @@ import { type BriefingParts, briefingText } from "../agent/briefing.ts";
 import { nextCount } from "../agent/executionCounter.ts";
 import { taggedKeyAddress } from "../agent/relations.ts";
 import type { Json } from "../json.ts";
-import { kv } from "../kv/kv.ts";
-import { historyRecordKey } from "../threads/thread.ts";
 import {
   type AgentCompaction,
   type AgentCompactionOptions,
@@ -938,10 +936,13 @@ export interface AgentLoopWiring {
   observeTurn?: (turn: AgentTurn, recorded: unknown) => Promise<void>;
 
   /**
-   * The agent, as `"appId/functionId"`: the history is kept under its own key
-   * on the thread, so two agents sharing a thread key each remember their own.
+   * The history the thread keeps for the agent: read when a loop starts
+   * without one of its own, and added to when it ends.
    */
-  agent?: string;
+  history?: {
+    read: () => Remembered | undefined;
+    add: (turn: RememberedTurn) => Promise<void>;
+  };
 
   /**
    * The report types the run still owes. A model that tries to finish while
@@ -1226,13 +1227,21 @@ export const addTools = <TTools extends SandboxTools>(
   return { ...own, ...extra };
 };
 
-// The thread KV key an agent's model history is kept under.
-const historyKeyOf = (agent: string | undefined) => {
-  return kv.key<Remembered>(historyRecordKey(agent ?? ""));
-};
-
-interface Remembered {
+/**
+ * What a thread remembers of an agent's talk with its model.
+ */
+export interface Remembered {
   history: ModelMessage[];
+  compaction?: AgentCompaction;
+}
+
+/**
+ * What one run of the loop adds to what a thread remembers: the messages since
+ * the history it read, or with `replace` the whole history.
+ */
+export interface RememberedTurn {
+  messages: ModelMessage[];
+  replace?: true;
   compaction?: AgentCompaction;
 }
 
@@ -1321,13 +1330,8 @@ const runLoop = async <TTools extends SandboxTools>(
   // A loop in an agent picks up what the thread's earlier runs left, unless it
   // was given a history of its own. A loop outside an agent has no thread to
   // keep it on.
-  const remembering = wiring?.agent !== undefined;
   const stored =
-    remembering && options.history === undefined
-      ? ((await kv.thread.get(historyKeyOf(wiring?.agent))) as
-          | Remembered
-          | undefined)
-      : undefined;
+    options.history === undefined ? wiring?.history?.read() : undefined;
   const messages: ModelMessage[] = [
     ...(options.history ?? stored?.history ?? []),
     { role: "user", content: prompt },
@@ -1355,22 +1359,12 @@ const runLoop = async <TTools extends SandboxTools>(
   ): Promise<AgentLoopResult<TTools>> => {
     await Promise.allSettled(hooks);
 
-    if (remembering) {
-      try {
-        await kv.thread.set(historyKeyOf(wiring?.agent), {
-          history: messages,
-          ...(compaction && { compaction }),
-        } as Remembered as never);
-      } catch (error) {
-        // The ledger KV store holds 128 KB per thread: a history past it is
-        // not kept, and the run does not fail for it.
-        if (!/past the limit of \d+ bytes/.test(String(error))) {
-          throw error;
-        }
-
-        logHookError("remember", error);
-      }
-    }
+    // A loop given a history of its own replaces what the thread kept.
+    await wiring?.history?.add({
+      messages: messages.slice(stored?.history.length ?? 0),
+      ...(options.history !== undefined && { replace: true }),
+      ...(compaction && { compaction }),
+    });
 
     return {
       text,

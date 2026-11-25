@@ -38,15 +38,8 @@ import { startability } from "../discovery/functions.ts";
 import { checkAgainstSchema } from "../discovery/inputCheck.ts";
 import { answerQuestion } from "../inbox/answer.ts";
 import { agentAskTimeout, agentQuestion } from "../inbox/events.ts";
-import {
-  noteOwes,
-  owesRecord,
-  type ReportSpec,
-  requiredReports,
-  reservedReportType,
-} from "../inbox/reports.ts";
+import { type ReportSpec, reservedReportType } from "../inbox/reports.ts";
 import type { Json, JsonSchema } from "../json.ts";
-import { kv } from "../kv/kv.ts";
 import { endsTurn } from "../loop/endsTurn.ts";
 import {
   sendMessage,
@@ -260,22 +253,6 @@ const startAgent = (options: AgentToolSetOptions, via?: "start_agent") => {
 
     if (via === "start_agent") {
       trackChild(execution.instance, started.key);
-    }
-
-    // What the child owes is kept in this thread's state, which its reports and
-    // its end are read against. Sandbox code calls this inside a step's
-    // callback, where thread state cannot be written, so the note waits until
-    // the run is outside a step.
-    const self = execution.agent;
-
-    if (self?.ref && resolved) {
-      await noteOwes(
-        execution.instance,
-        execution.executingStep !== undefined,
-        owesRecord(kv.thread, self.ref),
-        started.key,
-        requiredReports(resolved),
-      );
     }
 
     if (via === undefined) {

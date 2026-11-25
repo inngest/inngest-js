@@ -45,7 +45,6 @@ import type { DeferHandle, StepOptionsOrId } from "../../../types.ts";
 import { type RunField, resolveRunField } from "../agent/runField.ts";
 import { agent } from "../loop/loop.ts";
 import { type Skill, skillsRoot } from "../skills/skills.ts";
-import type { ShellPlace } from "../threads/threadState.ts";
 import {
   checkoutRepo,
   createRepo,
@@ -56,6 +55,7 @@ import {
   type RepoValue,
   type ResolvedRepo,
 } from "./repo.ts";
+import type { ShellPlace } from "./threadSandboxes.ts";
 import {
   defaultSandboxIdle,
   type SandboxIdle,
