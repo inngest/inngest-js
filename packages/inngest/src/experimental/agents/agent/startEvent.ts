@@ -4,15 +4,8 @@
  * sees it, the thread and agent data it carries and the turn it starts.
  */
 
-import { internalEvents } from "../../../helpers/consts.ts";
 import { reportWireEvent, routingOf } from "../inbox/reports.ts";
-import { inflightOf } from "../inbox/threadInbox.ts";
-import type { Json } from "../json.ts";
-import type { Inflight, TriggerEvent } from "../threads/thread.ts";
-import {
-  type ThreadForwardData,
-  threadForward,
-} from "../threads/threadProtocol.ts";
+import type { TriggerEvent } from "../threads/thread.ts";
 import {
   type CompiledTrigger,
   startOf,
@@ -62,36 +55,4 @@ export const startData = (
         event?: TriggerEvent;
         fresh?: true;
       });
-};
-
-/**
- * The turn a run's start event is, if it starts one.
- */
-export const startInflight = (
-  found: CompiledTrigger | undefined,
-  event: { id?: string; name: string; data?: unknown },
-): Inflight | undefined => {
-  if (found) {
-    return { event: { id: event.id, name: event.name, data: event.data } };
-  }
-
-  // An invoke of a plain agent is read as an `agent/message`.
-  if (event.name === internalEvents.FunctionInvoked) {
-    const content = (event.data as { content?: Json } | undefined)?.content;
-
-    return content === undefined ? undefined : { content };
-  }
-
-  // A forward is the thread's envelope, not a message: the turn is the newest
-  // entry it carries. Kept whole, it would put the thread's state inside the
-  // thread's state, and every forward after it would carry one more copy.
-  if (event.name === threadForward.name) {
-    const entries = (event.data as ThreadForwardData | undefined)?.events ?? [];
-
-    return entries.reduce<Inflight | undefined>((turn, entry) => {
-      return inflightOf(entry) ?? turn;
-    }, undefined);
-  }
-
-  return inflightOf({ ...event, data: event.data });
 };
