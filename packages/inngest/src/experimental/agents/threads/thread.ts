@@ -349,7 +349,19 @@ export function threadHandle<TOutput = unknown>(
     // Not rebuilt on loops yet: the live run was named by the thread's status
     // record, which is gone.
     async stop() {
-      throw new Error("stop() is not rebuilt on loops yet");
+      // The run that is live on the thread is cancelled by this event, and
+      // its thread tells whoever waits on it. With no live run it does nothing.
+      const stop = { name: "agent/thread.stop", data: { agent, thread: key } };
+      const execution = stepContext();
+
+      if (execution) {
+        await step.sendEvent(
+          `thread:${key}:stop:${nextCount(execution.instance, "thread.stop")}`,
+          stop,
+        );
+      } else {
+        await client.send(stop);
+      }
     },
   };
 

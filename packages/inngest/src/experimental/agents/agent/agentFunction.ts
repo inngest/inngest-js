@@ -117,6 +117,7 @@ import {
   threadAppendEvent,
   threadListenEvent,
   threadPokeEvent,
+  threadStopEvent,
   unreadOf,
 } from "../threads/threadLoop.ts";
 import {
@@ -140,7 +141,7 @@ import {
   registerBriefingFacts,
   toolFacts,
 } from "./briefing.ts";
-import { openChildren, settleChild } from "./children.ts";
+import { childWait, openChildren, settleChild } from "./children.ts";
 import { nextCount } from "./executionCounter.ts";
 import {
   messageGrantProblem,
@@ -243,6 +244,19 @@ const defaultModelBody: AgentBody<{ model: AgentModel }> = async ({
   // bound. When the bound is reached with some still running, the model gets
   // one last turn that names them, and its answer is the run's output.
   const execution = getAsyncCtxSync()?.execution;
+  const waits = execution?.agentBridge?.handleOpened === true;
+  const until = Date.now() + childWait.ms;
+
+  while (waits && execution && openChildren(execution.instance).length > 0) {
+    const batch = await inbox.take({ timeout: new Date(until) });
+
+    if (!batch) {
+      break;
+    }
+
+    answer = (await loop(batch)).text;
+  }
+
   const running = execution ? openChildren(execution.instance) : [];
 
   if (execution?.agentBridge?.handleOpened && running.length > 0) {
@@ -526,7 +540,15 @@ export function createAgentFunction(
       middleware: [...(config.middleware ?? [])],
 
       // A child started attached ends with its parent's run.
-      cancelOn: [...(config.cancelOn ?? []), parentEndedCancel],
+      // So does the run that is live on a thread when the thread is stopped.
+      cancelOn: [
+        ...(config.cancelOn ?? []),
+        parentEndedCancel,
+        {
+          event: threadStopEvent,
+          if: `async.data.agent == ${quote(ref)} && async.data.thread == event.data.thread`,
+        },
+      ],
 
       // A poke starts a run or is skipped when one is live on the thread. The
       // thread pokes again while something is unread.
@@ -584,7 +606,12 @@ export function createAgentFunction(
             remembered = cut.remembered;
           }
 
-          pulled = Math.max(cut.past, cut.entries.at(-1)?.seq ?? 0);
+          pulled = Math.max(
+            cut.past,
+            ...cut.entries.map((entry) => {
+              return entry.seq;
+            }),
+          );
 
           return cut.entries;
         };
@@ -595,6 +622,15 @@ export function createAgentFunction(
         const [woke] = unread;
 
         if (!woke) {
+          await step.sendEvent("thread:end", {
+            name: threadAppendEvent,
+            data: {
+              agent: ref,
+              thread: threadKey,
+              end: { run: runId },
+            } satisfies ThreadAppendData,
+          });
+
           return undefined;
         }
 
@@ -1245,13 +1281,20 @@ export function createAgentFunction(
             loop: handlerLoop,
           });
 
-          // The run tells its thread how far it read, when no turn already
-          // did, and tells each sender that waits how it ended. A run that
+          // The run tells its thread that it completed and how far it read,
+          // and tells each sender that waits how it ended. A run that
           // fails or is cancelled sends neither: its thread hears how it ended
           // and tells them.
           const read = taken();
+          const last = appendEvent();
           const closing = [
-            ...(read > appended ? [appendEvent()] : []),
+            {
+              ...last,
+              data: {
+                ...last.data,
+                end: { run: runId, output: result },
+              } satisfies ThreadAppendData,
+            },
             ...waiting
               .filter((message) => {
                 return message.seq <= read;
@@ -1266,9 +1309,7 @@ export function createAgentFunction(
               }),
           ];
 
-          if (closing.length > 0) {
-            await step.sendEvent("thread:end", closing);
-          }
+          await step.sendEvent("thread:end", closing);
 
           await inbox.close();
 

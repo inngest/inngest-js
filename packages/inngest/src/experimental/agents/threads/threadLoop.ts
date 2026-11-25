@@ -62,6 +62,29 @@ export const threadListenEvent = "agent/thread.listen";
  */
 const messageResultEvent = "agent/message.result";
 
+/**
+ * What tells an agent that a run it started ended.
+ */
+const finishedEvent = "agent/finished";
+
+/**
+ * What stops the run that is live on a thread.
+ */
+export const threadStopEvent = "agent/thread.stop";
+
+/**
+ * Who started a run with `start_agent`, as the starting message carries it.
+ */
+type Starter = {
+  kind?: string;
+  address: string;
+  key: string;
+  via?: string;
+  target?: string;
+  thread?: string;
+  parent_run?: string;
+};
+
 export type ThreadState = {
   log: ThreadEntry[];
 
@@ -77,6 +100,17 @@ export type ThreadState = {
   settled?: number;
 
   /**
+   * The runs that said they completed, most recent last.
+   */
+  ended?: string[];
+
+  /**
+   * A run the executor says completed whose last append has not arrived. The
+   * log is not offered to another run until it does, or the wake gives up.
+   */
+  awaiting?: string;
+
+  /**
    * The IDs of the events appended most recently, so an event that arrives
    * twice is appended once.
    */
@@ -88,6 +122,11 @@ export type ThreadAppendData = {
   thread: string;
   entries?: { name: string; data: unknown }[];
   taken?: number;
+
+  /**
+   * Set on the last append of a run that completed: the run and its output.
+   */
+  end?: { run: string; output?: unknown };
 };
 
 export type ThreadListenData = {
@@ -139,20 +178,31 @@ export const threadLoopId = (
  */
 export const hasUnread = (state: ThreadState): boolean => {
   return state.log.some((entry) => {
-    return !entry.own && entry.seq > state.taken;
+    // A quiet entry is read by a run that is there and never starts one.
+    return (
+      !entry.own &&
+      entry.seq > state.taken &&
+      (entry.data as { quiet?: unknown } | undefined)?.quiet !== true
+    );
   });
 };
 
 /**
- * The entries of a log a run has not read, oldest first.
+ * The entries of a log a run has not read, in the order they were sent. The
+ * log is in the order the loop's runs happened, which is not always the order
+ * the events were sent in.
  */
 export const unreadOf = (
   state: ThreadState,
   taken: number, // the `seq` the reader has read up to
 ): ThreadEntry[] => {
-  return state.log.filter((entry) => {
-    return !entry.own && entry.seq > taken;
-  });
+  return state.log
+    .filter((entry) => {
+      return !entry.own && entry.seq > taken;
+    })
+    .sort((a, b) => {
+      return a.ts - b.ts || a.seq - b.seq;
+    });
 };
 
 /**
@@ -242,6 +292,59 @@ export const createThreadLoop = (
           ts?: number;
         };
 
+        // An agent that started a run with `start_agent` hears how it ended,
+        // as a message on its own thread.
+        const settle = async (
+          run: string,
+          outcome:
+            | { outcome: "completed"; output?: unknown }
+            | { outcome: "failed"; error: string }
+            | { outcome: "stopped" },
+        ) => {
+          const settled = state.settled ?? 0;
+          const notices = state.log.flatMap((entry) => {
+            const from = (entry.data as { from?: Starter } | undefined)?.from;
+
+            if (
+              entry.own ||
+              entry.seq <= settled ||
+              entry.seq > state.taken ||
+              from?.kind !== "agent" ||
+              from.via === undefined
+            ) {
+              return [];
+            }
+
+            return [
+              {
+                id: `finished-${run}-${entry.seq}`,
+                name: finishedEvent,
+                data: {
+                  agent: from.address,
+                  thread: from.key,
+                  from: {
+                    kind: "agent",
+                    address: from.target ?? ref,
+                    key: from.thread ?? input.key,
+                  },
+                  ...outcome,
+
+                  // An attached child may have been stopped because its
+                  // parent's run ended, which must not start the parent again.
+                  ...(outcome.outcome === "stopped" &&
+                    from.parent_run !== undefined && { quiet: true }),
+                },
+              },
+            ];
+          });
+
+          if (notices.length > 0) {
+            await step.sendEvent("finished", notices);
+          }
+
+          state.settled = state.taken;
+        };
+
         if (arrived.name === threadAppendEvent) {
           const data = arrived.data as ThreadAppendData;
 
@@ -251,6 +354,19 @@ export const createThreadLoop = (
 
           if (typeof data.taken === "number") {
             state.taken = Math.max(state.taken, data.taken);
+          }
+
+          if (data.end) {
+            await settle(data.end.run, {
+              outcome: "completed",
+              ...(data.end.output !== undefined && { output: data.end.output }),
+            });
+
+            state.ended = [...(state.ended ?? []), data.end.run].slice(-20);
+
+            if (state.awaiting === data.end.run) {
+              delete state.awaiting;
+            }
           }
         } else if (arrived.name === threadListenEvent) {
           const { listen, remove } = arrived.data as ThreadListenData;
@@ -266,16 +382,30 @@ export const createThreadLoop = (
         } else if (arrived.name === internalEvents.FunctionFinished) {
           const data = arrived.data as Record<string, unknown>;
           const finished = finishedOf(data);
+          const run = String(data.run_id ?? "");
           const settled = state.settled ?? 0;
+          const said = state.ended?.includes(run) === true;
 
-          if (finished.status !== "completed") {
+          // A run that completed says so itself, with its last append. That
+          // append and this event are not ordered, so when this one is first
+          // the thread waits for the other.
+          if (finished.status === "completed" && !said) {
+            state.awaiting = run;
+          }
+
+          if (finished.status !== "completed" && !said) {
             // A run that did not complete told nobody. What it had read is
             // past `settled`; one that ended before it said how far it read
             // held at least the oldest unread entry, which is not offered to
             // another run: a message that fails every run would wake one
             // forever.
+            const before = state.taken;
+
             if (state.taken <= settled) {
-              state.taken = unreadOf(state, state.taken)[0]?.seq ?? state.taken;
+              state.taken =
+                state.log.find((entry) => {
+                  return !entry.own && entry.seq > before;
+                })?.seq ?? before;
             }
 
             const told = state.log
@@ -292,7 +422,7 @@ export const createThreadLoop = (
                     name: messageResultEvent,
                     data: {
                       id: entry.id,
-                      run_id: String(data.run_id ?? ""),
+                      run_id: run,
                       ...(finished.status === "failed"
                         ? {
                             status: "failed",
@@ -304,15 +434,33 @@ export const createThreadLoop = (
                 }),
               );
             }
-          }
 
-          state.settled = state.taken;
+            await settle(
+              run,
+              finished.status === "failed"
+                ? {
+                    outcome: "failed",
+                    error: finished.error?.message ?? "unknown error",
+                  }
+                : { outcome: "stopped" },
+            );
+          }
         } else {
           arrive(arrived);
         }
       }
 
       if (!hasUnread(state)) {
+        return;
+      }
+
+      if (input.kind === "wake") {
+        delete state.awaiting;
+      }
+
+      if (state.awaiting) {
+        loop.wake("repoke", repokeAfter);
+
         return;
       }
 
@@ -440,7 +588,14 @@ export const pulledInbox = <TMessage>(source: {
     const batch = held.splice(0, options?.max ?? held.length);
 
     // A dropped entry is read once nothing older is left unread.
-    taken = held.length === 0 ? pulled : (batch.at(-1)?.seq ?? taken);
+    taken =
+      held.length === 0
+        ? pulled
+        : Math.min(
+            ...held.map((item) => {
+              return item.seq;
+            }),
+          ) - 1;
 
     return batch.length > 0
       ? batch.map((item) => {
