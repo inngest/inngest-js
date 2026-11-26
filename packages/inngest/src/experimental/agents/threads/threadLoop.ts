@@ -128,7 +128,7 @@ export type ThreadState = {
   last?: LastRun;
 
   /**
-   * The tokens the thread's completed runs have used.
+   * The tokens the thread's runs have used, however they ended.
    */
   usage?: { input: number; output: number };
 
@@ -138,9 +138,9 @@ export type ThreadState = {
   sandboxes?: Record<string, ThreadSandboxRecord>;
 
   /**
-   * The report types the live run has sent, until it ends.
+   * The report types a run has sent, by run, until the run ends.
    */
-  reported?: string[];
+  reported?: Record<string, string[]>;
 
   /**
    * The first event to arrive: what the agent's inbox sources are worked out
@@ -175,9 +175,10 @@ export type ThreadAppendData = {
     output?: unknown;
 
     /**
-     * The tokens the run used.
+     * Every report type the run sent. The notes of them are not ordered
+     * against this append, so the run says it again here.
      */
-    usage?: { input: number; output: number };
+    reported?: string[];
 
     /**
      * Set by a run that found nothing to read: it is not the thread's last
@@ -187,9 +188,14 @@ export type ThreadAppendData = {
   };
 
   /**
-   * Report types the run just sent.
+   * Report types a run just sent.
    */
-  reported?: string[];
+  reported?: { run: string; types: string[] };
+
+  /**
+   * Tokens the run has used since it last said.
+   */
+  usage?: { input: number; output: number };
 
   /**
    * Changes to what the thread keeps of sandboxes, by name.
@@ -441,9 +447,10 @@ export const createThreadLoop = (
             | { outcome: "failed"; error: string }
             | { outcome: "stopped" },
           idle = false,
+          sent: string[] = [],
         ) => {
           const settled = state.settled ?? 0;
-          const reported = state.reported ?? [];
+          const reported = [...(state.reported?.[run] ?? []), ...sent];
 
           if (!idle) {
             state.last = {
@@ -528,8 +535,25 @@ export const createThreadLoop = (
             state.sandboxes = { ...state.sandboxes, [name]: record };
           }
 
-          if (data.reported) {
-            state.reported = [...(state.reported ?? []), ...data.reported];
+          // A note that arrives after its run ended is for nobody.
+          if (
+            data.reported &&
+            state.last?.runId !== data.reported.run &&
+            !state.ended?.includes(data.reported.run)
+          ) {
+            const { run, types } = data.reported;
+
+            state.reported = {
+              ...state.reported,
+              [run]: [...(state.reported?.[run] ?? []), ...types],
+            };
+          }
+
+          if (data.usage) {
+            state.usage = {
+              input: (state.usage?.input ?? 0) + data.usage.input,
+              output: (state.usage?.output ?? 0) + data.usage.output,
+            };
           }
 
           if (typeof data.taken === "number") {
@@ -546,14 +570,8 @@ export const createThreadLoop = (
                 }),
               },
               data.end.idle === true,
+              data.end.reported,
             );
-
-            if (data.end.usage) {
-              state.usage = {
-                input: (state.usage?.input ?? 0) + data.end.usage.input,
-                output: (state.usage?.output ?? 0) + data.end.usage.output,
-              };
-            }
 
             state.ended = [...(state.ended ?? []), data.end.run].slice(-20);
 

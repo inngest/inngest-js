@@ -791,8 +791,20 @@ export function createAgentFunction(
         // What the run sends its thread: its turns, and how far it has read.
         let appends = 0;
         let appended = 0;
+        const told = { input: 0, output: 0 };
         const appendEvent = (entries?: ThreadAppendData["entries"]) => {
           appended = taken();
+
+          // What the run has used since it last said, so a run that fails
+          // later has still been counted.
+          const usage = {
+            input: (limits.used?.input ?? 0) - usedBefore.input - told.input,
+            output:
+              (limits.used?.output ?? 0) - usedBefore.output - told.output,
+          };
+
+          told.input += usage.input;
+          told.output += usage.output;
 
           return {
             name: threadAppendEvent,
@@ -801,6 +813,7 @@ export function createAgentFunction(
               thread: threadKey,
               ...(entries && { entries }),
               taken: appended,
+              ...((usage.input > 0 || usage.output > 0) && { usage }),
             } satisfies ThreadAppendData,
           };
         };
@@ -1143,7 +1156,7 @@ export function createAgentFunction(
               data: {
                 agent: ref,
                 thread: threadKey,
-                reported: [type],
+                reported: { run: runId, types: [type] },
               } satisfies ThreadAppendData,
             };
           },
@@ -1441,10 +1454,10 @@ export function createAgentFunction(
                 end: {
                   run: runId,
                   output: result,
-                  usage: {
-                    input: (limits.used?.input ?? 0) - usedBefore.input,
-                    output: (limits.used?.output ?? 0) - usedBefore.output,
-                  },
+                  ...(reportBook &&
+                    reportBook.sent.size > 0 && {
+                      reported: [...reportBook.sent],
+                    }),
                 },
               } satisfies ThreadAppendData,
             },
