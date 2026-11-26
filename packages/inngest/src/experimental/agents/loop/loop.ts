@@ -116,6 +116,8 @@ const textOfJson = (value: unknown): string => {
  * - `agent/finished`: which agent and thread finished, the outcome, then the
  *   output or the error, and the owed reports it never sent when the app has
  *   no KV store.
+ * - `agent/thread.ended`: which agent and thread ended without being
+ *   dismissed, and why.
  * - `agent/group.joined`: who joined the group and the thread key to reach it
  *   with.
  * - a report (an event of the type the starter asked for, such as
@@ -185,6 +187,15 @@ export const formatEvent = (
     }
 
     return `${who} finished: stopped.${owed}`;
+  }
+
+  if (event.name === "agent/thread.ended") {
+    const why =
+      data.reason === "idle"
+        ? "nothing happened on it for too long"
+        : "it ended itself";
+
+    return `${whoOf(from)}${where} has ended and was deleted: ${why}. It can't be reached again; start a new agent if you need one.`;
   }
 
   if (event.name === "agent/group.joined") {

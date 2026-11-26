@@ -9,8 +9,9 @@
  * - `start_agent({ address, input?, attach? })`: starts an agent on a new
  *   thread; with `attach` it ends when the model's run does.
  * - `stop_agent({ thread })`: stops the run of a thread the model started.
+ * - `dismiss_agent({ thread })`: ends a thread the model started for good.
  *
- * Sandbox code gets the same two plus `agent_result({ thread })`, which waits
+ * Sandbox code gets the same three plus `agent_result({ thread })`, which waits
  * for the run's end: code waits, so nothing it started lands in an inbox.
  */
 
@@ -46,11 +47,13 @@ import {
   threadHandle,
   threadSessions,
 } from "../threads/thread.ts";
+import { threadExists } from "../threads/threadLoop.ts";
 import { trackChild } from "./children.ts";
 import { nextCount } from "./executionCounter.ts";
 import {
   type Grant,
   grantOfExecution,
+  hasStarted,
   proofOf,
   renewalOfExecution,
 } from "./grant.ts";
@@ -302,6 +305,38 @@ const checkReach = (
   );
 };
 
+/**
+ * Refuses a thread the caller started in an earlier run that has since ended,
+ * so a model hears it rather than sending to nobody.
+ */
+const checkThere = async (tool: string, thread: string) => {
+  const execution = executionOf();
+  const self = execution.agent;
+  const agent = agentOfKey(thread);
+
+  if (
+    !self ||
+    !agent ||
+    hasStarted(execution.instance, thread) ||
+    relationOf(clientOf(), self.thread, thread)?.relation !== "child"
+  ) {
+    return;
+  }
+
+  const there = await step.run(
+    `thread:${thread}:there:${nextCount(execution.instance, "thread.there")}`,
+    () => {
+      return threadExists(clientOf(), agent, thread);
+    },
+  );
+
+  if (!there) {
+    throw new Error(
+      `${tool} did nothing: thread "${thread}" has ended (it was dismissed, or nothing happened on it for too long) and was deleted. Start a new agent with start_agent if you need one.`,
+    );
+  }
+};
+
 const stopAgent = async ({ thread }: { thread: string }) => {
   // The thread's run record is the target agent's own, whose address starts
   // the key.
@@ -377,6 +412,8 @@ const messageAgent = async ({
   // A parent's address comes from the key that names it; any other thread's
   // agent leads its key.
   const reach = checkReach("message_agent", thread);
+
+  await checkThere("message_agent", thread);
   const address = reach.address ?? addressOfThread(thread);
   const { grant } = reach;
 
@@ -407,6 +444,8 @@ const askAgent = async ({
   question: string;
 }) => {
   const reach = checkReach("ask_agent", thread);
+
+  await checkThere("ask_agent", thread);
   const agent = reach.address ?? addressOfThread(thread);
   const execution = executionOf();
   const self = execution.agent;
@@ -478,7 +517,7 @@ const startDescription: ToolDescriptionParts = {
   avoid:
     "to wait for an agent: end your turn instead, and its result reaches you as a message",
   context:
-    "Agents you start run on their own. Their reports, questions and final results reach you as messages, so you never need to ask them for status: to wait for them, end your turn. A report needs no answer.",
+    "Agents you start run on their own. Their reports, questions and final results reach you as messages, so you never need to ask them for status: to wait for them, end your turn. A report needs no answer. An agent that has finished is kept, with what it did, so you can message it to continue. When you will not need it again, end it with `dismiss_agent`; one you leave is deleted after it has sat unused for a while.",
 };
 
 /**
@@ -493,10 +532,10 @@ const codeStartDescription: ToolDescriptionParts = {
 };
 
 const stopDescription: ToolDescriptionParts = {
-  does: "Stops the run of an agent you started, or the agent that started you, by its thread key. You get the agent's outcome as a message.",
-  use: "when its work is no longer needed",
+  does: "Stops the run of an agent you started, or the agent that started you, by its thread key. You get the agent's outcome as a message. The agent and what it has done are kept, and a message starts it again.",
+  use: "when what it is doing right now is no longer needed",
   avoid:
-    "to end your own turn or to wait: for that, end your turn or call `wait`",
+    "to end your own turn or to wait: for that, end your turn or call `wait`. To be rid of an agent you started for good, use `dismiss_agent`",
 };
 
 const dismissDescription: ToolDescriptionParts = {
@@ -504,6 +543,11 @@ const dismissDescription: ToolDescriptionParts = {
   use: "once you have everything you need from it and will not message it again",
   avoid:
     "while you may still want to ask it something or have it continue: an agent you leave alone is kept, and cleaned up later on its own",
+};
+
+const codeDismissDescription: ToolDescriptionParts = {
+  does: "Ends an agent this code started for good, by its thread key: its run is stopped, and its history, its sandboxes and every agent it started are deleted.",
+  use: "once the code has the agent's result and will not use it again",
 };
 
 const codeStopDescription: ToolDescriptionParts = {
@@ -517,7 +561,7 @@ const messageDescription: ToolDescriptionParts = {
   avoid:
     "to ask for status, to acknowledge a report, or to send your own final result: results and reports arrive on their own, and your final result goes to whoever started you when you finish",
   context:
-    "With `ask_agent` and `stop_agent`, it reaches only the thread that started you and threads you started, by their thread keys. No other thread can be reached.",
+    "With `ask_agent`, `stop_agent` and `dismiss_agent`, it reaches only the thread that started you and threads you started, by their thread keys. No other thread can be reached.",
 };
 
 const askDescription: ToolDescriptionParts = {
@@ -707,7 +751,8 @@ export const agentToolsFor = (
 };
 
 /**
- * The tools sandbox code gets: `start_agent` and `stop_agent` as for a model,
+ * The tools sandbox code gets: `start_agent`, `stop_agent` and
+ * `dismiss_agent` as for a model,
  * plus `agent_result({ thread })`, which waits for the run to end and gives
  * `{ outcome, output | error }`. It waits (the script exits and runs again from
  * its journal) on the invoke that started the run, so a run that finished
@@ -715,7 +760,10 @@ export const agentToolsFor = (
  */
 export const sandboxAgentTools = (
   options: AgentToolSetOptions = {},
-): Record<"start_agent" | "stop_agent" | "agent_result", SandboxTool> => {
+): Record<
+  "start_agent" | "stop_agent" | "dismiss_agent" | "agent_result",
+  SandboxTool
+> => {
   return {
     start_agent: tool.group({
       description: codeStartDescription,
@@ -728,6 +776,12 @@ export const sandboxAgentTools = (
       input: stopInput,
       output: okOutput,
       run: stopAgent,
+    }),
+    dismiss_agent: tool.group({
+      description: codeDismissDescription,
+      input: stopInput,
+      output: okOutput,
+      run: dismissAgent,
     }),
     agent_result: tool.group({
       description: {

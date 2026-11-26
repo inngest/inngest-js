@@ -484,7 +484,15 @@ export const createThreadLoop = (
         ) {
           const id = (event as { id?: string }).id;
 
-          if (made.name === "agent/message" && id?.startsWith("msg:")) {
+          if (made.name === "agent/question") {
+            await step.sendEvent("ended", {
+              name: "agent/answer",
+              data: {
+                re: (made.data as { id?: string }).id,
+                outcome: "refused",
+              },
+            });
+          } else if (made.name === "agent/message" && id?.startsWith("msg:")) {
             await step.sendEvent("ended", {
               name: messageResultEvent,
               data: {
@@ -1006,7 +1014,7 @@ export const createThreadLoop = (
 /**
  * Whether a thread is there: whether its loop holds anything for the key.
  */
-const threadExists = async (
+export const threadExists = async (
   client: Inngest.Any,
   agent: string, // the agent's address, `"appId/functionId"`
   thread: string, // the thread's key
