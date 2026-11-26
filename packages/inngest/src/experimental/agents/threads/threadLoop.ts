@@ -231,13 +231,15 @@ const missingOf = (
 
 /**
  * The subscription ID of a listen: the same event and filter give the same ID,
- * so a second listen replaces the first and a drop finds it.
+ * so a second listen replaces the first and a drop finds it. A listen the
+ * model asked for is known by its own `where`, not by the filter the agent's
+ * `scope` made of it, which a drop does not carry.
  */
-const listenId = (asked: ThreadListen): string => {
+const listenId = (asked: ThreadListen, filter = asked.if): string => {
   const name = asked.event.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 60);
   const hash = hashjs
     .sha256()
-    .update(JSON.stringify([asked.event, asked.if ?? ""]))
+    .update(JSON.stringify([asked.event, filter ?? ""]))
     .digest("hex")
     .slice(0, 16);
 
@@ -582,10 +584,12 @@ export const createThreadLoop = (
         } else if (arrived.name === threadListenEvent) {
           const { listen, remove } = arrived.data as ThreadListenData;
 
+          const id = listenId(listen, listen.where ?? listen.if);
+
           if (remove) {
-            loop.unsubscribe(listenId(listen));
+            loop.unsubscribe(id);
           } else {
-            loop.subscribe(listenId(listen), {
+            loop.subscribe(id, {
               event: listen.event,
               ...(listen.if && { if: listen.if }),
             });
