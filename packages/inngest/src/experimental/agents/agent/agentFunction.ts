@@ -181,6 +181,8 @@ import type {
   AgentFunctionConfig,
   AgentMessage,
   InboxSource,
+  InboxSourceInput,
+  InboxSourcesFn,
 } from "./types.ts";
 
 /**
@@ -491,7 +493,14 @@ export function createAgentFunction(
   );
 
   // A source written as just an event is placed by the agent's `thread`.
-  for (const source of config.inbox ?? []) {
+  const inboxSources = config.inbox as
+    | readonly InboxSourceInput[]
+    | InboxSourcesFn
+    | undefined;
+  const staticSources =
+    typeof inboxSources === "function" ? [] : (inboxSources ?? []);
+
+  for (const source of staticSources) {
     if (
       (typeof source === "string" || !("event" in source)) &&
       !config.thread
@@ -532,19 +541,39 @@ export function createAgentFunction(
         }),
     ],
     key: singletonKey(triggers),
-    sources: (config.inbox ?? []).map((source) => {
-      const own =
-        typeof source !== "string" && "event" in source
-          ? (source as InboxSource)
-          : undefined;
-      const thread = own ? own.thread : config.thread;
+    sources: (started) => {
+      if (typeof inboxSources === "function") {
+        return inboxSources(started).map((source) => {
+          return {
+            event: eventNameOf(source.event),
+            ...(source.if && { if: source.if }),
+          };
+        });
+      }
 
-      return {
-        event: eventNameOf(own ? own.event : (source as InboxSource["event"])),
-        ...(thread && { thread: toAsync(thread) }),
-        ...(own?.if && { if: own.if }),
-      };
-    }),
+      // A listed source is placed by its `thread` (or the agent's), read off
+      // the arriving event and matched to this thread's key.
+      return staticSources.map((source) => {
+        const own =
+          typeof source !== "string" && "event" in source
+            ? (source as InboxSource)
+            : undefined;
+        const thread = own ? own.thread : config.thread;
+        const filter = [
+          thread && `(${toAsync(thread)}) == ${JSON.stringify(started.thread)}`,
+          own?.if && `(${own.if})`,
+        ]
+          .filter(Boolean)
+          .join(" && ");
+
+        return {
+          event: eventNameOf(
+            own ? own.event : (source as InboxSource["event"]),
+          ),
+          ...(filter && { if: filter }),
+        };
+      });
+    },
   });
   const invoked = triggers.find((trigger) => {
     return trigger.event === internalEvents.FunctionInvoked;

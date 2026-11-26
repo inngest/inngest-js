@@ -111,10 +111,16 @@ export type ThreadState = {
   awaiting?: string;
 
   /**
-   * The agent's inbox sources this thread is subscribed to, as they were
+   * The first event to arrive: what the agent's inbox sources are worked out
+   * from, kept so a deploy that changes them can work them out again.
+   */
+  first?: { name: string; data?: unknown };
+
+  /**
+   * The subscription IDs of the agent's inbox sources this thread holds, as they were
    * written when it subscribed.
    */
-  sources?: string;
+  sources?: string[];
 
   /**
    * The IDs of the events appended most recently, so an event that arrives
@@ -237,12 +243,12 @@ export const createThreadLoop = (
      * run. `thread` gives the thread key of an arriving event (read as
      * `async`), and `if` is the source's own filter.
      */
-    sources?: { event: string; thread?: string; if?: string }[];
+    sources?: (thread: {
+      thread: string;
+      event: { name: string; data?: unknown };
+    }) => ThreadListen[];
   },
 ) => {
-  const sources = options.sources ?? [];
-  const wanted = JSON.stringify(sources);
-
   const ref = `${client.id}/${options.agentId}`;
   const own = `event.data.agent == "${ref}"`;
 
@@ -272,6 +278,39 @@ export const createThreadLoop = (
         state.log.push({ ...entry, seq: (state.log.at(-1)?.seq ?? 0) + 1 });
       };
 
+      // A thread watches the agent's inbox sources from its first arrival, and
+      // matches what it holds to what they give now on every run after. A
+      // source event reaches only a thread that exists, so it never makes one.
+      const watch = () => {
+        if (!options.sources || !state.first) {
+          return;
+        }
+
+        const wanted = new Map(
+          options
+            .sources({ thread: input.key ?? "", event: state.first })
+            .map((source) => [`source:${listenId(source)}`, source]),
+        );
+        const held = state.sources ?? [];
+
+        for (const id of held) {
+          if (!wanted.has(id)) {
+            loop.unsubscribe(id);
+          }
+        }
+
+        for (const [id, source] of wanted) {
+          if (!held.includes(id)) {
+            loop.subscribe(id, {
+              event: source.event,
+              ...(source.if && { if: source.if }),
+            });
+          }
+        }
+
+        state.sources = [...wanted.keys()];
+      };
+
       const arrive = (arrived: {
         id?: string;
         name: string;
@@ -292,28 +331,12 @@ export const createThreadLoop = (
         if (arrived.id) {
           state.seen = [...state.seen, arrived.id].slice(-seenKept);
         }
+
+        state.first ??= { name: arrived.name, data: arrived.data };
+        watch();
       };
 
-      // A thread watches the agent's inbox sources from its first run. A
-      // source event reaches only a thread that exists, so it never makes one.
-      if (sources.length > 0 && state.sources !== wanted) {
-        sources.forEach((source, index) => {
-          const filter = [
-            source.thread &&
-              `(${source.thread}) == ${JSON.stringify(input.key)}`,
-            source.if && `(${source.if})`,
-          ]
-            .filter(Boolean)
-            .join(" && ");
-
-          loop.subscribe(`source:${index}`, {
-            event: source.event,
-            ...(filter && { if: filter }),
-          });
-        });
-
-        state.sources = wanted;
-      }
+      watch();
 
       if (input.kind === "subscription" && input.id) {
         for (const message of (await loop.inbox(input.id).take()) ?? []) {

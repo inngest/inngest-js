@@ -386,9 +386,11 @@ export interface AgentFunctionConfig<
    * type or name (`inbox: [ciPassed]`) is placed by the agent's own `thread`;
    * an agent with no `thread` can't have one.
    */
-  inbox?: AgentTypesOf<TTypes>["sources"] extends readonly InboxSourceInput[]
-    ? AgentTypesOf<TTypes>["sources"]
-    : readonly InboxSourceInput[];
+  inbox?:
+    | (AgentTypesOf<TTypes>["sources"] extends readonly InboxSourceInput[]
+        ? AgentTypesOf<TTypes>["sources"]
+        : readonly InboxSourceInput[])
+    | InboxSourcesFn;
 
   /**
    * EXPERIMENTAL: the events the model may ask its thread to watch with the
@@ -483,6 +485,36 @@ export type InboxSource = {
    */
   event: string | EventTypeWithAnySchema<string>;
 } & ({ thread: string; if?: string } | { if: string; thread?: string });
+
+/**
+ * An `inbox` written as a function: what a thread watches, worked out from the
+ * thread's key and the first event to arrive on it (a trigger, a message, a
+ * cron tick). It gives each event to watch with an `if` over the arriving
+ * event (`async`), so the key or anything from that first event goes into the
+ * `if` as a literal. It is called on every run of the thread and must give the
+ * same answer for the same input.
+ */
+export type InboxSourcesFn = (thread: {
+  /**
+   * The thread's key.
+   */
+  thread: string;
+
+  /**
+   * The first event to arrive on the thread.
+   */
+  event: { name: string; data?: unknown };
+}) => readonly {
+  /**
+   * The event: a name or an `eventType()`.
+   */
+  event: string | EventTypeWithAnySchema<string>;
+
+  /**
+   * Which of those events, as an expression over `async`.
+   */
+  if?: string;
+}[];
 
 /**
  * What an `inbox` takes for a source: an `InboxSource`, or just the event (a
