@@ -379,9 +379,9 @@ export interface AgentFunctionConfig<
     | AgentLoop;
 
   /**
-   * Event sources that reach a live run of the thread they map to and never
-   * start one, and read through the one `inbox`.
-   * `triggers` still starts and wakes runs. Each source maps its own events to the
+   * Event sources a thread watches once it exists, read through the one
+   * `inbox`. A source event never makes a thread: `triggers` does that. On a
+   * thread with no live run it starts one, like any other arrival. Each source maps its own events to the
    * thread key with its `thread` expression. A source written as just an event
    * type or name (`inbox: [ciPassed]`) is placed by the agent's own `thread`;
    * an agent with no `thread` can't have one.
