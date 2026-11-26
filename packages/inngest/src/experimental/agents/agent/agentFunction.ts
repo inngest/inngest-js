@@ -1151,7 +1151,14 @@ export function createAgentFunction(
           return unwrapped as unknown as AgentMessage;
         };
 
-        const { inbox, taken } = pulledInbox({
+        // A run holds the entry that woke it whether or not its body reads
+        // the inbox: a body that never does would otherwise be woken by the
+        // same entry forever, and whoever waits on it would never hear.
+        const taken = () => {
+          return Math.max(tookByBody(), woke.seq);
+        };
+
+        const { inbox, taken: tookByBody } = pulledInbox({
           first: unread,
           read,
           wait,
