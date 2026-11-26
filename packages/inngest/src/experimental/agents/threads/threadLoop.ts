@@ -9,6 +9,7 @@
  * `taken`, and sends back its turns and the new `taken` as an append.
  */
 
+import hashjs from "hash.js";
 import type { Inngest } from "../../../components/Inngest.ts";
 import type { InngestFunction } from "../../../components/InngestFunction.ts";
 import type {
@@ -153,9 +154,14 @@ export type ThreadListenData = {
  * so a second listen replaces the first and a drop finds it.
  */
 const listenId = (asked: ThreadListen): string => {
-  return `listen:${asked.event}:${asked.if ?? ""}`
-    .replace(/[^a-zA-Z0-9:._-]/g, "_")
-    .slice(0, 200);
+  const name = asked.event.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 60);
+  const hash = hashjs
+    .sha256()
+    .update(JSON.stringify([asked.event, asked.if ?? ""]))
+    .digest("hex")
+    .slice(0, 16);
+
+  return `listen:${name}:${hash}`;
 };
 
 /**
