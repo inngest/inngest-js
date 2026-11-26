@@ -240,6 +240,12 @@ export type ThreadAppendData = {
     close?: boolean;
 
     /**
+     * What the run left open when it ended: a question it asked, agents it
+     * started. Its starter hears that it waits, not that it finished.
+     */
+    waiting?: ("answer" | "agents")[];
+
+    /**
      * Every report type the run sent. The notes of them are not ordered
      * against this append, so the run says it again here.
      */
@@ -656,6 +662,11 @@ export const createThreadLoop = (
           run: string,
           outcome:
             | { outcome: "completed"; output?: unknown }
+            | {
+                outcome: "waiting";
+                on: ("answer" | "agents")[];
+                output?: unknown;
+              }
             | { outcome: "failed"; error: string }
             | { outcome: "stopped" },
           idle = false,
@@ -668,7 +679,11 @@ export const createThreadLoop = (
             state.last = {
               runId: run,
               status:
-                outcome.outcome === "stopped" ? "cancelled" : outcome.outcome,
+                outcome.outcome === "stopped"
+                  ? "cancelled"
+                  : outcome.outcome === "waiting"
+                    ? "completed"
+                    : outcome.outcome,
               at: arrived.ts ?? 0,
               ...(outcome.outcome === "failed" && {
                 error: summarize(outcome.error),
@@ -704,9 +719,14 @@ export const createThreadLoop = (
                     key: from.thread ?? input.key,
                   },
                   ...outcome,
+                  ...(reported.length > 0 && {
+                    reported: [...new Set(reported)],
+                  }),
 
-                  // What the run owed its starter and never sent.
-                  ...missingOf(from.reports, reported),
+                  // What the run owed its starter and never sent. A run
+                  // that waits has not had its last chance to send it.
+                  ...(outcome.outcome !== "waiting" &&
+                    missingOf(from.reports, reported)),
 
                   // An attached child may have been stopped because its
                   // parent's run ended, which must not start the parent again.
@@ -816,7 +836,9 @@ export const createThreadLoop = (
             await settle(
               data.end.run,
               {
-                outcome: "completed",
+                ...(data.end.waiting && data.end.waiting.length > 0
+                  ? { outcome: "waiting", on: data.end.waiting }
+                  : { outcome: "completed" }),
                 ...(data.end.output !== undefined && {
                   output: data.end.output,
                 }),

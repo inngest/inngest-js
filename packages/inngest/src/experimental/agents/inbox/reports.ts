@@ -510,11 +510,16 @@ export const resolveReports = (
           });
 
     for (const place of where) {
+      // A function that is not an agent has no thread for a report to go to.
+      // It reads the report from the handle (`report(type)`), where the
+      // run's result carries it.
+      if (!place && targets.length === 0) {
+        continue;
+      }
+
       if (!place) {
         throw new Error(
-          targets.length === 0
-            ? `The report "${type}" has no thread to go to: it was started by a function that is not an agent, so name a thread with \`to\`.`
-            : `The report "${type}" is sent to a handle that is not an agent's thread. Use \`thread\` or \`agent.thread(key)\`.`,
+          `The report "${type}" is sent to a handle that is not an agent's thread. Use \`thread\` or \`agent.thread(key)\`.`,
         );
       }
 
@@ -541,6 +546,11 @@ export const resolveReports = (
 export interface ReportBook {
   readonly spec: ReportSpec;
   readonly sent: Set<string>;
+
+  /**
+   * The data of the last report of each type sent.
+   */
+  readonly data: Map<string, unknown>;
 
   /**
    * Makes what a report to `target` carries so its receiver can tell the
@@ -703,6 +713,7 @@ export const sendReport = async (
   });
 
   book.sent.add(type);
+  book.data.set(type, data);
 
   if (destinations.length === 0) {
     return;

@@ -27,9 +27,11 @@ import {
 } from "../agent/grant.ts";
 import { relationOf } from "../agent/relations.ts";
 import {
+  AgentReportMissingError,
   AgentStoppedError,
   AgentTimeoutError,
   noop,
+  type ReportDataOf,
   type ResultOptions,
 } from "../agent/runResults.ts";
 import { senderOf } from "../agent/sender.ts";
@@ -102,13 +104,29 @@ export interface AskOptions {
  */
 export interface RunHandle<TOutput = unknown> {
   /**
-   * Waits for the output of the run that took the message: the live run it
+   * Waits for the run that took the message and gives its output: the last
+   * text it produced, or what its handler returned. For a typed answer, ask
+   * for a report and wait with `report(type)`. The run is the live run it
    * folded into (which, for a trigger-started run, ends after its `idle`), or
    * a new run it started on an idle thread. It throws when the run failed or
    * was stopped. With a `timeout` it throws an `AgentTimeoutError` when the run
    * is not done in time, and the run keeps going. It works whenever it is called.
    */
   result(options?: ResultOptions): Promise<TOutput>;
+
+  /**
+   * EXPERIMENTAL: waits for the run to end and gives the data of the report
+   * of `type` it sent, typed by the event type's schema (the last one, when
+   * it sent several). It throws an `AgentReportMissingError` when the run
+   * ended without sending one, and as `result()` does when the run failed,
+   * was stopped or is not done in time. Use it, not `result()`, when you act
+   * on what comes back: `result()` is only the last text the run produced.
+   * The agent must have been started with the report (`reports`).
+   */
+  report<TEvent extends { readonly name: string; readonly schema?: unknown }>(
+    type: TEvent,
+    options?: ResultOptions,
+  ): Promise<ReportDataOf<TEvent>>;
 }
 
 /**
@@ -257,10 +275,13 @@ export function sendMessage<TOutput = unknown>(
   const opened = inboxOpenedPromise(answers);
   const sent = step.sendEvent(`${id}:send`, event);
   const ready = Promise.all([opened, sent]);
-  const handle: RunHandle<TOutput> = {
-    async result(options) {
-      await ready;
+  // How the run ended, once it is known: `result()` and `report()` read the
+  // one answer.
+  let ended: AgentMessageResultData | undefined;
+  const completed = async (options?: ResultOptions) => {
+    await ready;
 
+    if (!ended) {
       const got =
         options?.timeout === undefined
           ? await answers.next()
@@ -270,17 +291,34 @@ export function sendMessage<TOutput = unknown>(
         throw new AgentTimeoutError(`${agent} (thread ${key})`);
       }
 
-      const data = got.data as AgentMessageResultData;
+      ended = got.data as AgentMessageResultData;
+    }
 
-      if (data.status === "failed") {
-        throw new Error(data.error);
+    if (ended.status === "failed") {
+      throw new Error(ended.error);
+    }
+
+    if (ended.status === "stopped") {
+      throw new AgentStoppedError(agent, ended.run_id);
+    }
+
+    return ended;
+  };
+  const handle: RunHandle<TOutput> = {
+    async result(options) {
+      return (await completed(options)).output as TOutput;
+    },
+    async report(type, options) {
+      const reports = (await completed(options)).reports ?? {};
+
+      if (!Object.hasOwn(reports, type.name)) {
+        throw new AgentReportMissingError(
+          `${agent} (thread ${key})`,
+          type.name,
+        );
       }
 
-      if (data.status === "stopped") {
-        throw new AgentStoppedError(agent, data.run_id);
-      }
-
-      return data.output as TOutput;
+      return reports[type.name] as never;
     },
   };
   // The call is done when the message is sent: the open and the send are both
@@ -293,7 +331,10 @@ export function sendMessage<TOutput = unknown>(
 
   called.catch(noop);
 
-  return Object.assign(called, { result: handle.result });
+  return Object.assign(called, {
+    result: handle.result,
+    report: handle.report,
+  });
 }
 
 /**

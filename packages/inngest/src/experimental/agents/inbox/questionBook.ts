@@ -17,6 +17,7 @@ export class QuestionBook {
   private readonly replied = new Set<string>();
   private readonly asked = new Map<string, string>();
   private readonly closed = new Set<string>();
+  private readonly answered = new Set<string>();
 
   /**
    * Notes a question that reached the inbox.
@@ -58,6 +59,22 @@ export class QuestionBook {
    */
   ask(id: string, text: string): void {
     this.asked.set(id, text);
+  }
+
+  /**
+   * Notes that an answer to a question the model asked reached the inbox.
+   */
+  answer(id: string): void {
+    this.answered.add(id);
+  }
+
+  /**
+   * The questions asked that have no answer yet, by ID.
+   */
+  open(): string[] {
+    return [...this.asked.keys()].filter((id) => {
+      return !this.answered.has(id) && !this.closed.has(id);
+    });
   }
 
   /**

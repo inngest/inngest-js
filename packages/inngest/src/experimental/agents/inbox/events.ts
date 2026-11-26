@@ -170,10 +170,19 @@ export type AgentFinishedData = AgentRouting & {
    * is not set when the child owed none.
    */
   missing?: string[];
+
+  /**
+   * The types of the reports the run sent.
+   */
+  reported?: string[];
 } & (
     | { outcome: "completed"; output?: Json }
     | { outcome: "failed"; error: string }
     | { outcome: "stopped" }
+
+    // The run ended, and the thread is not done: it waits for an answer to
+    // a question the run asked, or for agents the run started.
+    | { outcome: "waiting"; on: ("answer" | "agents")[]; output?: Json }
   );
 
 /**
@@ -236,7 +245,15 @@ export type AgentMessageResultData = {
  * How the run that took a message ended.
  */
 export type MessageOutcome =
-  | { status: "completed"; output?: Json }
+  | {
+      status: "completed";
+      output?: Json;
+
+      /**
+       * The data of the last report of each type the run sent.
+       */
+      reports?: Record<string, Json>;
+    }
   | { status: "failed"; error: string }
   | { status: "stopped" };
 

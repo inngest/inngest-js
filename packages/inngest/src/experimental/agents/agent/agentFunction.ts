@@ -251,17 +251,26 @@ const defaultModelBody: AgentBody<{ model: AgentModel }> = async ({
   for await (const batch of inbox.batches({ timeout: 0 })) {
     const result = await loop(batch);
 
-    answer = result.text;
+    answer = result.text || answer;
   }
 
-  // A run opened through a handle waits for the children it started, up to a
-  // bound. When the bound is reached with some still running, the model gets
-  // one last turn that names them, and its answer is the run's output.
+  // A run opened through a handle waits for the children it started and
+  // the answers to the questions it asked, up to a bound. When the bound is
+  // reached with some still running, the model gets one last turn that names
+  // them, and its answer is the run's output.
   const execution = getAsyncCtxSync()?.execution;
   const waits = execution?.agentBridge?.handleOpened === true;
   const until = Date.now() + childWait.ms;
 
-  while (waits && execution && openChildren(execution.instance).length > 0) {
+  const open = () => {
+    return (
+      execution !== undefined &&
+      (openChildren(execution.instance).length > 0 ||
+        (execution.agentBridge?.questions?.open().length ?? 0) > 0)
+    );
+  };
+
+  while (waits && open()) {
     const batch = await inbox.take({ timeout: new Date(until) });
 
     if (!batch) {
@@ -1148,9 +1157,18 @@ export function createAgentFunction(
 
           if (
             unwrapped.name === agentFinishedEvent &&
-            typeof sender?.key === "string"
+            typeof sender?.key === "string" &&
+            (unwrapped.data as { outcome?: string }).outcome !== "waiting"
           ) {
             settleChild(instance, sender.key);
+          }
+
+          if (unwrapped.name === "agent/answer") {
+            const re = (unwrapped.data as { re?: unknown } | undefined)?.re;
+
+            if (typeof re === "string") {
+              questions.answer(re);
+            }
           }
 
           if (unwrapped.name === agentQuestionEvent) {
@@ -1198,6 +1216,7 @@ export function createAgentFunction(
         const reportBook: ReportBook | undefined = reportSpec && {
           spec: reportSpec,
           sent: new Set(),
+          data: new Map(),
           note: (type) => {
             return {
               name: threadAppendEvent,
@@ -1505,6 +1524,11 @@ export function createAgentFunction(
           rejected = await closeAll();
           closingSandboxes = undefined;
 
+          // What the run leaves open: its starter hears that it waits.
+          const leftOpen = [
+            ...(questions.open().length > 0 ? (["answer"] as const) : []),
+            ...(openChildren(instance).length > 0 ? (["agents"] as const) : []),
+          ];
           const last = appendEvent();
           const closing = [
             {
@@ -1516,6 +1540,7 @@ export function createAgentFunction(
                   run: runId,
                   output: result,
                   ...(closes.thread && { close: true }),
+                  ...(leftOpen.length > 0 && { waiting: leftOpen }),
                   ...(reportBook &&
                     reportBook.sent.size > 0 && {
                       reported: [...reportBook.sent],
@@ -1533,6 +1558,13 @@ export function createAgentFunction(
                   run_id: runId,
                   status: "completed",
                   output: result as Json,
+                  ...(reportBook &&
+                    reportBook.data.size > 0 && {
+                      reports: Object.fromEntries(reportBook.data) as Record<
+                        string,
+                        Json
+                      >,
+                    }),
                 });
               }),
           ];

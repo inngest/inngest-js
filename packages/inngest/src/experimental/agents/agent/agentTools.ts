@@ -513,7 +513,7 @@ const replyTo = async ({ to, text }: { to: string; text: string }) => {
  */
 const startDescription: ToolDescriptionParts = {
   does: "Starts another agent on a new thread to work on its own. It returns the new thread's key at once and does not wait: the agent's reports, questions and final result reach you later as messages.",
-  use: "to hand off work that another agent does (`describe_agent` shows the input it takes). Ask for `reports` if you want updates while it works; a report you ask for is required unless you set `required: false`",
+  use: "to hand off work that another agent does (`describe_agent` shows the input it takes). Ask for `reports` when you need particular facts back, or updates while it works: its final result is only the last thing it said, and a report is data of the type you named. A report you ask for is required unless you set `required: false`",
   avoid:
     "to wait for an agent: end your turn instead, and its result reaches you as a message",
   context:

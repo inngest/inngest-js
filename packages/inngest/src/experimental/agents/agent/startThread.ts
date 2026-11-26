@@ -24,6 +24,7 @@ import {
 import type { Json } from "../json.ts";
 import type { LentMachine } from "../sandboxes/defs.ts";
 import {
+  type RunHandle,
   sendMessage,
   type ThreadHandle,
   threadHandle,
@@ -126,6 +127,14 @@ export interface StartedThread<TOutput = unknown>
    * later `result()` keeps waiting for the same run.
    */
   result(options?: ResultOptions): Promise<TOutput>;
+
+  /**
+   * EXPERIMENTAL: waits for the run `start()` began and gives the data of the
+   * report of `type` it sent, typed by the event type's schema. It throws an
+   * `AgentReportMissingError` when the run ended without sending one. See
+   * `RunHandle.report`.
+   */
+  report: RunHandle<TOutput>["report"];
 }
 
 /**
@@ -135,7 +144,10 @@ export interface StartedThread<TOutput = unknown>
 export type StartedThreadPromise<TOutput = unknown> = Promise<
   StartedThread<TOutput>
 > &
-  Pick<StartedThread<TOutput>, "result" | "stop" | "message" | "ask">;
+  Pick<
+    StartedThread<TOutput>,
+    "result" | "report" | "stop" | "message" | "ask"
+  >;
 
 /**
  * Schedules the defer that sends `agent/parent.ended` when this run ends for
@@ -308,6 +320,11 @@ export function startThread<TOutput>(
                 return made.result(options);
               });
             },
+            report: ((type, options) => {
+              return sent.then((made) => {
+                return made.report(type, options);
+              });
+            }) as RunHandle<TOutput>["report"],
           },
         );
       })()
@@ -318,6 +335,9 @@ export function startThread<TOutput>(
     result(options) {
       return call.result(options);
     },
+    report(type, options) {
+      return call.report(type, options);
+    },
   };
   const started = Promise.all([call]).then(() => {
     return handle;
@@ -325,6 +345,7 @@ export function startThread<TOutput>(
 
   return Object.assign(started, {
     result: handle.result,
+    report: handle.report,
     stop: handle.stop,
     message: handle.message,
     ask: handle.ask,

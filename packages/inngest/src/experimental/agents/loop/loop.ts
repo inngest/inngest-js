@@ -113,8 +113,8 @@ const textOfJson = (value: unknown): string => {
  *   for its starter's.
  * - `agent/question`: the question, its id, who asked, and a pointer to the
  *   `reply` tool.
- * - `agent/finished`: which agent and thread finished, the outcome, then the
- *   output or the error, and the owed reports it never sent when the app has
+ * - `agent/finished`: which agent and thread finished, the outcome (or that
+ *   it has not finished and what it waits for), then the output or the error, and the owed reports it never sent when the app has
  *   no KV store.
  * - `agent/thread.ended`: which agent and thread ended without being
  *   dismissed, and why.
@@ -177,13 +177,37 @@ export const formatEvent = (
         : "";
 
     if (data.outcome === "completed") {
-      return data.output === undefined
-        ? `${who} finished: completed.${owed}`
-        : `${who} finished: completed. Output: ${textOfJson(data.output)}${owed}`;
+      // What a run reported is its result. What it said last is only that.
+      const reported = Array.isArray(data.reported) ? data.reported : [];
+      const sent =
+        reported.length > 0
+          ? ` It sent the report${reported.length > 1 ? "s" : ""} ${reported.join(", ")}.`
+          : "";
+      const label = reported.length > 0 ? "It last said" : "Output";
+
+      return data.output === undefined || data.output === ""
+        ? `${who} finished: completed.${sent}${owed}`
+        : `${who} finished: completed.${sent} ${label}: ${textOfJson(data.output)}${owed}`;
     }
 
     if (data.outcome === "failed") {
       return `${who} finished: failed. Error: ${String(data.error)}${owed}`;
+    }
+
+    if (data.outcome === "waiting") {
+      const on = Array.isArray(data.on) ? data.on : [];
+      const why = [
+        on.includes("answer") ? "an answer to a question it asked" : "",
+        on.includes("agents") ? "agents it started" : "",
+      ]
+        .filter(Boolean)
+        .join(" and ");
+      const last =
+        data.output === undefined
+          ? ""
+          : ` What it last said: ${textOfJson(data.output)}`;
+
+      return `${who} has not finished: its run ended to wait for ${why || "something"}. You will hear from it again when it goes on.${last}`;
     }
 
     return `${who} finished: stopped.${owed}`;
@@ -853,7 +877,8 @@ export type AgentLoopResult<TTools extends SandboxTools = AnyTools> =
  */
 export interface AgentLoopResultBase<TTools extends SandboxTools = AnyTools> {
   /**
-   * The text of the last model reply.
+   * The text of the last model reply that had any: a last reply of tool
+   * calls alone does not empty it.
    */
   text: string;
 
@@ -1353,6 +1378,9 @@ const runLoop = async <TTools extends SandboxTools>(
   // The `onTurn` calls in flight: not awaited between turns, awaited at the end.
   const hooks: Promise<void>[] = [];
   let text = "";
+  // The last reply that said anything: a last reply of tool calls alone
+  // leaves the loop's text as what the model last said.
+  let said = "";
   // Messages folded in since the last model call.
   let steered = 0;
   // Replies with no tool call that were asked again.
@@ -1378,7 +1406,7 @@ const runLoop = async <TTools extends SandboxTools>(
     });
 
     return {
-      text,
+      text: text || said,
       end,
       ...(reason !== undefined && { reason }),
       turns,
@@ -1586,6 +1614,7 @@ const runLoop = async <TTools extends SandboxTools>(
     }
 
     text = reply.text ?? "";
+    said = text || said;
     messages.push(reply.message);
 
     const turnInfo: AgentTurn = {
