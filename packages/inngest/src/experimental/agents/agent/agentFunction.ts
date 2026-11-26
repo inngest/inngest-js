@@ -158,6 +158,7 @@ import {
 import { lentEndedNote, parentEndedCancel } from "./lending.ts";
 import {
   type EffectiveLimits,
+  idleSeconds,
   narrowInherited,
   narrowLimits,
   registerLimits,
@@ -542,8 +543,10 @@ export function createAgentFunction(
   // reaches its loop, which keeps the log and pokes the function below.
   // A cron tick reaches the loop like an event. An invocation starts the
   // function itself, which passes it to the thread and waits (see below).
+  const ownIdle = idleSeconds(config.limits?.idle);
   const threadLoop = createThreadLoop(client, {
     agentId: config.id,
+    ...(ownIdle !== undefined && { idle: ownIdle * 1000 }),
     triggers: [
       ...ownEvents.map((name) => {
         return {
@@ -791,6 +794,7 @@ export function createAgentFunction(
         // What the run sends its thread: its turns, and how far it has read.
         let appends = 0;
         let appended = 0;
+        const closes = { thread: false };
         const told = { input: 0, output: 0 };
         const appendEvent = (entries?: ThreadAppendData["entries"]) => {
           appended = taken();
@@ -814,6 +818,12 @@ export function createAgentFunction(
               ...(entries && { entries }),
               taken: appended,
               ...((usage.input > 0 || usage.output > 0) && { usage }),
+
+              // What the chain allows, when that is less than the agent's own.
+              ...(limits.limits.idle !== undefined &&
+                limits.limits.idle !== ownIdle && {
+                  idle: limits.limits.idle * 1000,
+                }),
             } satisfies ThreadAppendData,
           };
         };
@@ -1353,6 +1363,9 @@ export function createAgentFunction(
             thread: {
               key: threadKey,
               ...{ [handleAddressKey]: { agent: ref, thread: threadKey } },
+              end: () => {
+                closes.thread = true;
+              },
               report: async (
                 type: { name: string; schema?: StandardSchemaV1 },
                 reported: Record<string, unknown>,
@@ -1488,6 +1501,7 @@ export function createAgentFunction(
                 end: {
                   run: runId,
                   output: result,
+                  ...(closes.thread && { close: true }),
                   ...(reportBook &&
                     reportBook.sent.size > 0 && {
                       reported: [...reportBook.sent],

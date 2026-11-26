@@ -153,6 +153,15 @@ export interface ThreadHandle<TOutput = unknown> {
    * with the ledger KV store it works inside a function only.
    */
   stop(): Promise<void>;
+
+  /**
+   * EXPERIMENTAL: ends the thread for good. Its live run is stopped, its
+   * sandboxes are destroyed, the threads it started end with it, and its
+   * history and state are deleted. A later message to a thread `start()`
+   * made fails; a key of your own choosing starts a new, empty thread. A
+   * thread nobody dismisses ends when it has been idle for `limits.idle`.
+   */
+  dismiss(): Promise<void>;
 }
 
 /**
@@ -359,6 +368,22 @@ export function threadHandle<TOutput = unknown>(
         );
       } else {
         await client.send(stop);
+      }
+    },
+    async dismiss() {
+      const end = {
+        name: "agent/thread.end",
+        data: { agent, thread: key, reason: "dismissed" },
+      };
+      const execution = stepContext();
+
+      if (execution) {
+        await step.sendEvent(
+          `thread:${key}:dismiss:${nextCount(execution.instance, "thread.dismiss")}`,
+          end,
+        );
+      } else {
+        await client.send(end);
       }
     },
   };

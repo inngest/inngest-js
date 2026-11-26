@@ -82,6 +82,7 @@ type AgentActionToolSet = {
   message_agent: AgentTool<{ thread: string; content: Json }, { ok: true }>;
   ask_agent: AgentTool<{ thread: string; question: string }, { id: string }>;
   stop_agent: AgentTool<{ thread: string }, { ok: true }>;
+  dismiss_agent: AgentTool<{ thread: string }, { ok: true }>;
   reply: AgentTool<{ to: string; text: string }, { ok: true }>;
 };
 
@@ -315,6 +316,23 @@ const stopAgent = async ({ thread }: { thread: string }) => {
   return { ok: true as const };
 };
 
+const dismissAgent = async ({ thread }: { thread: string }) => {
+  const self = executionOf().agent;
+
+  if (
+    !self?.ref ||
+    relationOf(clientOf(), self.thread, thread)?.relation !== "child"
+  ) {
+    throw new Error(
+      `You can't dismiss thread "${thread}". You can dismiss only threads you started with start_agent, by the thread key start_agent gave you.`,
+    );
+  }
+
+  await threadHandle(clientOf(), agentOfKey(thread) ?? "", thread).dismiss();
+
+  return { ok: true as const };
+};
+
 const messageInput = z.object({
   thread: z.string().describe("The thread key `start_agent` returned."),
   content: z
@@ -481,6 +499,13 @@ const stopDescription: ToolDescriptionParts = {
     "to end your own turn or to wait: for that, end your turn or call `wait`",
 };
 
+const dismissDescription: ToolDescriptionParts = {
+  does: "Ends an agent you started for good, by its thread key: its run is stopped, and its history, its sandboxes and every agent it started are deleted. It can't be messaged again.",
+  use: "once you have everything you need from it and will not message it again",
+  avoid:
+    "while you may still want to ask it something or have it continue: an agent you leave alone is kept, and cleaned up later on its own",
+};
+
 const codeStopDescription: ToolDescriptionParts = {
   does: "Stops the run of an agent this code started, by its thread key.",
   use: "when its work is no longer needed",
@@ -544,8 +569,9 @@ export const agentToolSet = (
 };
 
 /**
- * `message_agent`, `ask_agent` and `stop_agent`: the tools that reach the
- * threads related to the caller's (its starter and its children).
+ * `message_agent`, `ask_agent`, `stop_agent` and `dismiss_agent`: the tools
+ * that reach the threads related to the caller's (its starter and its
+ * children). `dismiss_agent` reaches only its children.
  */
 const relativeTools = {
   message_agent: tool({
@@ -571,6 +597,14 @@ const relativeTools = {
     input: stopInput,
     output: okOutput,
     run: stopAgent,
+  }),
+  dismiss_agent: tool({
+    id: "dismiss_agent",
+    description: dismissDescription,
+    group: true,
+    input: stopInput,
+    output: okOutput,
+    run: dismissAgent,
   }),
 };
 

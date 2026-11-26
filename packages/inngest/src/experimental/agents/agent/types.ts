@@ -641,6 +641,14 @@ export interface AgentThread {
   ): Promise<boolean>;
 
   /**
+   * EXPERIMENTAL: ends this thread for good once this run ends. The run's
+   * output still reaches whoever waits for it. Then the thread's history and
+   * state are deleted, its sandboxes destroyed, and the threads it started
+   * end with it.
+   */
+  end(): void;
+
+  /**
    * EXPERIMENTAL: sends a typed report to the destinations the run's starter
    * listed for its type (every one whose `if` passes). The type is an
    * ordinary `eventType()`. The data is checked against its schema first and a
