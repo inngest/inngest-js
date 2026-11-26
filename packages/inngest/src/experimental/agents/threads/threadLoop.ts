@@ -155,6 +155,17 @@ export type ThreadState = {
   owed?: number[];
 
   /**
+   * What reached a key `start()` made before its start did: inputs are not
+   * ordered, so it is held for a moment in case the start is on its way.
+   */
+  early?: { id?: string; name: string; data?: unknown; ts: number }[];
+
+  /**
+   * When the thread last subscribed to the agent's inbox sources.
+   */
+  watched?: number;
+
+  /**
    * The runs that said they completed, most recent last.
    */
   ended?: string[];
@@ -352,6 +363,13 @@ const awaitsResult = (
 const seenKept = 200;
 const repokeAfter = "30s";
 
+// How long what arrives ahead of a thread's start is held for it.
+const earlyHoldMs = 5000;
+
+// A subscription lasts a year at most, and nothing says when it lapses, so a
+// thread subscribes to its sources again well before then.
+const rewatchAfterMs = 30 * 24 * 60 * 60 * 1000;
+
 /**
  * The function ID of an agent's thread loop.
  */
@@ -467,10 +485,58 @@ export const createThreadLoop = (
         );
       };
 
+      // What tells the sender of something that reached an ended thread.
+      const refusal = (made: {
+        id?: string;
+        name: string;
+        data?: unknown;
+      }): { name: string; data: Record<string, unknown> }[] => {
+        if (made.name === "agent/question") {
+          return [
+            {
+              name: "agent/answer",
+              data: {
+                re: (made.data as { id?: string }).id,
+                outcome: "refused",
+              },
+            },
+          ];
+        }
+
+        if (made.name === "agent/message" && made.id?.startsWith("msg:")) {
+          return [
+            {
+              name: messageResultEvent,
+              data: {
+                id: made.id,
+                run_id: "",
+                status: "failed",
+                error: `Thread "${key}" has ended.`,
+              },
+            },
+          ];
+        }
+
+        return [];
+      };
+
+      // The start never came for what was held: its thread has ended.
+      if (state.first === undefined && input.kind === "wake") {
+        const refused = (state.early ?? []).flatMap(refusal);
+
+        if (refused.length > 0) {
+          await step.sendEvent("ended", refused);
+        }
+
+        loop.end();
+
+        return;
+      }
+
       // Only an arrival makes a thread. What a thread's own machinery sends
       // can reach a key whose thread has ended, and must not make it again.
       if (state.first === undefined && input.kind === "event") {
-        const made = event as { name: string; data?: unknown };
+        const made = event as { id?: string; name: string; data?: unknown };
 
         if (
           made.name === threadAppendEvent ||
@@ -479,7 +545,12 @@ export const createThreadLoop = (
           made.name === threadGoneEvent ||
           made.name === internalEvents.FunctionFinished
         ) {
-          loop.end();
+          // Nothing is made, and what is held for a start stays held.
+          if (state.early?.length) {
+            loop.wake("wake", `${earlyHoldMs / 1000}s`);
+          } else {
+            loop.end();
+          }
 
           return;
         }
@@ -487,33 +558,33 @@ export const createThreadLoop = (
         // An agent makes a thread by starting it, or by a message to a key
         // of its own choosing. Anything else it sends is for a thread that
         // was there: a key `start()` made is never used twice, so a message
-        // to one with no thread is to a thread that has ended.
+        // to one with no thread is to a thread that has ended, or to one
+        // whose start is still on its way and is given a moment to arrive.
         const from = (made.data as { from?: Starter } | undefined)?.from;
 
-        if (
-          (starterOfKey(key) !== undefined && from?.thread !== key) ||
-          (from?.kind === "agent" && made.name !== "agent/message")
-        ) {
-          const id = (event as { id?: string }).id;
+        if (starterOfKey(key) !== undefined && from?.thread !== key) {
+          const early = [
+            ...(state.early ?? []),
+            {
+              ...(made.id && { id: made.id }),
+              name: made.name,
+              data: made.data,
+              ts: now,
+            },
+          ];
+          const left = earlyHoldMs - (now - (early[0]?.ts ?? now));
 
-          if (made.name === "agent/question") {
-            await step.sendEvent("ended", {
-              name: "agent/answer",
-              data: {
-                re: (made.data as { id?: string }).id,
-                outcome: "refused",
-              },
-            });
-          } else if (made.name === "agent/message" && id?.startsWith("msg:")) {
-            await step.sendEvent("ended", {
-              name: messageResultEvent,
-              data: {
-                id,
-                run_id: "",
-                status: "failed",
-                error: `Thread "${key}" has ended.`,
-              },
-            });
+          state.early = early;
+          loop.wake("wake", `${Math.max(1, Math.ceil(left / 1000))}s`);
+
+          return;
+        }
+
+        if (from?.kind === "agent" && made.name !== "agent/message") {
+          const refused = refusal(made);
+
+          if (refused.length > 0) {
+            await step.sendEvent("ended", refused);
           }
 
           loop.end();
@@ -601,13 +672,20 @@ export const createThreadLoop = (
           }
         }
 
+        const lapsing =
+          wanted.size > 0 && now - (state.watched ?? 0) > rewatchAfterMs;
+
         for (const [id, source] of wanted) {
-          if (!held.includes(id)) {
+          if (lapsing || !held.includes(id)) {
             loop.subscribe(id, {
               event: source.event,
               ...(source.if && { if: source.if }),
             });
           }
+        }
+
+        if (lapsing) {
+          state.watched = now;
         }
 
         state.sources = [...wanted.keys()];
@@ -976,6 +1054,13 @@ export const createThreadLoop = (
           }
         } else {
           arrive(arrived);
+
+          // What came ahead of the start follows it.
+          for (const held of state.early ?? []) {
+            arrive(held);
+          }
+
+          delete state.early;
         }
       }
 
