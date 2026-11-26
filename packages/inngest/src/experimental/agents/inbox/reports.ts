@@ -550,10 +550,13 @@ export interface ReportBook {
     id: string,
     target: string,
   ) => { grant: WireGrant; pop: string };
-}
 
-// Not rebuilt on loops yet: what a starter's children owe it (owed reports),
-// which lived in the starter's thread state.
+  /**
+   * The event that tells the run's own thread a report of `type` was sent, so
+   * the thread can tell the starter what never came when the run ends.
+   */
+  readonly note?: (type: string) => { name: string; data: unknown };
+}
 
 /**
  * The reports a start event owes, as a run reads them: the schemas the start
@@ -712,32 +715,35 @@ export const sendReport = async (
 
   await step.sendEvent(
     key === undefined ? `report:${type}:${n}` : `report:${type}`,
-    destinations.map((destination, index) => {
-      // The ID is the event's own, so a proof can be made for it.
-      const id = `report:${execution.ctx.runId}.${n}.${index}`;
+    [
+      ...(book.note ? [book.note(type)] : []),
+      ...destinations.map((destination, index) => {
+        // The ID is the event's own, so a proof can be made for it.
+        const id = `report:${execution.ctx.runId}.${n}.${index}`;
 
-      return event.create(
-        {
-          ...(data as Record<string, unknown>),
-          [routingKey]: {
-            agent: destination.agent,
-            thread: destination.thread,
-            type,
-            from,
-            ...book.proof?.(id, destination.thread),
-          },
-        } as ReportEnvelope,
-        {
-          id,
-          meta: {
-            sessions: {
-              agent_session: destination.thread,
-              agent_thread: destination.thread,
+        return event.create(
+          {
+            ...(data as Record<string, unknown>),
+            [routingKey]: {
+              agent: destination.agent,
+              thread: destination.thread,
+              type,
+              from,
+              ...book.proof?.(id, destination.thread),
+            },
+          } as ReportEnvelope,
+          {
+            id,
+            meta: {
+              sessions: {
+                agent_session: destination.thread,
+                agent_thread: destination.thread,
+              },
             },
           },
-        },
-      );
-    }),
+        );
+      }),
+    ] as Parameters<typeof step.sendEvent>[1],
   );
 };
 

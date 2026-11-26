@@ -20,7 +20,12 @@ import type {
 } from "../../../components/inbox/Inbox.ts";
 import { createLoop } from "../../../components/LoopFunction.ts";
 import { internalEvents } from "../../../helpers/consts.ts";
-import { finishedOf, summarize } from "../agent/recovery.ts";
+import {
+  fingerprint,
+  finishedOf,
+  type LastRun,
+  summarize,
+} from "../agent/recovery.ts";
 import type { ThreadListen } from "./thread.ts";
 
 /**
@@ -84,6 +89,7 @@ type Starter = {
   target?: string;
   thread?: string;
   parent_run?: string;
+  reports?: Record<string, { required?: boolean }>;
 };
 
 export type ThreadState = {
@@ -110,6 +116,22 @@ export type ThreadState = {
    * log is not offered to another run until it does, or the wake gives up.
    */
   awaiting?: string;
+
+  /**
+   * How the thread's last run ended. A run that found nothing to read is not
+   * counted.
+   */
+  last?: LastRun;
+
+  /**
+   * The tokens the thread's completed runs have used.
+   */
+  usage?: { input: number; output: number };
+
+  /**
+   * The report types the live run has sent, until it ends.
+   */
+  reported?: string[];
 
   /**
    * The first event to arrive: what the agent's inbox sources are worked out
@@ -139,7 +161,26 @@ export type ThreadAppendData = {
   /**
    * Set on the last append of a run that completed: the run and its output.
    */
-  end?: { run: string; output?: unknown };
+  end?: {
+    run: string;
+    output?: unknown;
+
+    /**
+     * The tokens the run used.
+     */
+    usage?: { input: number; output: number };
+
+    /**
+     * Set by a run that found nothing to read: it is not the thread's last
+     * run.
+     */
+    idle?: boolean;
+  };
+
+  /**
+   * Report types the run just sent.
+   */
+  reported?: string[];
 };
 
 export type ThreadListenData = {
@@ -147,6 +188,25 @@ export type ThreadListenData = {
   thread: string;
   listen: ThreadListen;
   remove?: boolean;
+};
+
+/**
+ * The required report types a start asked for that were not sent, as the
+ * `missing` of the notice its starter gets.
+ */
+const missingOf = (
+  reports: Starter["reports"],
+  reported: string[],
+): { missing?: string[] } => {
+  const missing = Object.entries(reports ?? {})
+    .filter(([type, spec]) => {
+      return spec.required === true && !reported.includes(type);
+    })
+    .map(([type]) => {
+      return type;
+    });
+
+  return missing.length > 0 ? { missing } : {};
 };
 
 /**
@@ -366,8 +426,25 @@ export const createThreadLoop = (
             | { outcome: "completed"; output?: unknown }
             | { outcome: "failed"; error: string }
             | { outcome: "stopped" },
+          idle = false,
         ) => {
           const settled = state.settled ?? 0;
+          const reported = state.reported ?? [];
+
+          if (!idle) {
+            state.last = {
+              runId: run,
+              status:
+                outcome.outcome === "stopped" ? "cancelled" : outcome.outcome,
+              at: arrived.ts ?? 0,
+              ...(outcome.outcome === "failed" && {
+                error: summarize(outcome.error),
+                fingerprint: fingerprint(undefined, outcome.error),
+              }),
+            };
+          }
+
+          delete state.reported;
           const notices = state.log.flatMap((entry) => {
             const from = (entry.data as { from?: Starter } | undefined)?.from;
 
@@ -395,6 +472,9 @@ export const createThreadLoop = (
                   },
                   ...outcome,
 
+                  // What the run owed its starter and never sent.
+                  ...missingOf(from.reports, reported),
+
                   // An attached child may have been stopped because its
                   // parent's run ended, which must not start the parent again.
                   ...(outcome.outcome === "stopped" &&
@@ -418,15 +498,32 @@ export const createThreadLoop = (
             append({ ...entry, ts: arrived.ts ?? 0, own: true });
           }
 
+          if (data.reported) {
+            state.reported = [...(state.reported ?? []), ...data.reported];
+          }
+
           if (typeof data.taken === "number") {
             state.taken = Math.max(state.taken, data.taken);
           }
 
           if (data.end) {
-            await settle(data.end.run, {
-              outcome: "completed",
-              ...(data.end.output !== undefined && { output: data.end.output }),
-            });
+            await settle(
+              data.end.run,
+              {
+                outcome: "completed",
+                ...(data.end.output !== undefined && {
+                  output: data.end.output,
+                }),
+              },
+              data.end.idle === true,
+            );
+
+            if (data.end.usage) {
+              state.usage = {
+                input: (state.usage?.input ?? 0) + data.end.usage.input,
+                output: (state.usage?.output ?? 0) + data.end.usage.output,
+              };
+            }
 
             state.ended = [...(state.ended ?? []), data.end.run].slice(-20);
 

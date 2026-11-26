@@ -346,8 +346,6 @@ export function threadHandle<TOutput = unknown>(
 
       return data?.outcome === "answered" ? data.text : null;
     },
-    // Not rebuilt on loops yet: the live run was named by the thread's status
-    // record, which is gone.
     async stop() {
       // The run that is live on the thread is cancelled by this event, and
       // its thread tells whoever waits on it. With no live run it does nothing.

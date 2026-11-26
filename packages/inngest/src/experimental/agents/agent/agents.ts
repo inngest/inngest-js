@@ -360,8 +360,6 @@ export const createAgents = <TClient extends Inngest.Any>(
         announceFunctions.set(client, announceFunction(client));
       }
 
-      // Not rebuilt on loops yet: the relay that tells a starter its child
-      // ended (`agent/finished`).
       if (!askTimeoutFunctions.has(client)) {
         askTimeoutFunctions.set(client, askTimeoutFunction(client));
       }

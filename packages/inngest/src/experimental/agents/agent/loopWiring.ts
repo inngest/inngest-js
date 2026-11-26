@@ -76,8 +76,6 @@ export const createLoopWiring = (options: {
     questionArrived() {
       return questions.hasReceived();
     },
-    // Not rebuilt on loops yet: the usage of the thread's earlier runs. A
-    // limit counts this run's turns only.
     async observeTurn(turn: AgentTurn) {
       limits.used = {
         input: (limits.used?.input ?? 0) + (turn.usage?.input ?? 0),

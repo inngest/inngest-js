@@ -155,7 +155,12 @@ import {
   startGrantOf,
 } from "./grant.ts";
 import { lentEndedNote, parentEndedCancel } from "./lending.ts";
-import { narrowInherited, narrowLimits, registerLimits } from "./limits.ts";
+import {
+  type EffectiveLimits,
+  narrowInherited,
+  narrowLimits,
+  registerLimits,
+} from "./limits.ts";
 import {
   type CompiledListenSource,
   compileListenSources,
@@ -164,6 +169,7 @@ import {
 } from "./listenSources.ts";
 import { createLoopWiring } from "./loopWiring.ts";
 import { functionOptions } from "./options.ts";
+import type { LastRun } from "./recovery.ts";
 import { starterOfKey, taggedKeyAddress } from "./relations.ts";
 import {
   createRunFields,
@@ -448,6 +454,20 @@ const createHandlerLoop = async (options: {
 };
 
 /**
+ * What a run is told of its thread's earlier runs, read with its first read.
+ */
+type ThreadBefore = {
+  last?: LastRun;
+  usage?: { input: number; output: number };
+  inherited?: EffectiveLimits;
+};
+
+/**
+ * Names this process, so a run can tell when it continued in another.
+ */
+const processId = Math.random().toString(36).slice(2);
+
+/**
  * Defines an agent function. Use `createAgents(client).agent()`.
  */
 export function createAgentFunction(
@@ -649,6 +669,9 @@ export function createAgentFunction(
         let pulled = 0;
         let reads = 0;
         let remembered: Remembered | undefined;
+        let before: ThreadBefore = {};
+        let restarts = 0;
+        let lastProcess: string | undefined;
         const read = async (): Promise<ThreadEntry[]> => {
           const first = reads === 0;
           const from = pulled;
@@ -659,17 +682,52 @@ export function createAgentFunction(
             return {
               past,
               entries: unreadOf(state, past),
-              ...(first && { remembered: rememberedIn(state.log) }),
+              process: processId,
+              ...(first && {
+                remembered: rememberedIn(state.log),
+                before: {
+                  ...(state.last && { last: state.last }),
+                  ...(state.usage && { usage: state.usage }),
+
+                  // The limits the thread's earlier starts carried: a run a
+                  // plain message starts is still under them.
+                  inherited: state.log
+                    .filter((entry) => {
+                      return !entry.own && entry.seq <= past;
+                    })
+                    .reduce<EffectiveLimits | undefined>((limits, entry) => {
+                      try {
+                        return narrowInherited(
+                          limits,
+                          startGrantOf(client, entry, threadKey)?.limits,
+                        );
+                      } catch {
+                        return limits;
+                      }
+                    }, undefined),
+                } satisfies ThreadBefore,
+              }),
             };
           })) as unknown as {
             past: number;
             entries: ThreadEntry[];
+            process: string;
             remembered?: Remembered;
+            before?: ThreadBefore;
           };
 
           if (first) {
             remembered = cut.remembered;
+            before = cut.before ?? {};
           }
+
+          // Each read is a step that names the process it ran in, so a replay
+          // counts the same restarts at the same point of the body.
+          if (lastProcess !== undefined && cut.process !== lastProcess) {
+            restarts++;
+          }
+
+          lastProcess = cut.process;
 
           pulled = Math.max(
             cut.past,
@@ -692,7 +750,7 @@ export function createAgentFunction(
             data: {
               agent: ref,
               thread: threadKey,
-              end: { run: runId },
+              end: { run: runId, idle: true },
             } satisfies ThreadAppendData,
           });
 
@@ -800,15 +858,14 @@ export function createAgentFunction(
           registerGrant(instance, startGrant);
         }
 
-        // Limits apply to the agents this run starts.
-        // Not rebuilt on loops yet: the limits a sub-agent inherited, which
-        // were kept on its thread for runs a plain message starts, and the
-        // usage of the thread's earlier runs.
+        // Limits apply to the agents this run starts, and count what the
+        // thread's earlier runs used.
+        const usedBefore = before.usage ?? { input: 0, output: 0 };
         const limits = registerLimits(
           instance,
           narrowLimits(
             config.limits,
-            narrowInherited(undefined, startGrant?.limits),
+            narrowInherited(before.inherited, startGrant?.limits),
             {
               appId: client.id,
               ...(discovery && {
@@ -817,7 +874,7 @@ export function createAgentFunction(
               }),
             },
           ),
-          { input: 0, output: 0 },
+          { ...usedBefore },
         );
 
         const asMessage = (entry: ThreadEntry) => {
@@ -867,8 +924,8 @@ export function createAgentFunction(
           )) ?? [],
         );
 
-        // Not rebuilt on loops yet: the lend record, which said whether this
-        // run may use what its parent lent. No run is lent anything.
+        // Parked: the lend record, which said whether this run may use what
+        // its parent lent. No run is lent anything.
         const { opened, closeAll, toolsOnly } = await openRunSandboxes({
           skills: runSkills,
           config,
@@ -1066,6 +1123,16 @@ export function createAgentFunction(
         const reportBook: ReportBook | undefined = reportSpec && {
           spec: reportSpec,
           sent: new Set(),
+          note: (type) => {
+            return {
+              name: threadAppendEvent,
+              data: {
+                agent: ref,
+                thread: threadKey,
+                reported: [type],
+              } satisfies ThreadAppendData,
+            };
+          },
           ...(startGrant && {
             proof: (id: string, target: string) => {
               return proofOf(
@@ -1333,10 +1400,10 @@ export function createAgentFunction(
             // Slot: inbox. The thread's messages.
             inbox,
 
-            // Not rebuilt on loops yet: how the thread's last run ended, and
-            // how many times this turn was restarted.
-            previousRun: undefined,
-            restarts: 0,
+            previousRun: before.last,
+            get restarts() {
+              return restarts;
+            },
 
             // Slot: score. The run's own scores.
             score: agentScore.score,
@@ -1357,7 +1424,14 @@ export function createAgentFunction(
               ...last,
               data: {
                 ...last.data,
-                end: { run: runId, output: result },
+                end: {
+                  run: runId,
+                  output: result,
+                  usage: {
+                    input: (limits.used?.input ?? 0) - usedBefore.input,
+                    output: (limits.used?.output ?? 0) - usedBefore.output,
+                  },
+                },
               } satisfies ThreadAppendData,
             },
             ...waiting
