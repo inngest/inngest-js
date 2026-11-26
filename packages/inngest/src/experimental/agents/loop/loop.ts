@@ -36,6 +36,14 @@ import { nextCount } from "../agent/executionCounter.ts";
 import { taggedKeyAddress } from "../agent/relations.ts";
 import type { Json } from "../json.ts";
 import {
+  agentAnswer,
+  agentFinished,
+  agentMessage,
+  agentQuestion,
+  groupJoinedEntry,
+  threadEndedEntry,
+} from "../threads/contract.ts";
+import {
   type AgentCompaction,
   type AgentCompactionOptions,
   compactionFor,
@@ -144,7 +152,7 @@ export const formatEvent = (
     | undefined;
   const where = from?.key === undefined ? "" : ` (thread ${from.key})`;
 
-  if (event.name === "agent/message") {
+  if (event.name === agentMessage.name) {
     const content = data.content;
 
     if (content === undefined) {
@@ -164,11 +172,11 @@ export const formatEvent = (
       : textOfJson(content);
   }
 
-  if (event.name === "agent/question") {
+  if (event.name === agentQuestion.name) {
     return `Question ${String(data.id)} from ${whoOf(from)}${where}: ${String(data.text)}\nAnswer it with the reply tool, giving the question id ${String(data.id)}.`;
   }
 
-  if (event.name === "agent/finished") {
+  if (event.name === agentFinished.name) {
     const who = `${whoOf(from)}${where}`;
     const missing = Array.isArray(data.missing) ? data.missing : [];
     const owed =
@@ -213,7 +221,7 @@ export const formatEvent = (
     return `${who} finished: stopped.${owed}`;
   }
 
-  if (event.name === "agent/thread.ended") {
+  if (event.name === threadEndedEntry) {
     const why =
       data.reason === "idle"
         ? "nothing happened on it for too long"
@@ -222,7 +230,7 @@ export const formatEvent = (
     return `${whoOf(from)}${where} has ended and was deleted: ${why}. It can't be reached again; start a new agent if you need one.`;
   }
 
-  if (event.name === "agent/group.joined") {
+  if (event.name === groupJoinedEntry) {
     const joined = data as {
       name?: unknown;
       agent?: unknown;
@@ -232,7 +240,7 @@ export const formatEvent = (
     return `${String(joined.agent)} (thread ${String(joined.thread)}) joined your group "${String(joined.name)}". You can reach it with message_agent or ask_agent.`;
   }
 
-  if (event.name === "agent/answer") {
+  if (event.name === agentAnswer.name) {
     const id = String(data.re);
     const asked = questions?.get(id);
     const about = asked === undefined ? `question ${id}` : `"${asked}"`;
@@ -1439,7 +1447,7 @@ const runLoop = async <TTools extends SandboxTools>(
     // A question that already has a reply costs the model no turn.
     for (const event of taken) {
       const questionId =
-        event.name === "agent/question"
+        event.name === agentQuestion.name
           ? (event.data as { id?: unknown } | null)?.id
           : undefined;
 

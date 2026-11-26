@@ -10,7 +10,11 @@
 import type { Inngest } from "../../../components/Inngest.ts";
 import type { InngestFunction } from "../../../components/InngestFunction.ts";
 import { answerQuestion } from "../inbox/answer.ts";
-import type { AgentAskTimeoutData } from "../inbox/events.ts";
+import {
+  type AgentAskTimeoutData,
+  agentAnswer,
+  agentAskTimeout,
+} from "../inbox/events.ts";
 
 /**
  * The function that answers a question `timed_out` once its time is up.
@@ -22,9 +26,9 @@ export const askTimeoutFunction = (
     {
       id: "agents-ask-timeout",
       cancelOn: [
-        { event: "agent/answer", if: "async.data.re == event.data.id" },
+        { event: agentAnswer.name, if: "async.data.re == event.data.id" },
       ],
-      triggers: [{ event: "agent/ask.timeout" }],
+      triggers: [{ event: agentAskTimeout.name }],
     },
     async ({ event, step }) => {
       const data = event.data as AgentAskTimeoutData;

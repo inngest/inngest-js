@@ -37,6 +37,10 @@ import type {
   AgentFinishedData,
   AgentMessageData,
   AgentQuestionData,
+  agentAnswer,
+  agentFinished,
+  agentMessage,
+  agentQuestion,
 } from "../inbox/events.ts";
 import type { AgentReportLine } from "../inbox/reports.ts";
 import type { Sender } from "../inbox/sender.ts";
@@ -931,8 +935,8 @@ export type AgentMessageOf<TTypes extends AgentTypes> = AgentMessage<
 export type AgentMessage<TEvent = TriggerEvent, TSources = undefined> =
   | TriggerMessage<TEvent>
   | SourceMessages<TSources>
-  | (MessageOf<AgentMessageData, "agent/message"> & FromSender)
-  | (MessageOf<AgentQuestionData, "agent/question"> &
+  | (MessageOf<AgentMessageData, typeof agentMessage.name> & FromSender)
+  | (MessageOf<AgentQuestionData, typeof agentQuestion.name> &
       FromSender & {
         /**
          * Answers the question: with text, or with `{ outcome: "refused" }`. Only
@@ -940,8 +944,8 @@ export type AgentMessage<TEvent = TriggerEvent, TSources = undefined> =
          */
         reply(answer: string | { outcome: "refused" }): Promise<void>;
       })
-  | (MessageOf<AgentAnswerData, "agent/answer"> & FromSender)
-  | (MessageOf<AgentFinishedData, "agent/finished"> & FromSender);
+  | (MessageOf<AgentAnswerData, typeof agentAnswer.name> & FromSender)
+  | (MessageOf<AgentFinishedData, typeof agentFinished.name> & FromSender);
 
 /**
  * `step`, widened with `subscribe`. `subscribe` only types on `step` once

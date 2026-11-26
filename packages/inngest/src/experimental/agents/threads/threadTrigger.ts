@@ -37,6 +37,7 @@ import {
 } from "../../../components/triggers/triggers.ts";
 import { internalEvents } from "../../../helpers/consts.ts";
 import { compileKey, toAsync } from "../cel.ts";
+import { reportWireEvent } from "./contract.ts";
 import {
   agentAnswerEvent,
   agentFinishedEvent,
@@ -263,7 +264,7 @@ const reservedEvents: string[] = [
   agentQuestionEvent,
   agentAnswerEvent,
   agentFinishedEvent,
-  "agent/report",
+  reportWireEvent,
 ];
 
 /**
@@ -552,7 +553,7 @@ export function singletonKey(
 
     return `event.name == ${literal(trigger.event)} ? ${key} : ${rest}`;
     // A report carries its routing under the reserved key of its data.
-  }, `event.name == "agent/report" ? event.data["::agents"].thread : event.data.thread`);
+  }, `event.name == "${reportWireEvent}" ? event.data["::agents"].thread : event.data.thread`);
 }
 
 /**

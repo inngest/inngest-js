@@ -8,6 +8,7 @@
  */
 
 import type { QuestionRef } from "./answer.ts";
+import { agentAnswer } from "./events.ts";
 
 /**
  * The question and answer messages of a run.
@@ -89,7 +90,7 @@ export class QuestionBook {
    * once per question; a second one, or a late one, is dropped.
    */
   admit(event: { name: string; data?: unknown }): boolean {
-    if (event.name !== "agent/answer") {
+    if (event.name !== agentAnswer.name) {
       return true;
     }
 

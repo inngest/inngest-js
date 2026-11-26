@@ -20,294 +20,42 @@ import type {
 } from "../../../components/inbox/Inbox.ts";
 import { createLoop } from "../../../components/LoopFunction.ts";
 import { internalEvents } from "../../../helpers/consts.ts";
-import {
-  fingerprint,
-  finishedOf,
-  type LastRun,
-  summarize,
-} from "../agent/recovery.ts";
+import { fingerprint, summarize } from "../agent/recovery.ts";
 import { starterOfKey } from "../agent/relations.ts";
-import type {
-  ThreadSandboxChange,
-  ThreadSandboxRecord,
-} from "../sandboxes/threadSandboxes.ts";
+import {
+  agentFinished,
+  agentMessageResult,
+  awaitsResult,
+  idleWindowOf,
+  isQuiet,
+  messageOutcomeOfFinished,
+  outcomeOfEnd,
+  outcomeOfFinished,
+  parseThreadEvent,
+  refusalOf,
+  runStatusOf,
+  type Starter,
+  starterOf,
+  startsThread,
+  type ThreadEndReason,
+  type ThreadEntry,
+  type ThreadEvent,
+  type ThreadOutcome,
+  type ThreadState,
+  threadAppend,
+  threadEnd,
+  threadEndedEntry,
+  threadGone,
+  threadListen,
+  threadPoke,
+  threadStop,
+} from "./contract.ts";
 import type { ThreadListen } from "./thread.ts";
-
-/**
- * What an agent run sends its thread: entries of its own to keep, and how far
- * it has read.
- */
-export const threadAppendEvent = "agent/thread.append";
-
-/**
- * What a thread sends its agent when the log holds something unread.
- */
-export const threadPokeEvent = "agent/thread.poke";
-
-/**
- * One entry of a thread's log.
- */
-export type ThreadEntry = {
-  /**
-   * The entry's place in the log, from 1.
-   */
-  seq: number;
-  id?: string;
-  name: string;
-  data: unknown;
-  ts: number;
-
-  /**
-   * Set on what the agent appended itself, which is never unread.
-   */
-  own?: true;
-};
-
-/**
- * What an agent run sends its thread to watch for an event, or to stop.
- */
-export const threadListenEvent = "agent/thread.listen";
-
-/**
- * What tells the sender of a message how the run that took it ended.
- */
-const messageResultEvent = "agent/message.result";
-
-/**
- * What tells an agent that a run it started ended.
- */
-const finishedEvent = "agent/finished";
-
-/**
- * What stops the run that is live on a thread.
- */
-export const threadStopEvent = "agent/thread.stop";
-
-/**
- * Ends a thread for good: its live run is stopped, its sandboxes destroyed,
- * the threads it started end with it, and its loop and all its state go.
- */
-export const threadEndEvent = "agent/thread.end";
-
-/**
- * What a thread that ends tells the thread that started it.
- */
-export const threadGoneEvent = "agent/thread.gone";
-
-/**
- * What a thread hears, as a quiet entry, when a thread it started ended
- * without being dismissed by it.
- */
-export const threadEndedEntry = "agent/thread.ended";
-
-export type ThreadEndReason = "dismissed" | "ended" | "idle" | "parent";
-
-export type ThreadEndData = {
-  agent: string;
-  thread: string;
-  reason?: ThreadEndReason;
-};
-
-export type ThreadGoneData = {
-  agent: string;
-  thread: string;
-  child: { agent: string; thread: string };
-  reason: ThreadEndReason;
-};
 
 /**
  * How long a thread nothing touches is kept when no limit says otherwise.
  */
 export const defaultIdleMs = 7 * 24 * 60 * 60 * 1000;
-
-/**
- * Who started a run with `start_agent`, as the starting message carries it.
- */
-type Starter = {
-  kind?: string;
-  address: string;
-  key: string;
-  via?: string;
-  target?: string;
-  thread?: string;
-  parent_run?: string;
-  reports?: Record<string, { required?: boolean }>;
-};
-
-export type ThreadState = {
-  log: ThreadEntry[];
-
-  /**
-   * The `seq` up to which the agent's runs have read.
-   */
-  taken: number;
-
-  /**
-   * The `seq` up to which every sender that waits has been told how the run
-   * that took its message ended.
-   */
-  settled?: number;
-
-  /**
-   * The `seq` of each start whose starter was last told its run waits, and
-   * so is still owed how the work ends.
-   */
-  owed?: number[];
-
-  /**
-   * What reached a key `start()` made before its start did: inputs are not
-   * ordered, so it is held for a moment in case the start is on its way.
-   */
-  early?: { id?: string; name: string; data?: unknown; ts: number }[];
-
-  /**
-   * When the thread last subscribed to the agent's inbox sources.
-   */
-  watched?: number;
-
-  /**
-   * The runs that said they completed, most recent last.
-   */
-  ended?: string[];
-
-  /**
-   * A run the executor says completed whose last append has not arrived. The
-   * log is not offered to another run until it does, or the wake gives up.
-   */
-  awaiting?: string;
-
-  /**
-   * How the thread's last run ended. A run that found nothing to read is not
-   * counted.
-   */
-  last?: LastRun;
-
-  /**
-   * The tokens the thread's runs have used, however they ended.
-   */
-  usage?: { input: number; output: number };
-
-  /**
-   * What the thread keeps of the agent's sandboxes between runs, by name.
-   */
-  sandboxes?: Record<string, ThreadSandboxRecord>;
-
-  /**
-   * The report types a run has sent, by run, until the run ends.
-   */
-  reported?: Record<string, string[]>;
-
-  /**
-   * The thread that started this one, which hears that it is active and
-   * ends it when it ends itself.
-   */
-  parent?: { agent: string; thread: string };
-
-  /**
-   * The threads this one started that have not ended, as key to agent.
-   */
-  children?: Record<string, string>;
-
-  /**
-   * When the thread was last active.
-   */
-  active?: number;
-
-  /**
-   * How long the thread is kept with nothing happening, in milliseconds,
-   * when the agent that started it allows less than the agent's own.
-   */
-  window?: number;
-
-  /**
-   * The first event to arrive: what the agent's inbox sources are worked out
-   * from, kept so a deploy that changes them can work them out again.
-   */
-  first?: { name: string; data?: unknown };
-
-  /**
-   * The subscription IDs of the agent's inbox sources this thread holds, as they were
-   * written when it subscribed.
-   */
-  sources?: string[];
-
-  /**
-   * The IDs of the events appended most recently, so an event that arrives
-   * twice is appended once.
-   */
-  seen: string[];
-};
-
-export type ThreadAppendData = {
-  agent: string;
-  thread: string;
-  entries?: { name: string; data: unknown }[];
-  taken?: number;
-
-  /**
-   * Set on the last append of a run that completed: the run and its output.
-   */
-  end?: {
-    run: string;
-    output?: unknown;
-
-    /**
-     * Set by a run that ended its own thread: the thread ends with it.
-     */
-    close?: boolean;
-
-    /**
-     * What the run left open when it ended: a question it asked, agents it
-     * started. Its starter hears that it waits, not that it finished.
-     */
-    waiting?: ("answer" | "agents")[];
-
-    /**
-     * Every report type the run sent. The notes of them are not ordered
-     * against this append, so the run says it again here.
-     */
-    reported?: string[];
-
-    /**
-     * Set by a run that found nothing to read: it is not the thread's last
-     * run.
-     */
-    idle?: boolean;
-  };
-
-  /**
-   * Report types a run just sent.
-   */
-  reported?: { run: string; types: string[] };
-
-  /**
-   * Tokens the run has used since it last said.
-   */
-  usage?: { input: number; output: number };
-
-  /**
-   * Changes to what the thread keeps of sandboxes, by name.
-   */
-  sandboxes?: Record<string, ThreadSandboxChange>;
-
-  /**
-   * How long the thread may sit idle, in milliseconds, as the run's grant
-   * allows it.
-   */
-  idle?: number;
-
-  /**
-   * Threads the run started, as key to agent.
-   */
-  children?: Record<string, string>;
-};
-
-export type ThreadListenData = {
-  agent: string;
-  thread: string;
-  listen: ThreadListen;
-  remove?: boolean;
-};
 
 /**
  * The required report types a start asked for that were not sent, as the
@@ -345,21 +93,6 @@ const listenId = (asked: ThreadListen, filter = asked.if): string => {
   return `listen:${name}:${hash}`;
 };
 
-/**
- * Whether the sender of an entry waits to hear how the run that took it ended.
- */
-const awaitsResult = (
-  entry: ThreadEntry,
-): entry is ThreadEntry & {
-  id: string;
-} => {
-  return (
-    !entry.own &&
-    entry.name === "agent/message" &&
-    entry.id?.startsWith("msg:") === true
-  );
-};
-
 const seenKept = 200;
 const repokeAfter = "30s";
 
@@ -385,11 +118,7 @@ export const threadLoopId = (
 export const hasUnread = (state: ThreadState): boolean => {
   return state.log.some((entry) => {
     // A quiet entry is read by a run that is there and never starts one.
-    return (
-      !entry.own &&
-      entry.seq > state.taken &&
-      (entry.data as { quiet?: unknown } | undefined)?.quiet !== true
-    );
+    return !entry.own && entry.seq > state.taken && !isQuiet(entry.data);
   });
 };
 
@@ -459,15 +188,15 @@ export const createThreadLoop = (
       retries: 3,
       triggers: [
         ...options.triggers,
-        { event: threadAppendEvent, if: own },
-        { event: threadListenEvent, if: own },
-        { event: threadEndEvent, if: own },
-        { event: threadGoneEvent, if: own },
+        { event: threadAppend.name, if: own },
+        { event: threadListen.name, if: own },
+        { event: threadEnd.name, if: own },
+        { event: threadGone.name, if: own },
 
         // How each of the agent's runs ended, whichever way it ended.
         {
           event: internalEvents.FunctionFinished,
-          if: `event.data.function_id == "${client.id}-${options.agentId}" && event.data.event.name == "${threadPokeEvent}"`,
+          if: `event.data.function_id == "${client.id}-${options.agentId}" && event.data.event.name == "${threadPoke.name}"`,
         },
       ],
 
@@ -486,38 +215,8 @@ export const createThreadLoop = (
       };
 
       // What tells the sender of something that reached an ended thread.
-      const refusal = (made: {
-        id?: string;
-        name: string;
-        data?: unknown;
-      }): { name: string; data: Record<string, unknown> }[] => {
-        if (made.name === "agent/question") {
-          return [
-            {
-              name: "agent/answer",
-              data: {
-                re: (made.data as { id?: string }).id,
-                outcome: "refused",
-              },
-            },
-          ];
-        }
-
-        if (made.name === "agent/message" && made.id?.startsWith("msg:")) {
-          return [
-            {
-              name: messageResultEvent,
-              data: {
-                id: made.id,
-                run_id: "",
-                status: "failed",
-                error: `Thread "${key}" has ended.`,
-              },
-            },
-          ];
-        }
-
-        return [];
+      const refusal = (made: ThreadEvent) => {
+        return refusalOf(made, key);
       };
 
       // The start never came for what was held: its thread has ended.
@@ -536,15 +235,9 @@ export const createThreadLoop = (
       // Only an arrival makes a thread. What a thread's own machinery sends
       // can reach a key whose thread has ended, and must not make it again.
       if (state.first === undefined && input.kind === "event") {
-        const made = event as { id?: string; name: string; data?: unknown };
+        const made = event as ThreadEvent;
 
-        if (
-          made.name === threadAppendEvent ||
-          made.name === threadListenEvent ||
-          made.name === threadEndEvent ||
-          made.name === threadGoneEvent ||
-          made.name === internalEvents.FunctionFinished
-        ) {
+        if (parseThreadEvent(made).kind !== "arrival") {
           // Nothing is made, and what is held for a start stays held.
           if (state.early?.length) {
             loop.wake("wake", `${earlyHoldMs / 1000}s`);
@@ -560,7 +253,7 @@ export const createThreadLoop = (
         // was there: a key `start()` made is never used twice, so a message
         // to one with no thread is to a thread that has ended, or to one
         // whose start is still on its way and is given a moment to arrive.
-        const from = (made.data as { from?: Starter } | undefined)?.from;
+        const from = starterOf(made.data);
 
         if (starterOfKey(key) !== undefined && from?.thread !== key) {
           const early = [
@@ -580,7 +273,7 @@ export const createThreadLoop = (
           return;
         }
 
-        if (from?.kind === "agent" && made.name !== "agent/message") {
+        if (from?.kind === "agent" && !startsThread(made.name)) {
           const refused = refusal(made);
 
           if (refused.length > 0) {
@@ -596,9 +289,11 @@ export const createThreadLoop = (
       // Ends the thread: nothing of it is left, and nothing it started.
       const end = async (reason: ThreadEndReason, live = true) => {
         const settled = state.settled ?? 0;
-        const waiting = state.log.filter((entry) => {
-          return entry.seq > settled && awaitsResult(entry);
-        });
+        const waiting = state.log
+          .filter((entry) => {
+            return entry.seq > settled;
+          })
+          .filter(awaitsResult);
         const machines = Object.entries(state.sandboxes ?? {}).flatMap(
           ([name, record]) => {
             return record.paused ? [[name, record.paused] as const] : [];
@@ -613,33 +308,26 @@ export const createThreadLoop = (
 
         await step.sendEvent("end", [
           // The run that is live, if one is.
-          ...(live
-            ? [{ name: threadStopEvent, data: { agent: ref, thread: key } }]
-            : []),
+          ...(live ? [threadStop.create({ agent: ref, thread: key })] : []),
           ...waiting.map((entry) => {
-            return {
-              name: messageResultEvent,
-              data: { id: entry.id, run_id: "", status: "stopped" },
-            };
+            return agentMessageResult.create({
+              id: entry.id,
+              run_id: "",
+              status: "stopped",
+            });
           }),
           ...Object.entries(state.children ?? {}).map(([thread, agent]) => {
-            return {
-              name: threadEndEvent,
-              data: { agent, thread, reason: "parent" } satisfies ThreadEndData,
-            };
+            return threadEnd.create({ agent, thread, reason: "parent" });
           }),
 
           // A parent that is not the one ending it hears that it has gone.
           ...(state.parent && reason !== "parent"
             ? [
-                {
-                  name: threadGoneEvent,
-                  data: {
-                    ...state.parent,
-                    child: { agent: ref, thread: key },
-                    reason,
-                  } satisfies ThreadGoneData,
-                },
+                threadGone.create({
+                  ...state.parent,
+                  child: { agent: ref, thread: key },
+                  reason,
+                }),
               ]
             : []),
         ]);
@@ -691,12 +379,7 @@ export const createThreadLoop = (
         state.sources = [...wanted.keys()];
       };
 
-      const arrive = (arrived: {
-        id?: string;
-        name: string;
-        data?: unknown;
-        ts?: number;
-      }) => {
+      const arrive = (arrived: ThreadEvent) => {
         if (arrived.id && state.seen.includes(arrived.id)) {
           return;
         }
@@ -713,30 +396,17 @@ export const createThreadLoop = (
         }
 
         if (state.first === undefined) {
-          const from = (arrived.data as { from?: Starter } | undefined)?.from;
+          const from = starterOf(arrived.data);
 
           if (from?.kind === "agent" && from.address && from.key) {
             state.parent = { agent: from.address, thread: from.key };
           }
 
-          // The idle window its starter narrowed holds from the start. The
-          // grant is read unchecked: a line here can only shorten the window.
-          const lines = (
-            arrived.data as
-              | { "::agents"?: { grant?: { lines?: unknown } } }
-              | undefined
-          )?.["::agents"]?.grant?.lines;
-          const idle = (Array.isArray(lines) ? lines : []).flatMap((line) => {
-            const seconds =
-              typeof line === "string" && line.startsWith("idle=")
-                ? Number(line.slice(5))
-                : Number.NaN;
+          // The idle window its starter narrowed holds from the start.
+          const idle = idleWindowOf(arrived.data);
 
-            return seconds > 0 ? [seconds * 1000] : [];
-          });
-
-          if (idle.length > 0) {
-            state.window = Math.min(...idle);
+          if (idle !== undefined) {
+            state.window = idle;
           }
         }
 
@@ -753,26 +423,14 @@ export const createThreadLoop = (
       }
 
       if (input.kind === "event") {
-        const arrived = event as {
-          id?: string;
-          name: string;
-          data?: unknown;
-          ts?: number;
-        };
+        const arrived = event as ThreadEvent;
+        const parsed = parseThreadEvent(arrived);
 
         // An agent that started a run with `start_agent` hears how it ended,
         // as a message on its own thread.
         const settle = async (
           run: string,
-          outcome:
-            | { outcome: "completed"; output?: unknown }
-            | {
-                outcome: "waiting";
-                on: ("answer" | "agents")[];
-                output?: unknown;
-              }
-            | { outcome: "failed"; error: string }
-            | { outcome: "stopped" },
+          outcome: ThreadOutcome,
           idle = false,
           sent: string[] = [],
         ) => {
@@ -782,12 +440,7 @@ export const createThreadLoop = (
           if (!idle) {
             state.last = {
               runId: run,
-              status:
-                outcome.outcome === "stopped"
-                  ? "cancelled"
-                  : outcome.outcome === "waiting"
-                    ? "completed"
-                    : outcome.outcome,
+              status: runStatusOf(outcome.outcome),
               at: arrived.ts ?? 0,
               ...(outcome.outcome === "failed" && {
                 error: summarize(outcome.error),
@@ -800,7 +453,7 @@ export const createThreadLoop = (
           const owed = state.owed ?? [];
           const told: number[] = [];
           const notices = state.log.flatMap((entry) => {
-            const from = (entry.data as { from?: Starter } | undefined)?.from;
+            const from = starterOf(entry.data);
 
             if (
               entry.own ||
@@ -817,7 +470,7 @@ export const createThreadLoop = (
             return [
               {
                 id: `finished-${run}-${entry.seq}`,
-                name: finishedEvent,
+                name: agentFinished.name,
                 data: {
                   agent: from.address,
                   thread: from.key,
@@ -858,14 +511,14 @@ export const createThreadLoop = (
           }
         };
 
-        if (arrived.name === threadEndEvent) {
-          await end((arrived.data as ThreadEndData).reason ?? "ended");
+        if (parsed.kind === "end") {
+          await end(parsed.data.reason ?? "ended");
 
           return;
         }
 
-        if (arrived.name === threadGoneEvent) {
-          const { child, reason } = arrived.data as ThreadGoneData;
+        if (parsed.kind === "gone") {
+          const { child, reason } = parsed.data;
           const { [child.thread]: _gone, ...children } = state.children ?? {};
 
           state.children = children;
@@ -887,94 +540,103 @@ export const createThreadLoop = (
               ts: arrived.ts ?? 0,
             });
           }
-        } else if (arrived.name === threadAppendEvent) {
-          const data = arrived.data as ThreadAppendData;
+        } else if (parsed.kind === "append") {
+          for (const message of parsed.messages) {
+            switch (message.kind) {
+              case "started": {
+                state.children = { ...state.children, ...message.children };
+                break;
+              }
 
-          if (data.children) {
-            state.children = { ...state.children, ...data.children };
-          }
+              case "idle": {
+                state.window = Math.min(
+                  state.window ?? Number.POSITIVE_INFINITY,
+                  message.ms,
+                );
+                break;
+              }
 
-          if (typeof data.idle === "number") {
-            state.window = Math.min(
-              state.window ?? Number.POSITIVE_INFINITY,
-              data.idle,
-            );
-          }
+              case "turns": {
+                for (const entry of message.entries) {
+                  append({ ...entry, ts: arrived.ts ?? 0, own: true });
+                }
 
-          for (const entry of data.entries ?? []) {
-            append({ ...entry, ts: arrived.ts ?? 0, own: true });
-          }
+                break;
+              }
 
-          for (const [name, change] of Object.entries(data.sandboxes ?? {})) {
-            const record: Record<string, unknown> = {
-              ...state.sandboxes?.[name],
-            };
+              case "sandboxes": {
+                for (const [name, change] of Object.entries(message.changes)) {
+                  const record: Record<string, unknown> = {
+                    ...state.sandboxes?.[name],
+                  };
 
-            for (const [field, value] of Object.entries(change)) {
-              if (value === null) {
-                delete record[field];
-              } else {
-                record[field] = value;
+                  for (const [field, value] of Object.entries(change)) {
+                    if (value === null) {
+                      delete record[field];
+                    } else {
+                      record[field] = value;
+                    }
+                  }
+
+                  state.sandboxes = { ...state.sandboxes, [name]: record };
+                }
+
+                break;
+              }
+
+              case "reported": {
+                const { run, types } = message;
+
+                // A note that arrives after its run ended is for nobody.
+                if (state.last?.runId !== run && !state.ended?.includes(run)) {
+                  state.reported = {
+                    ...state.reported,
+                    [run]: [...(state.reported?.[run] ?? []), ...types],
+                  };
+                }
+
+                break;
+              }
+
+              case "usage": {
+                state.usage = {
+                  input: (state.usage?.input ?? 0) + message.input,
+                  output: (state.usage?.output ?? 0) + message.output,
+                };
+                break;
+              }
+
+              case "taken": {
+                state.taken = Math.max(state.taken, message.seq);
+                break;
+              }
+
+              case "end": {
+                await settle(
+                  message.run,
+                  outcomeOfEnd(message),
+                  message.idle === true,
+                  message.reported,
+                );
+
+                state.ended = [...(state.ended ?? []), message.run].slice(-20);
+
+                if (state.awaiting === message.run) {
+                  delete state.awaiting;
+                }
+
+                if (message.close) {
+                  await end("ended", false);
+
+                  return;
+                }
+
+                break;
               }
             }
-
-            state.sandboxes = { ...state.sandboxes, [name]: record };
           }
-
-          // A note that arrives after its run ended is for nobody.
-          if (
-            data.reported &&
-            state.last?.runId !== data.reported.run &&
-            !state.ended?.includes(data.reported.run)
-          ) {
-            const { run, types } = data.reported;
-
-            state.reported = {
-              ...state.reported,
-              [run]: [...(state.reported?.[run] ?? []), ...types],
-            };
-          }
-
-          if (data.usage) {
-            state.usage = {
-              input: (state.usage?.input ?? 0) + data.usage.input,
-              output: (state.usage?.output ?? 0) + data.usage.output,
-            };
-          }
-
-          if (typeof data.taken === "number") {
-            state.taken = Math.max(state.taken, data.taken);
-          }
-
-          if (data.end) {
-            await settle(
-              data.end.run,
-              {
-                ...(data.end.waiting && data.end.waiting.length > 0
-                  ? { outcome: "waiting", on: data.end.waiting }
-                  : { outcome: "completed" }),
-                ...(data.end.output !== undefined && {
-                  output: data.end.output,
-                }),
-              },
-              data.end.idle === true,
-              data.end.reported,
-            );
-
-            state.ended = [...(state.ended ?? []), data.end.run].slice(-20);
-
-            if (state.awaiting === data.end.run) {
-              delete state.awaiting;
-            }
-
-            if (data.end.close) {
-              await end("ended", false);
-
-              return;
-            }
-          }
-        } else if (arrived.name === threadListenEvent) {
-          const { listen, remove } = arrived.data as ThreadListenData;
+        } else if (parsed.kind === "listen") {
+          const { listen, remove } = parsed.data;
 
           const id = listenId(listen, listen.where ?? listen.if);
 
@@ -986,10 +648,8 @@ export const createThreadLoop = (
               ...(listen.if && { if: listen.if }),
             });
           }
-        } else if (arrived.name === internalEvents.FunctionFinished) {
-          const data = arrived.data as Record<string, unknown>;
-          const finished = finishedOf(data);
-          const run = String(data.run_id ?? "");
+        } else if (parsed.kind === "runFinished") {
+          const { finished, run } = parsed;
           const settled = state.settled ?? 0;
           const said = state.ended?.includes(run) === true;
 
@@ -1025,32 +685,16 @@ export const createThreadLoop = (
               await step.sendEvent(
                 "results",
                 told.map((entry) => {
-                  return {
-                    name: messageResultEvent,
-                    data: {
-                      id: entry.id,
-                      run_id: run,
-                      ...(finished.status === "failed"
-                        ? {
-                            status: "failed",
-                            error: summarize(finished.error?.message),
-                          }
-                        : { status: "stopped" }),
-                    },
-                  };
+                  return agentMessageResult.create({
+                    id: entry.id,
+                    run_id: run,
+                    ...messageOutcomeOfFinished(finished),
+                  });
                 }),
               );
             }
 
-            await settle(
-              run,
-              finished.status === "failed"
-                ? {
-                    outcome: "failed",
-                    error: finished.error?.message ?? "unknown error",
-                  }
-                : { outcome: "stopped" },
-            );
+            await settle(run, outcomeOfFinished(finished));
           }
         } else {
           arrive(arrived);
@@ -1070,7 +714,7 @@ export const createThreadLoop = (
         input.kind !== "wake" &&
         !(
           input.kind === "event" &&
-          (event as { name: string }).name === threadGoneEvent
+          (event as { name: string }).name === threadGone.name
         )
       ) {
         state.active = now;
@@ -1145,7 +789,7 @@ export const createThreadLoop = (
       // its inbox. A run can end just before an arrival it never read: its
       // ending pokes again, and so does the wake, until `taken` catches up.
       await step.sendEvent("poke", {
-        name: threadPokeEvent,
+        name: threadPoke.name,
         data: { agent: ref, thread: input.key },
       });
 

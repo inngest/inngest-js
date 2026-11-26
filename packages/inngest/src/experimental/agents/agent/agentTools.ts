@@ -42,6 +42,7 @@ import { agentAskTimeout, agentQuestion } from "../inbox/events.ts";
 import { type ReportSpec, reservedReportType } from "../inbox/reports.ts";
 import type { Json, JsonSchema } from "../json.ts";
 import { endsTurn } from "../loop/endsTurn.ts";
+import { reservedEventPrefix } from "../threads/contract.ts";
 import {
   sendMessage,
   threadHandle,
@@ -224,7 +225,7 @@ const startAgent = (options: AgentToolSetOptions, via?: "start_agent") => {
         reports.map((report) => {
           if (reservedReportType(report.type)) {
             throw new Error(
-              `The report type "${report.type}" is reserved: a type name is not empty, has no "*" and does not start with "agent/" or "inngest/".`,
+              `The report type "${report.type}" is reserved: a type name is not empty, has no "*" and does not start with "${reservedEventPrefix}" or "inngest/".`,
             );
           }
 

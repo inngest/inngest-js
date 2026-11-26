@@ -47,6 +47,7 @@ import { senderOf } from "../agent/sender.ts";
 import { compileExpression, MissingPathError } from "../cel.ts";
 import { checkAgainstSchema } from "../discovery/inputCheck.ts";
 import type { Json, JsonSchema } from "../json.ts";
+import { reportWireEvent, reservedEventPrefix } from "../threads/contract.ts";
 import type { SenderData } from "./events.ts";
 import { handleAddressKey } from "./handleAddressKey.ts";
 
@@ -55,7 +56,7 @@ import { handleAddressKey } from "./handleAddressKey.ts";
  * event by its exact name, so every report is sent as this one event, with its
  * type in the data, and the receiver's inbox shows it under the type's own name.
  */
-export const reportWireEvent = "agent/report";
+export { reportWireEvent };
 
 /**
  * Whether a name may not be a report type: an event name of the agent layer or
@@ -65,7 +66,7 @@ export const reservedReportType = (type: string): boolean => {
   return (
     type === "" ||
     type.includes("*") ||
-    type.startsWith("agent/") ||
+    type.startsWith(reservedEventPrefix) ||
     type.startsWith("inngest/")
   );
 };
@@ -470,7 +471,7 @@ export const resolveReports = (
 
     if (reservedReportType(type)) {
       throw new Error(
-        `The report type "${type}" is reserved: a report's event name is not empty, has no "*" and does not start with "agent/" or "inngest/".`,
+        `The report type "${type}" is reserved: a report's event name is not empty, has no "*" and does not start with "${reservedEventPrefix}" or "inngest/".`,
       );
     }
 

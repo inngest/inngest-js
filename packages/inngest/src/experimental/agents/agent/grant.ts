@@ -50,7 +50,11 @@ import hashjs from "hash.js";
 import type { Inngest } from "../../../components/Inngest.ts";
 import { NonRetriableError } from "../../../components/NonRetriableError.ts";
 import type { NormalizedDiscoveryEntry } from "../discovery/match.ts";
-import type { GrantData } from "../inbox/events.ts";
+import {
+  agentMessage,
+  agentQuestion,
+  type GrantData,
+} from "../inbox/events.ts";
 import { type EffectiveLimits, readInheritedLimits } from "./limits.ts";
 import { fullMac, type SigningKeys, secretsOf } from "./relations.ts";
 
@@ -187,6 +191,14 @@ const seconds = (value: string): number | undefined => {
 };
 
 /**
+ * The seconds an `idle=` line allows, or `undefined` for any other line. A
+ * value that does not read is 0, which closes the limit.
+ */
+export const idleOfLine = (line: string): number | undefined => {
+  return nameOf(line) === "idle" ? (seconds(lineValue(line)) ?? 0) : undefined;
+};
+
+/**
  * Reads the lines of a chain that verified.
  */
 const parse = (lines: string[], sig: string): Grant | undefined => {
@@ -208,7 +220,7 @@ const parse = (lines: string[], sig: string): Grant | undefined => {
       // A line that does not read closes the limit.
       depth = Math.min(depth ?? Infinity, seconds(value) ?? 0);
     } else if (name === "idle") {
-      idle = Math.min(idle ?? Infinity, seconds(value) ?? 0);
+      idle = Math.min(idle ?? Infinity, idleOfLine(line) ?? 0);
     } else if (name === "exp") {
       exp = Math.min(exp ?? Infinity, seconds(value) ?? 0);
     } else if (name === "start") {
@@ -750,7 +762,7 @@ export const startGrantOf = (
   const inner = event;
 
   // Only a message or a question carries what a start or a message relies on.
-  if (inner?.name !== "agent/message" && inner?.name !== "agent/question") {
+  if (inner?.name !== agentMessage.name && inner?.name !== agentQuestion.name) {
     return undefined;
   }
 

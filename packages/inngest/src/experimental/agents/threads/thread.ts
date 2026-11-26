@@ -55,6 +55,7 @@ import {
   withoutRouting,
 } from "../inbox/reports.ts";
 import type { Json } from "../json.ts";
+import { reservedEventPrefix, threadEnd, threadStop } from "./contract.ts";
 
 /**
  * The name of the event `thread.message()` sends.
@@ -396,7 +397,7 @@ export function threadHandle<TOutput = unknown>(
     async stop() {
       // The run that is live on the thread is cancelled by this event, and
       // its thread tells whoever waits on it. With no live run it does nothing.
-      const stop = { name: "agent/thread.stop", data: { agent, thread: key } };
+      const stop = threadStop.create({ agent, thread: key });
       const execution = stepContext();
 
       if (execution) {
@@ -409,10 +410,11 @@ export function threadHandle<TOutput = unknown>(
       }
     },
     async dismiss() {
-      const end = {
-        name: "agent/thread.end",
-        data: { agent, thread: key, reason: "dismissed" },
-      };
+      const end = threadEnd.create({
+        agent,
+        thread: key,
+        reason: "dismissed",
+      });
       const execution = stepContext();
 
       if (execution) {
@@ -495,7 +497,7 @@ export const reservedListenEvent = (name: string): boolean => {
   return (
     name === "" ||
     name.includes("*") ||
-    name.startsWith("agent/") ||
+    name.startsWith(reservedEventPrefix) ||
     name.startsWith("inngest/")
   );
 };

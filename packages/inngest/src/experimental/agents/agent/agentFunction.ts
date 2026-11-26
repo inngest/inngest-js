@@ -95,6 +95,21 @@ import {
   skillsPrompt,
 } from "../skills/skills.ts";
 import {
+  type AppendMessage,
+  agentAnswer,
+  answerReOf,
+  appendEventOf,
+  finishedOutcomeOf,
+  pokedThreadOf,
+  type ThreadAppendData,
+  type ThreadEntry,
+  type ThreadState,
+  threadListen,
+  threadPoke,
+  threadStop,
+  threadTurnEntry,
+} from "../threads/contract.ts";
+import {
   agentFinishedEvent,
   agentMessageEvent,
   agentQuestionEvent,
@@ -114,13 +129,6 @@ import {
   createThreadLoop,
   pulledInbox,
   pullThread,
-  type ThreadAppendData,
-  type ThreadEntry,
-  type ThreadState,
-  threadAppendEvent,
-  threadListenEvent,
-  threadPokeEvent,
-  threadStopEvent,
   unreadOf,
 } from "../threads/threadLoop.ts";
 import {
@@ -204,12 +212,6 @@ const freshWarned = new Set<string>();
  * The entries whose drop was already logged, so a replay does not log it again.
  */
 const dropWarned = new Set<string>();
-
-/**
- * The name of the entry a run appends to its thread's log for each run of the
- * loop: what the thread remembers of the agent's talk with its model.
- */
-const threadTurnEntry = "agent/turn";
 
 const rememberedWith = (
   known: Remembered | undefined,
@@ -626,7 +628,7 @@ export function createAgentFunction(
         ...(config.cancelOn ?? []),
         parentEndedCancel,
         {
-          event: threadStopEvent,
+          event: threadStop.name,
           if: `async.data.agent == ${quote(ref)} && async.data.thread == event.data.thread`,
         },
       ],
@@ -634,7 +636,7 @@ export function createAgentFunction(
       // A poke starts a run or is skipped when one is live on the thread. The
       // thread pokes again while something is unread.
       triggers: [
-        { event: threadPokeEvent, if: `event.data.agent == ${quote(ref)}` },
+        { event: threadPoke.name, if: `event.data.agent == ${quote(ref)}` },
       ],
       singleton: {
         key: `event.name == "${internalEvents.FunctionInvoked}" ? "invoke:" + event.id : event.data.thread`,
@@ -660,7 +662,7 @@ export function createAgentFunction(
         }).result();
       }
 
-      const threadKey = (event.data as { thread: string }).thread;
+      const threadKey = pokedThreadOf(event.data);
 
       // Read by `agent.loop()` once the body's inbox exists.
       const questions = new QuestionBook();
@@ -761,14 +763,12 @@ export function createAgentFunction(
         const [woke] = unread;
 
         if (!woke) {
-          await step.sendEvent("thread:end", {
-            name: threadAppendEvent,
-            data: {
-              agent: ref,
-              thread: threadKey,
-              end: { run: runId, idle: true },
-            } satisfies ThreadAppendData,
-          });
+          await step.sendEvent(
+            "thread:end",
+            appendEventOf({ agent: ref, thread: threadKey }, [
+              { kind: "end", run: runId, idle: true },
+            ]),
+          );
 
           return undefined;
         }
@@ -807,7 +807,10 @@ export function createAgentFunction(
         const closes = { thread: false };
         const told = { input: 0, output: 0 };
         const known = new Set<string>();
-        const appendEvent = (entries?: ThreadAppendData["entries"]) => {
+        const route = { agent: ref, thread: threadKey };
+        const appendMessages = (
+          entries?: ThreadAppendData["entries"],
+        ): AppendMessage[] => {
           appended = taken();
 
           // The threads the run has started since it last said.
@@ -832,23 +835,22 @@ export function createAgentFunction(
           told.input += usage.input;
           told.output += usage.output;
 
-          return {
-            name: threadAppendEvent,
-            data: {
-              agent: ref,
-              thread: threadKey,
-              ...(entries && { entries }),
-              taken: appended,
-              ...((usage.input > 0 || usage.output > 0) && { usage }),
-              ...(Object.keys(children).length > 0 && { children }),
+          return [
+            ...(entries ? [{ kind: "turns", entries } as const] : []),
+            { kind: "taken", seq: appended },
+            ...(usage.input > 0 || usage.output > 0
+              ? [{ kind: "usage", ...usage } as const]
+              : []),
+            ...(Object.keys(children).length > 0
+              ? [{ kind: "started", children } as const]
+              : []),
 
-              // What the chain allows, when that is less than the agent's own.
-              ...(limits.limits.idle !== undefined &&
-                limits.limits.idle !== ownIdle && {
-                  idle: limits.limits.idle * 1000,
-                }),
-            } satisfies ThreadAppendData,
-          };
+            // What the chain allows, when that is less than the agent's own.
+            ...(limits.limits.idle !== undefined &&
+            limits.limits.idle !== ownIdle
+              ? [{ kind: "idle", ms: limits.limits.idle * 1000 } as const]
+              : []),
+          ];
         };
 
         // A read that found nothing waits for the thread's next poke. The run
@@ -864,18 +866,14 @@ export function createAgentFunction(
           if (read > appended) {
             appended = read;
 
-            await step.sendEvent(`thread:wait:${n}:taken`, {
-              name: threadAppendEvent,
-              data: {
-                agent: ref,
-                thread: threadKey,
-                taken: read,
-              } satisfies ThreadAppendData,
-            });
+            await step.sendEvent(
+              `thread:wait:${n}:taken`,
+              appendEventOf(route, [{ kind: "taken", seq: read }]),
+            );
           }
 
           const poke = await step.waitForEvent(`thread:wait:${n}`, {
-            event: threadPokeEvent,
+            event: threadPoke.name,
             if: `async.data.agent == ${quote(ref)} && async.data.thread == ${quote(threadKey)}`,
             timeout: timeout ?? "365d",
           });
@@ -1004,14 +1002,12 @@ export function createAgentFunction(
               return;
             }
 
-            await step.sendEvent(`${name}:thread:record:${id}`, {
-              name: threadAppendEvent,
-              data: {
-                agent: ref,
-                thread: threadKey,
-                sandboxes: { [name]: change },
-              } satisfies ThreadAppendData,
-            });
+            await step.sendEvent(
+              `${name}:thread:record:${id}`,
+              appendEventOf({ agent: ref, thread: threadKey }, [
+                { kind: "sandboxes", changes: { [name]: change } },
+              ]),
+            );
           },
         });
 
@@ -1158,13 +1154,13 @@ export function createAgentFunction(
           if (
             unwrapped.name === agentFinishedEvent &&
             typeof sender?.key === "string" &&
-            (unwrapped.data as { outcome?: string }).outcome !== "waiting"
+            finishedOutcomeOf(unwrapped.data) !== "waiting"
           ) {
             settleChild(instance, sender.key);
           }
 
-          if (unwrapped.name === "agent/answer") {
-            const re = (unwrapped.data as { re?: unknown } | undefined)?.re;
+          if (unwrapped.name === agentAnswer.name) {
+            const re = answerReOf(unwrapped.data);
 
             if (typeof re === "string") {
               questions.answer(re);
@@ -1218,14 +1214,9 @@ export function createAgentFunction(
           sent: new Set(),
           data: new Map(),
           note: (type) => {
-            return {
-              name: threadAppendEvent,
-              data: {
-                agent: ref,
-                thread: threadKey,
-                reported: { run: runId, types: [type] },
-              } satisfies ThreadAppendData,
-            };
+            return appendEventOf(route, [
+              { kind: "reported", run: runId, types: [type] },
+            ]);
           },
           ...(startGrant && {
             proof: (id: string, target: string) => {
@@ -1271,7 +1262,10 @@ export function createAgentFunction(
 
               await step.sendEvent(
                 `thread:append:${appends++}`,
-                appendEvent([{ name: threadTurnEntry, data: turn }]),
+                appendEventOf(
+                  route,
+                  appendMessages([{ name: threadTurnEntry, data: turn }]),
+                ),
               );
             },
           },
@@ -1281,15 +1275,15 @@ export function createAgentFunction(
         // loop subscribes, and what matches reaches the log like any arrival.
         let listens = 0;
         const listen = async (asked: ThreadListen, remove?: boolean) => {
-          await step.sendEvent(`thread:listen:${listens++}`, {
-            name: threadListenEvent,
-            data: {
+          await step.sendEvent(
+            `thread:listen:${listens++}`,
+            threadListen.create({
               agent: ref,
               thread: threadKey,
               listen: asked,
               ...(remove && { remove }),
-            },
-          });
+            }),
+          );
 
           return true;
         };
@@ -1529,25 +1523,24 @@ export function createAgentFunction(
             ...(questions.open().length > 0 ? (["answer"] as const) : []),
             ...(openChildren(instance).length > 0 ? (["agents"] as const) : []),
           ];
-          const last = appendEvent();
           const closing = [
-            {
-              ...last,
-              data: {
-                ...last.data,
-                ...(Object.keys(kept).length > 0 && { sandboxes: kept }),
-                end: {
-                  run: runId,
-                  output: result,
-                  ...(closes.thread && { close: true }),
-                  ...(leftOpen.length > 0 && { waiting: leftOpen }),
-                  ...(reportBook &&
-                    reportBook.sent.size > 0 && {
-                      reported: [...reportBook.sent],
-                    }),
-                },
-              } satisfies ThreadAppendData,
-            },
+            appendEventOf(route, [
+              ...appendMessages(),
+              ...(Object.keys(kept).length > 0
+                ? [{ kind: "sandboxes", changes: kept } as const]
+                : []),
+              {
+                kind: "end",
+                run: runId,
+                output: result,
+                ...(closes.thread && { close: true }),
+                ...(leftOpen.length > 0 && { waiting: leftOpen }),
+                ...(reportBook &&
+                  reportBook.sent.size > 0 && {
+                    reported: [...reportBook.sent],
+                  }),
+              },
+            ]),
             ...waiting
               .filter((message) => {
                 return message.seq <= read;
