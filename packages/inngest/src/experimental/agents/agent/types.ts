@@ -470,12 +470,12 @@ export interface AgentFunctionConfig<
 }
 
 /**
- * An event source for an agent's inbox. Its events reach the run of the thread
- * they map to while it is live, and never start one. `thread` is an expression
- * over `event` (the arriving event) that gives the thread key. `if` is written
- * like the `if` of `step.subscribe()`: `async` is the arriving event and
- * `event` is the event that started the run, so `async.data.pr == event.data.pr`
- * ties a source to the trigger. At least one is required.
+ * An event source for an agent's inbox. Its events reach the thread they map
+ * to once that thread exists, and start a run there if none is live. `thread`
+ * is an expression over `event` (the arriving event) that gives the thread
+ * key. `if` filters further and reads the arriving event as `async`; there is
+ * no trigger event for it to compare against. At least one is required, and a
+ * source with only an `if` reaches every thread of the agent.
  */
 export type InboxSource = {
   /**
