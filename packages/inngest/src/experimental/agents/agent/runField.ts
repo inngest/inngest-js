@@ -3,8 +3,7 @@
  * EXPERIMENTAL: the fields of an agent that are read at run time. Each takes a
  * value, or a pure, possibly async function of `{ event, thread }` that is
  * evaluated once per run, at its start. The function re-runs when the run
- * replays, so it must have no side effects; it may read `kv`, which runs as
- * memoized steps.
+ * replays, so it must have no side effects.
  */
 
 import { type DurationInput, durationToMs } from "../../../helpers/duration.ts";

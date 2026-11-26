@@ -163,12 +163,9 @@ export interface ThreadHandle<TOutput = unknown> {
   ask(question: string, options?: AskOptions): Promise<string | null>;
 
   /**
-   * Stops the thread by cancelling its live run by its run ID through the
-   * Inngest API, so it needs the API reachable from where you call it (the
-   * signing key, or the Dev Server), and works for any thread key. A thread
-   * with no live run has nothing to stop, and the call does nothing. A KV
-   * store that is not configured throws. It reads the thread's record, so
-   * with the ledger KV store it works inside a function only.
+   * Stops the thread's live run by sending the event that cancels it, and
+   * works for any thread key. The thread and its history are kept. A thread
+   * with no live run has nothing to stop, and the call does nothing.
    */
   stop(): Promise<void>;
 

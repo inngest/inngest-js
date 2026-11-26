@@ -247,7 +247,7 @@ export interface ThreadSandboxOwner {
 
   /**
    * Claims the sandbox the thread's last run paused, and returns its ID. Only
-   * one caller gets it (on the ledger, which has no atomic take, the newest run's claim stands): the record is removed as it is read. Undefined when
+   * one caller gets it: the record is removed as it is read. Undefined when
    * the thread has none.
    */
   takePaused(

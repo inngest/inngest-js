@@ -149,6 +149,12 @@ export type ThreadState = {
   settled?: number;
 
   /**
+   * The `seq` of each start whose starter was last told its run waits, and
+   * so is still owed how the work ends.
+   */
+  owed?: number[];
+
+  /**
    * The runs that said they completed, most recent last.
    */
   ended?: string[];
@@ -634,6 +640,26 @@ export const createThreadLoop = (
           if (from?.kind === "agent" && from.address && from.key) {
             state.parent = { agent: from.address, thread: from.key };
           }
+
+          // The idle window its starter narrowed holds from the start. The
+          // grant is read unchecked: a line here can only shorten the window.
+          const lines = (
+            arrived.data as
+              | { "::agents"?: { grant?: { lines?: unknown } } }
+              | undefined
+          )?.["::agents"]?.grant?.lines;
+          const idle = (Array.isArray(lines) ? lines : []).flatMap((line) => {
+            const seconds =
+              typeof line === "string" && line.startsWith("idle=")
+                ? Number(line.slice(5))
+                : Number.NaN;
+
+            return seconds > 0 ? [seconds * 1000] : [];
+          });
+
+          if (idle.length > 0) {
+            state.window = Math.min(...idle);
+          }
         }
 
         state.first ??= { name: arrived.name, data: arrived.data };
@@ -693,18 +719,22 @@ export const createThreadLoop = (
           }
 
           delete state.reported;
+          const owed = state.owed ?? [];
+          const told: number[] = [];
           const notices = state.log.flatMap((entry) => {
             const from = (entry.data as { from?: Starter } | undefined)?.from;
 
             if (
               entry.own ||
-              entry.seq <= settled ||
+              (entry.seq <= settled && !owed.includes(entry.seq)) ||
               entry.seq > state.taken ||
               from?.kind !== "agent" ||
               from.via === undefined
             ) {
               return [];
             }
+
+            told.push(entry.seq);
 
             return [
               {
@@ -742,6 +772,12 @@ export const createThreadLoop = (
           }
 
           state.settled = state.taken;
+
+          if (outcome.outcome === "waiting" && told.length > 0) {
+            state.owed = told;
+          } else {
+            delete state.owed;
+          }
         };
 
         if (arrived.name === threadEndEvent) {
