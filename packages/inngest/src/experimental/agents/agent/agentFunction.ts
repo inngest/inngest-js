@@ -940,6 +940,14 @@ export function createAgentFunction(
           )) ?? [],
         );
 
+        // What closing the sandboxes of a run that completed changes goes to
+        // the thread with the run's last append, so the next run never starts
+        // before the thread knows what this one left.
+        let closingSandboxes:
+          | NonNullable<ThreadAppendData["sandboxes"]>
+          | undefined;
+        let sandboxesClosed = false;
+
         // Parked: the lend record, which said whether this run may use what
         // its parent lent. No run is lent anything.
         const { opened, closeAll, toolsOnly } = await openRunSandboxes({
@@ -954,6 +962,15 @@ export function createAgentFunction(
           logger,
           held: before.sandboxes ?? {},
           write: async (id, name, change) => {
+            if (closingSandboxes) {
+              closingSandboxes[name] = {
+                ...closingSandboxes[name],
+                ...change,
+              };
+
+              return;
+            }
+
             await step.sendEvent(`${name}:thread:record:${id}`, {
               name: threadAppendEvent,
               data: {
@@ -1312,6 +1329,8 @@ export function createAgentFunction(
 
         let result: unknown;
 
+        let rejected: Awaited<ReturnType<typeof closeAll>>;
+
         try {
           result = await body({
             ...functionContext,
@@ -1445,12 +1464,20 @@ export function createAgentFunction(
           // fails or is cancelled sends neither: its thread hears how it ended
           // and tells them.
           const read = taken();
+          const kept: NonNullable<ThreadAppendData["sandboxes"]> = {};
+
+          closingSandboxes = kept;
+          sandboxesClosed = true;
+          rejected = await closeAll();
+          closingSandboxes = undefined;
+
           const last = appendEvent();
           const closing = [
             {
               ...last,
               data: {
                 ...last.data,
+                ...(Object.keys(kept).length > 0 && { sandboxes: kept }),
                 end: {
                   run: runId,
                   output: result,
@@ -1482,12 +1509,14 @@ export function createAgentFunction(
           // A score the handler did not await is still written.
           await agentScore.flush();
         } catch (error) {
-          await closeAll();
+          closingSandboxes = undefined;
+
+          if (!sandboxesClosed) {
+            await closeAll();
+          }
 
           throw error;
         }
-
-        const rejected = await closeAll();
 
         // The body succeeded, so an eager sandbox nothing used that failed to
         // create is a warning, not a failed run.
