@@ -18,6 +18,11 @@ import {
   type SandboxRuntime,
   stepSandboxes,
 } from "./defs.ts";
+import {
+  loopSandboxOwner,
+  type ThreadSandboxChange,
+  type ThreadSandboxRecord,
+} from "./threadSandboxes.ts";
 
 /**
  * Opens the sandboxes of an agent for one run, and gives back the function that
@@ -32,6 +37,20 @@ export const openRunSandboxes = async (options: {
   runId: string;
   step: typeof step;
   logger: Logger;
+
+  /**
+   * What the thread keeps of its sandboxes, as the run's first read found it.
+   */
+  held: Record<string, ThreadSandboxRecord>;
+
+  /**
+   * Sends a change of a sandbox's record to the thread.
+   */
+  write: (
+    id: string,
+    name: string,
+    change: ThreadSandboxChange,
+  ) => Promise<void>;
 
   /**
    * The run's skills; their files go to the first sandbox the model can use.
@@ -61,9 +80,21 @@ export const openRunSandboxes = async (options: {
               return step.run(id, fn) as ReturnType<typeof fn>;
             },
           },
-          // Not rebuilt on loops yet: the thread's own sandboxes (snapshots
-          // kept per thread) and the cleanup of a sandbox a dead run left.
-          undefined,
+          loopSandboxOwner({
+            client: options.client as unknown as Parameters<
+              typeof loopSandboxOwner
+            >[0]["client"],
+            ref: options.ref,
+            thread: options.thread,
+            held: options.held,
+            write: options.write,
+            warn: (data, message) => {
+              options.logger.warn(data, message);
+            },
+            run: (id, fn) => {
+              return step.run(id, fn) as ReturnType<typeof fn>;
+            },
+          }),
           undefined,
           options.lent,
         )

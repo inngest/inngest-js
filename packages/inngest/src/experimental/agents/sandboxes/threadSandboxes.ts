@@ -61,8 +61,8 @@ import { runScore } from "../agent/recovery.ts";
 const { sha256 } = hashjs;
 
 /**
- * Where a thread's sandboxes keep what outlives a run. Not rebuilt on loops
- * yet: nothing implements it, so no owner is made (see `runSandboxes.ts`).
+ * Where `threadSandboxOwner` keeps what outlives a run. Nothing implements it
+ * on loops: a thread that is a loop uses `loopSandboxOwner`.
  */
 export interface SandboxStore {
   get<T = unknown>(key: string): Promise<T | undefined>;
@@ -320,7 +320,7 @@ export interface ThreadSandboxOwner {
      * What the cleanup does with the sandbox. Default `"pause"`.
      */
     idle?: SandboxIdle,
-  ): DeferHandle;
+  ): DeferHandle | undefined;
 
   /**
    * Forgets the run's ready mark of the sandbox, once the run is done with it.
@@ -705,6 +705,188 @@ export const threadSandboxOwner = (
     ready: async (name) => {
       await scope.set(sandboxReadyKey(ref, name, runId), true);
     },
+  };
+};
+
+/**
+ * What a thread keeps of one of its agent's sandboxes between runs: the
+ * machine its last run paused, its newest snapshot, and where the shell was.
+ */
+export type ThreadSandboxRecord = {
+  paused?: string;
+  snapshot?: string;
+  shell?: ShellPlace;
+};
+
+/**
+ * A change to a thread's record of a sandbox: a value sets the field and
+ * `null` clears it.
+ */
+export type ThreadSandboxChange = {
+  [K in keyof ThreadSandboxRecord]?: ThreadSandboxRecord[K] | null;
+};
+
+/**
+ * The owner of a thread's sandboxes when the thread is a loop: the records
+ * are part of the loop's state. The run is handed them with its first read
+ * and sends each change to its thread as it makes it.
+ */
+export const loopSandboxOwner = (options: {
+  client: SnapshotCacheClient;
+  ref: string;
+  thread: string;
+
+  /**
+   * The thread's records as the run's first read found them, by sandbox name.
+   */
+  held: Record<string, ThreadSandboxRecord>;
+
+  /**
+   * Sends a change of the record of the sandbox `name` to the thread.
+   */
+  write: (
+    id: string,
+    name: string,
+    change: ThreadSandboxChange,
+  ) => Promise<void>;
+  run: <T>(id: string, fn: () => Promise<T>) => Promise<T>;
+  warn?: (data: Record<string, unknown>, message: string) => void;
+}): ThreadSandboxOwner => {
+  const { client, ref, thread, run } = options;
+
+  // What the run has changed is read back from here: the thread hears of a
+  // change after the run does.
+  const records: Record<string, ThreadSandboxRecord> = structuredClone(
+    options.held,
+  );
+  const write = async (
+    id: string,
+    name: string,
+    change: ThreadSandboxChange,
+  ) => {
+    const record: Record<string, unknown> = { ...records[name] };
+
+    for (const [field, value] of Object.entries(change)) {
+      if (value === null) {
+        delete record[field];
+      } else {
+        record[field] = value;
+      }
+    }
+
+    records[name] = record as ThreadSandboxRecord;
+    await options.write(id, name, change);
+  };
+
+  return {
+    restore: async (name) => {
+      const snapshot = records[name]?.snapshot;
+
+      return snapshot ? [snapshot] : [];
+    },
+
+    save: async (name, sandbox, epoch = 0) => {
+      const suffix = epoch > 0 ? `:g${epoch}` : "";
+      const before = records[name]?.snapshot;
+
+      try {
+        const taken = await sandbox.snapshot(`${name}:thread:save${suffix}`);
+
+        await write(`save${suffix}`, name, { snapshot: taken.id });
+      } catch (error) {
+        if (!(error instanceof StepError)) {
+          throw error;
+        }
+
+        return false;
+      }
+
+      // The snapshot it replaces is no longer the thread's. Removing it is
+      // housekeeping, and its failure does not make the save one.
+      if (before) {
+        try {
+          await run(`${name}:thread:replace${suffix}`, async () => {
+            await snapshotCache(client).remove(before);
+
+            return null;
+          });
+        } catch (error) {
+          if (!(error instanceof StepError)) {
+            throw error;
+          }
+        }
+      }
+
+      return true;
+    },
+
+    restoreFailed: (name, error) => {
+      options.warn?.(
+        { ref, thread, sandbox: name, error: String(error) },
+        "Restoring the thread's sandbox from its snapshot failed; starting a fresh one",
+      );
+    },
+
+    takePaused: async (name) => {
+      const paused = records[name]?.paused;
+
+      if (paused) {
+        await write("take", name, { paused: null });
+      }
+
+      return paused;
+    },
+
+    pause: async (name, sandbox, epoch = 0) => {
+      const suffix = epoch > 0 ? `:g${epoch}` : "";
+      const held = records[name]?.paused;
+
+      try {
+        // The record comes first: one that points at a sandbox the pause then
+        // failed to stop is harmless (it is resumed as it runs), while a
+        // paused sandbox nothing records would be lost.
+        await write(`pause${suffix}`, name, { paused: sandbox.id });
+
+        try {
+          await sandbox.pause(`${name}:thread:pause${suffix}`);
+        } catch (error) {
+          await write(`pause${suffix}:undo`, name, { paused: held ?? null });
+
+          throw error;
+        }
+
+        return true;
+      } catch (error) {
+        if (!(error instanceof StepError)) {
+          throw error;
+        }
+
+        options.warn?.(
+          { ref, thread, sandbox: name, error: String(error) },
+          "Pausing the thread's sandbox failed; it is saved and destroyed instead",
+        );
+
+        return false;
+      }
+    },
+
+    // Nothing cleans up after a run that ends without closing its sandbox:
+    // the machine idles out on the platform.
+    guard: () => {
+      return undefined;
+    },
+
+    release: async () => {},
+
+    loadShell: async (name) => {
+      return records[name]?.shell;
+    },
+
+    saveShell: async (name, place) => {
+      await write("shell", name, { shell: place });
+    },
+
+    ready: async () => {},
   };
 };
 

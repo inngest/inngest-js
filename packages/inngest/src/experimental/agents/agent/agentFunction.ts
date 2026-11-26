@@ -116,6 +116,7 @@ import {
   pullThread,
   type ThreadAppendData,
   type ThreadEntry,
+  type ThreadState,
   threadAppendEvent,
   threadListenEvent,
   threadPokeEvent,
@@ -460,6 +461,7 @@ type ThreadBefore = {
   last?: LastRun;
   usage?: { input: number; output: number };
   inherited?: EffectiveLimits;
+  sandboxes?: ThreadState["sandboxes"];
 };
 
 /**
@@ -688,6 +690,7 @@ export function createAgentFunction(
                 before: {
                   ...(state.last && { last: state.last }),
                   ...(state.usage && { usage: state.usage }),
+                  ...(state.sandboxes && { sandboxes: state.sandboxes }),
 
                   // The limits the thread's earlier starts carried: a run a
                   // plain message starts is still under them.
@@ -936,6 +939,17 @@ export function createAgentFunction(
           runId,
           step,
           logger,
+          held: before.sandboxes ?? {},
+          write: async (id, name, change) => {
+            await step.sendEvent(`${name}:thread:record:${id}`, {
+              name: threadAppendEvent,
+              data: {
+                agent: ref,
+                thread: threadKey,
+                sandboxes: { [name]: change },
+              } satisfies ThreadAppendData,
+            });
+          },
         });
 
         const agentScore = createAgentScore(client);

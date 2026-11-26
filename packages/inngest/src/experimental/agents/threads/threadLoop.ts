@@ -26,6 +26,10 @@ import {
   type LastRun,
   summarize,
 } from "../agent/recovery.ts";
+import type {
+  ThreadSandboxChange,
+  ThreadSandboxRecord,
+} from "../sandboxes/threadSandboxes.ts";
 import type { ThreadListen } from "./thread.ts";
 
 /**
@@ -129,6 +133,11 @@ export type ThreadState = {
   usage?: { input: number; output: number };
 
   /**
+   * What the thread keeps of the agent's sandboxes between runs, by name.
+   */
+  sandboxes?: Record<string, ThreadSandboxRecord>;
+
+  /**
    * The report types the live run has sent, until it ends.
    */
   reported?: string[];
@@ -181,6 +190,11 @@ export type ThreadAppendData = {
    * Report types the run just sent.
    */
   reported?: string[];
+
+  /**
+   * Changes to what the thread keeps of sandboxes, by name.
+   */
+  sandboxes?: Record<string, ThreadSandboxChange>;
 };
 
 export type ThreadListenData = {
@@ -496,6 +510,22 @@ export const createThreadLoop = (
 
           for (const entry of data.entries ?? []) {
             append({ ...entry, ts: arrived.ts ?? 0, own: true });
+          }
+
+          for (const [name, change] of Object.entries(data.sandboxes ?? {})) {
+            const record: Record<string, unknown> = {
+              ...state.sandboxes?.[name],
+            };
+
+            for (const [field, value] of Object.entries(change)) {
+              if (value === null) {
+                delete record[field];
+              } else {
+                record[field] = value;
+              }
+            }
+
+            state.sandboxes = { ...state.sandboxes, [name]: record };
           }
 
           if (data.reported) {
