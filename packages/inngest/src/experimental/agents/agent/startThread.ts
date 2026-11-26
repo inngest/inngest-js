@@ -242,7 +242,7 @@ export function startThread<TOutput>(
     scheduleParentEnded(execution);
   }
 
-  noteStarted(instance, key);
+  noteStarted(instance, key, target.address);
 
   // A start is a message to the new thread: the sender carries the key of the
   // thread it opens, and one grant made for that thread carries what it

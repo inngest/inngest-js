@@ -90,10 +90,9 @@ export const threadStopEvent = "agent/thread.stop";
 export const threadEndEvent = "agent/thread.end";
 
 /**
- * What a thread tells the thread that started it: that it is there and was
- * active, or that it has gone.
+ * What a thread that ends tells the thread that started it.
  */
-export const threadTouchEvent = "agent/thread.touch";
+export const threadGoneEvent = "agent/thread.gone";
 
 /**
  * What a thread hears, as a quiet entry, when a thread it started ended
@@ -109,11 +108,11 @@ export type ThreadEndData = {
   reason?: ThreadEndReason;
 };
 
-export type ThreadTouchData = {
+export type ThreadGoneData = {
   agent: string;
   thread: string;
   child: { agent: string; thread: string };
-  gone?: ThreadEndReason;
+  reason: ThreadEndReason;
 };
 
 /**
@@ -193,14 +192,9 @@ export type ThreadState = {
   children?: Record<string, string>;
 
   /**
-   * When the thread, or a thread below it, was last active.
+   * When the thread was last active.
    */
   active?: number;
-
-  /**
-   * When the thread last told its parent it was active.
-   */
-  touched?: number;
 
   /**
    * How long the thread is kept with nothing happening, in milliseconds,
@@ -278,6 +272,11 @@ export type ThreadAppendData = {
    * allows it.
    */
   idle?: number;
+
+  /**
+   * Threads the run started, as key to agent.
+   */
+  children?: Record<string, string>;
 };
 
 export type ThreadListenData = {
@@ -414,8 +413,8 @@ export const createThreadLoop = (
     }) => ThreadListen[];
 
     /**
-     * How long a thread of the agent is kept with nothing happening on it or
-     * below it, in milliseconds. Default seven days.
+     * How long a thread of the agent is kept with nothing happening on it
+     * and no thread it started left, in milliseconds. Default seven days.
      */
     idle?: number;
   },
@@ -433,7 +432,7 @@ export const createThreadLoop = (
         { event: threadAppendEvent, if: own },
         { event: threadListenEvent, if: own },
         { event: threadEndEvent, if: own },
-        { event: threadTouchEvent, if: own },
+        { event: threadGoneEvent, if: own },
 
         // How each of the agent's runs ended, whichever way it ended.
         {
@@ -465,23 +464,9 @@ export const createThreadLoop = (
           made.name === threadAppendEvent ||
           made.name === threadListenEvent ||
           made.name === threadEndEvent ||
-          made.name === threadTouchEvent ||
+          made.name === threadGoneEvent ||
           made.name === internalEvents.FunctionFinished
         ) {
-          // A thread that tells a parent that is gone ends too.
-          const touch = made.data as ThreadTouchData;
-
-          if (made.name === threadTouchEvent && !touch.gone) {
-            await step.sendEvent("orphan", {
-              name: threadEndEvent,
-              data: {
-                agent: touch.child.agent,
-                thread: touch.child.thread,
-                reason: "parent",
-              } satisfies ThreadEndData,
-            });
-          }
-
           loop.end();
 
           return;
@@ -557,12 +542,12 @@ export const createThreadLoop = (
           ...(state.parent && reason !== "parent"
             ? [
                 {
-                  name: threadTouchEvent,
+                  name: threadGoneEvent,
                   data: {
                     ...state.parent,
                     child: { agent: ref, thread: key },
-                    gone: reason,
-                  } satisfies ThreadTouchData,
+                    reason,
+                  } satisfies ThreadGoneData,
                 },
               ]
             : []),
@@ -737,37 +722,35 @@ export const createThreadLoop = (
           return;
         }
 
-        if (arrived.name === threadTouchEvent) {
-          const { child, gone } = arrived.data as ThreadTouchData;
-          const children = { ...state.children };
-
-          if (gone) {
-            delete children[child.thread];
-
-            // A child the agent did not dismiss: its next run reads that it
-            // went, and nothing starts one for it.
-            if (gone !== "dismissed") {
-              append({
-                name: threadEndedEntry,
-                data: {
-                  from: {
-                    kind: "agent",
-                    address: child.agent,
-                    key: child.thread,
-                  },
-                  reason: gone,
-                  quiet: true,
-                },
-                ts: arrived.ts ?? 0,
-              });
-            }
-          } else {
-            children[child.thread] = child.agent;
-          }
+        if (arrived.name === threadGoneEvent) {
+          const { child, reason } = arrived.data as ThreadGoneData;
+          const { [child.thread]: _gone, ...children } = state.children ?? {};
 
           state.children = children;
+
+          // A child the agent did not dismiss: its next run reads that it
+          // went, and nothing starts one for it.
+          if (reason !== "dismissed") {
+            append({
+              name: threadEndedEntry,
+              data: {
+                from: {
+                  kind: "agent",
+                  address: child.agent,
+                  key: child.thread,
+                },
+                reason,
+                quiet: true,
+              },
+              ts: arrived.ts ?? 0,
+            });
+          }
         } else if (arrived.name === threadAppendEvent) {
           const data = arrived.data as ThreadAppendData;
+
+          if (data.children) {
+            state.children = { ...state.children, ...data.children };
+          }
 
           if (typeof data.idle === "number") {
             state.window = Math.min(
@@ -931,46 +914,68 @@ export const createThreadLoop = (
       }
 
       // Anything but the thread's own timer, or a child's ending, is
-      // activity, and a thread with a parent says so upward, at most twice in a window: a tree is kept
-      // while anything in it is active, and nothing ever walks it.
-      const gone =
-        input.kind === "event" &&
-        (event as { name: string }).name === threadTouchEvent &&
-        (event as { data?: { gone?: unknown } }).data?.gone !== undefined;
-
-      if (input.kind !== "wake" && !gone) {
+      // activity.
+      if (
+        input.kind !== "wake" &&
+        !(
+          input.kind === "event" &&
+          (event as { name: string }).name === threadGoneEvent
+        )
+      ) {
         state.active = now;
-
-        if (
-          state.parent &&
-          now - (state.touched ?? Number.NEGATIVE_INFINITY) >= window() / 2
-        ) {
-          state.touched = now;
-
-          await step.sendEvent("touch", {
-            name: threadTouchEvent,
-            data: {
-              ...state.parent,
-              child: { agent: ref, thread: key },
-            } satisfies ThreadTouchData,
-          });
-        }
       }
 
       if (!hasUnread(state)) {
         const left = (state.active ?? now) + window() - now;
+        const after = (ms: number) => {
+          loop.wake("wake", `${Math.max(1, Math.ceil(ms / 1000))}s`);
+        };
 
-        // Nothing is unread and no run holds anything: the thread is idle.
-        if (left <= 0 && state.taken <= (state.settled ?? 0)) {
-          await end("idle");
+        if (left > 0) {
+          after(left);
 
           return;
         }
 
-        loop.wake(
-          "wake",
-          `${Math.max(1, Math.ceil((left > 0 ? left : window()) / 1000))}s`,
-        );
+        // A run that holds something unsettled is still at work.
+        if (state.taken > (state.settled ?? 0)) {
+          after(window());
+
+          return;
+        }
+
+        // The thread is idle. It is kept while a thread it started is still
+        // there: each of those ends on its own clock, so a tree goes from
+        // its leaves up, and nothing is said between threads until then.
+        const children = Object.entries(state.children ?? {});
+
+        if (children.length > 0) {
+          const alive = await step.run("idle:children", async () => {
+            const found = await Promise.all(
+              children.map(async ([thread, agent]) => {
+                return (await threadExists(client, agent, thread))
+                  ? [thread]
+                  : [];
+              }),
+            );
+
+            return found.flat();
+          });
+
+          state.children = Object.fromEntries(
+            children.filter(([thread]) => {
+              return alive.includes(thread);
+            }),
+          );
+
+          if (alive.length > 0) {
+            after(window());
+
+            return;
+          }
+        }
+
+        await end("idle");
 
         return;
       }
@@ -995,6 +1000,29 @@ export const createThreadLoop = (
 
       loop.wake("wake", repokeAfter);
     },
+  );
+};
+
+/**
+ * Whether a thread is there: whether its loop holds anything for the key.
+ */
+const threadExists = async (
+  client: Inngest.Any,
+  agent: string, // the agent's address, `"appId/functionId"`
+  thread: string, // the thread's key
+): Promise<boolean> => {
+  const slash = agent.indexOf("/");
+  const app = agent.slice(0, slash);
+  const result = await client["inngestApi"].getLoopState(
+    app,
+    `${app}-${threadLoopId(agent.slice(slash + 1))}`,
+    thread,
+  );
+
+  // A thread that cannot be read is kept: its starter must not end over it.
+  return (
+    !result.ok ||
+    (result.value.state as ThreadState | null)?.first !== undefined
   );
 };
 

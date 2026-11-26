@@ -863,16 +863,27 @@ export const renewalOfExecution = (instance: object): Renewal | undefined => {
  * The keys of the threads an execution started, so it can renew their grants
  * when it messages them even when the key carries no tag.
  */
-const startedKeys = new WeakMap<object, Set<string>>();
+const startedKeys = new WeakMap<object, Map<string, string>>();
 
 /**
  * Notes a thread an execution started.
  */
-export const noteStarted = (instance: object, key: string): void => {
-  const keys = startedKeys.get(instance) ?? new Set();
+export const noteStarted = (
+  instance: object,
+  key: string,
+  address: string, // the agent the thread is of
+): void => {
+  const keys = startedKeys.get(instance) ?? new Map<string, string>();
 
-  keys.add(key);
+  keys.set(key, address);
   startedKeys.set(instance, keys);
+};
+
+/**
+ * The threads an execution started, as key to agent.
+ */
+export const startedBy = (instance: object): Record<string, string> => {
+  return Object.fromEntries(startedKeys.get(instance) ?? []);
 };
 
 /**

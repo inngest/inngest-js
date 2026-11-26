@@ -153,6 +153,7 @@ import {
   registerGrant,
   renewalOfExecution,
   renewedUntil,
+  startedBy,
   startGrantOf,
 } from "./grant.ts";
 import { lentEndedNote, parentEndedCancel } from "./lending.ts";
@@ -796,8 +797,20 @@ export function createAgentFunction(
         let appended = 0;
         const closes = { thread: false };
         const told = { input: 0, output: 0 };
+        const known = new Set<string>();
         const appendEvent = (entries?: ThreadAppendData["entries"]) => {
           appended = taken();
+
+          // The threads the run has started since it last said.
+          const children = Object.fromEntries(
+            Object.entries(startedBy(instance)).filter(([key]) => {
+              return !known.has(key);
+            }),
+          );
+
+          for (const key of Object.keys(children)) {
+            known.add(key);
+          }
 
           // What the run has used since it last said, so a run that fails
           // later has still been counted.
@@ -818,6 +831,7 @@ export function createAgentFunction(
               ...(entries && { entries }),
               taken: appended,
               ...((usage.input > 0 || usage.output > 0) && { usage }),
+              ...(Object.keys(children).length > 0 && { children }),
 
               // What the chain allows, when that is less than the agent's own.
               ...(limits.limits.idle !== undefined &&

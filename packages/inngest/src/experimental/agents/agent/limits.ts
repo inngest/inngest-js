@@ -36,7 +36,7 @@ export interface AgentLimits {
 
   /**
    * EXPERIMENTAL: how long a thread of this agent is kept with nothing
-   * happening on it or on a thread below it, as seconds or a time string
+   * happening on it and no thread it started left, as seconds or a time string
    * (`"30m"`, `"7d"`). Default 7 days. After it the thread ends: its state
    * and sandboxes go, and so do the threads it started. The tightest wins: a
    * sub-agent's threads get this or what the agent that started them has,
