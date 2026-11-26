@@ -111,6 +111,12 @@ export type ThreadState = {
   awaiting?: string;
 
   /**
+   * The agent's inbox sources this thread is subscribed to, as they were
+   * written when it subscribed.
+   */
+  sources?: string;
+
+  /**
    * The IDs of the events appended most recently, so an event that arrives
    * twice is appended once.
    */
@@ -225,8 +231,18 @@ export const createThreadLoop = (
      * The thread's key, as a CEL expression over the event.
      */
     key: string;
+
+    /**
+     * The agent's inbox sources: events every thread watches from its first
+     * run. `thread` gives the thread key of an arriving event (read as
+     * `async`), and `if` is the source's own filter.
+     */
+    sources?: { event: string; thread?: string; if?: string }[];
   },
 ) => {
+  const sources = options.sources ?? [];
+  const wanted = JSON.stringify(sources);
+
   const ref = `${client.id}/${options.agentId}`;
   const own = `event.data.agent == "${ref}"`;
 
@@ -243,7 +259,7 @@ export const createThreadLoop = (
         // How each of the agent's runs ended, whichever way it ended.
         {
           event: internalEvents.FunctionFinished,
-          if: `event.data.function_id == "${client.id}-${options.agentId}"`,
+          if: `event.data.function_id == "${client.id}-${options.agentId}" && event.data.event.name == "${threadPokeEvent}"`,
         },
       ],
 
@@ -277,6 +293,27 @@ export const createThreadLoop = (
           state.seen = [...state.seen, arrived.id].slice(-seenKept);
         }
       };
+
+      // A thread watches the agent's inbox sources from its first run. A
+      // source event reaches only a thread that exists, so it never makes one.
+      if (sources.length > 0 && state.sources !== wanted) {
+        sources.forEach((source, index) => {
+          const filter = [
+            source.thread &&
+              `(${source.thread}) == ${JSON.stringify(input.key)}`,
+            source.if && `(${source.if})`,
+          ]
+            .filter(Boolean)
+            .join(" && ");
+
+          loop.subscribe(`source:${index}`, {
+            event: source.event,
+            ...(filter && { if: filter }),
+          });
+        });
+
+        state.sources = wanted;
+      }
 
       if (input.kind === "subscription" && input.id) {
         for (const message of (await loop.inbox(input.id).take()) ?? []) {

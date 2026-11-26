@@ -43,6 +43,7 @@ import {
 import { addEventIs } from "../../../components/triggers/triggers.ts";
 import { internalEvents } from "../../../helpers/consts.ts";
 import type { Logger } from "../../../middleware/logger.ts";
+import { toAsync } from "../cel.ts";
 import { cardToolsOf } from "../discovery/cardTools.ts";
 import {
   cardOf,
@@ -104,6 +105,7 @@ import {
   quote,
   resentAs,
   reservedListenEvent,
+  sendMessage,
   type ThreadListen,
   threadHandle,
   threadSessions,
@@ -178,6 +180,7 @@ import type {
   AgentFunction,
   AgentFunctionConfig,
   AgentMessage,
+  InboxSource,
 } from "./types.ts";
 
 /**
@@ -506,8 +509,8 @@ export function createAgentFunction(
 
   // The thread: every event addressed to the agent and every event trigger
   // reaches its loop, which keeps the log and pokes the function below.
-  // Not rebuilt on loops yet: cron and invoke triggers, `inbox` sources, and
-  // `quiet` messages (which now poke like any other).
+  // A cron tick reaches the loop like an event. An invocation starts the
+  // function itself, which passes it to the thread and waits (see below).
   const threadLoop = createThreadLoop(client, {
     agentId: config.id,
     triggers: [
@@ -522,15 +525,29 @@ export function createAgentFunction(
       }),
       ...triggers
         .filter((trigger) => {
-          return (
-            !trigger.cron && trigger.event !== internalEvents.FunctionInvoked
-          );
+          return trigger.event !== internalEvents.FunctionInvoked;
         })
         .map((trigger) => {
           return trigger.fnTrigger as InngestFunction.Trigger<string>;
         }),
     ],
     key: singletonKey(triggers),
+    sources: (config.inbox ?? []).map((source) => {
+      const own =
+        typeof source !== "string" && "event" in source
+          ? (source as InboxSource)
+          : undefined;
+      const thread = own ? own.thread : config.thread;
+
+      return {
+        event: eventNameOf(own ? own.event : (source as InboxSource["event"])),
+        ...(thread && { thread: toAsync(thread) }),
+        ...(own?.if && { if: own.if }),
+      };
+    }),
+  });
+  const invoked = triggers.find((trigger) => {
+    return trigger.event === internalEvents.FunctionInvoked;
   });
 
   const fn = client.createFunction(
@@ -555,11 +572,30 @@ export function createAgentFunction(
       triggers: [
         { event: threadPokeEvent, if: `event.data.agent == ${quote(ref)}` },
       ],
-      singleton: { key: "event.data.thread", mode: "skip" },
+      singleton: {
+        key: `event.name == "${internalEvents.FunctionInvoked}" ? "invoke:" + event.id : event.data.thread`,
+        mode: "skip",
+      },
     },
     async (ctx) => {
       const { event, step, runId, logger } = ctx;
       const { events: _events, ...functionContext } = ctx;
+
+      // An invocation is not a poke: this run passes what it was given to the
+      // thread as a typed start, and its result is the result of the run that
+      // takes it.
+      if (event.name === internalEvents.FunctionInvoked) {
+        const key =
+          invoked?.thread.key(event as unknown as ThreadTriggerEvent) ??
+          config.id;
+
+        const { _inngest, ...given } = event.data as Record<string, Json>;
+
+        return sendMessage(client, ref, key, given, {
+          from: { typed: true },
+        }).result();
+      }
+
       const threadKey = (event.data as { thread: string }).thread;
 
       // Read by `agent.loop()` once the body's inbox exists.
