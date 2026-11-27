@@ -98,7 +98,7 @@ async ({ state, input, loop }) => {
 };
 ```
 
-- The server keeps the events a subscription matched in the inbox, at most 100.  An event that arrives at a full inbox is dropped.  Events nobody took stay for the next run.
+- The server keeps the events a subscription matched in the inbox, at most 50 events and 4MB.  An event that arrives at a full inbox is dropped.  Events nobody took stay for the next run.
 - Every event that goes into the inbox starts one run with `input.kind` set to `"subscription"` and `input.id` set to the subscription id.  The run's `event` is `inngest/loop.inbox`, which has the key, the subscription id, and the id of the matched event, and not the event itself.  The run reads the inbox to get it.
 - `inbox.take({ max })` takes up to `max` events from the head, or all of them.  It returns `null` when the inbox is empty, never an empty array.  `inbox.next()` is `take({ max: 1 })` and returns one event or `null`.
 - A read never waits.  It takes what the inbox holds now.  One run can take the events of several matches, and the runs those matches started then read `null`.

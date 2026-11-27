@@ -100,7 +100,7 @@ export interface LoopInboxMessage {
 
 /**
  * the inbox of one subscription.  the server keeps the events a
- * subscription matched, at most 100, across the runs of the instance.  a
+ * subscription matched, at most 50, across the runs of the instance.  a
  * read never waits: it takes what the inbox holds now.  each read is one
  * step, so a replay of the run returns the same events.
  */
