@@ -3,11 +3,9 @@
  * EXPERIMENTAL: the one place a run builds and sends what it tells its
  * thread. Every `agent/thread.append` a run sends is made here.
  *
- * An append carries messages, and a thread applies them in a fixed order:
- * the run's entries are kept before `taken` moves, and the end is settled
- * after both. The writer holds at most one message of each kind for an
- * append and lays them out in that order, so no caller can send them in
- * another.
+ * An append carries messages, and a thread applies them in a fixed order
+ * that the contract owns. The writer holds at most one message of each kind
+ * for an append.
  */
 
 import type { SendEventPayload } from "../../../../helpers/types.ts";
@@ -23,20 +21,6 @@ import {
 type Kind = AppendMessage["kind"];
 
 /**
- * The order a thread applies the messages of one append in. `end` is last.
- */
-const applied: Record<Kind, number> = {
-  started: 0,
-  idle: 1,
-  turns: 2,
-  sandboxes: 3,
-  reported: 4,
-  usage: 5,
-  taken: 6,
-  end: 7,
-};
-
-/**
  * The messages of one append: one of a kind at most.
  */
 type Parts = {
@@ -44,13 +28,9 @@ type Parts = {
 };
 
 const messagesOf = (parts: Parts): AppendMessage[] => {
-  return Object.values(parts)
-    .filter((message) => {
-      return message !== undefined;
-    })
-    .sort((a, b) => {
-      return applied[a.kind] - applied[b.kind];
-    });
+  return Object.values(parts).filter((message) => {
+    return message !== undefined;
+  });
 };
 
 type SandboxChanges = Record<string, ThreadSandboxChange>;

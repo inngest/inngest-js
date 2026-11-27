@@ -293,33 +293,66 @@ export type AppendMessage =
    */
   | ({ kind: "end" } & ThreadAppendEnd);
 
+type AppendKind = AppendMessage["kind"];
+
+type OfKind<TKind extends AppendKind> = Extract<AppendMessage, { kind: TKind }>;
+
+/**
+ * How each kind of message is read out of the data of an append. The keys
+ * are in the order a thread applies the messages: what one event carries is
+ * applied together, and the order matters (the entries are appended before
+ * `taken` moves, and the end is settled after both). A kind added to
+ * `AppendMessage` must be added here.
+ */
+const readers: {
+  [TKind in AppendKind]: (data: ThreadAppendData) => OfKind<TKind> | undefined;
+} = {
+  started: (data) => {
+    return data.children
+      ? { kind: "started", children: data.children }
+      : undefined;
+  },
+  idle: (data) => {
+    return typeof data.idle === "number"
+      ? { kind: "idle", ms: data.idle }
+      : undefined;
+  },
+  turns: (data) => {
+    return data.entries && data.entries.length > 0
+      ? { kind: "turns", entries: data.entries }
+      : undefined;
+  },
+  sandboxes: (data) => {
+    return data.sandboxes
+      ? { kind: "sandboxes", changes: data.sandboxes }
+      : undefined;
+  },
+  reported: (data) => {
+    return data.reported ? { kind: "reported", ...data.reported } : undefined;
+  },
+  usage: (data) => {
+    return data.usage ? { kind: "usage", ...data.usage } : undefined;
+  },
+  taken: (data) => {
+    return typeof data.taken === "number"
+      ? { kind: "taken", seq: data.taken }
+      : undefined;
+  },
+  end: (data) => {
+    return data.end ? { kind: "end", ...data.end } : undefined;
+  },
+};
+
 /**
  * Reads the data of an append as its messages, in the order a thread applies
- * them: what one event carries is applied together, and the order matters
- * (the entries are appended before `taken` moves, and the end is settled
- * after both).
+ * them.
  */
 export const appendMessagesOf = (data: ThreadAppendData): AppendMessage[] => {
-  return [
-    ...(data.children
-      ? [{ kind: "started", children: data.children } as const]
-      : []),
-    ...(typeof data.idle === "number"
-      ? [{ kind: "idle", ms: data.idle } as const]
-      : []),
-    ...(data.entries && data.entries.length > 0
-      ? [{ kind: "turns", entries: data.entries } as const]
-      : []),
-    ...(data.sandboxes
-      ? [{ kind: "sandboxes", changes: data.sandboxes } as const]
-      : []),
-    ...(data.reported ? [{ kind: "reported", ...data.reported } as const] : []),
-    ...(data.usage ? [{ kind: "usage", ...data.usage } as const] : []),
-    ...(typeof data.taken === "number"
-      ? [{ kind: "taken", seq: data.taken } as const]
-      : []),
-    ...(data.end ? [{ kind: "end", ...data.end } as const] : []),
-  ];
+  return Object.values(readers).flatMap((read) => {
+    const message = read(data);
+
+    return message ? [message] : [];
+  });
 };
 
 /**
@@ -330,29 +363,31 @@ export const appendDataOf = (
   route: AgentRouting, // the thread the append is for
   messages: AppendMessage[],
 ): ThreadAppendData => {
-  const of = <TKind extends AppendMessage["kind"]>(kind: TKind) => {
-    return [...messages]
-      .reverse()
-      .find((message): message is Extract<AppendMessage, { kind: TKind }> => {
-        return message.kind === kind;
-      });
+  const of = <TKind extends AppendKind>(kind: TKind) => {
+    return [...messages].reverse().find((message): message is OfKind<TKind> => {
+      return message.kind === kind;
+    });
   };
 
-  const started = of("started");
-  const idle = of("idle");
-  const turns = of("turns");
-  const sandboxes = of("sandboxes");
-  const reported = of("reported");
-  const usage = of("usage");
-  const taken = of("taken");
-  const ended = of("end");
+  // A kind added to `AppendMessage` must be looked for here.
+  const found: { [TKind in AppendKind]: OfKind<TKind> | undefined } = {
+    started: of("started"),
+    idle: of("idle"),
+    turns: of("turns"),
+    sandboxes: of("sandboxes"),
+    reported: of("reported"),
+    usage: of("usage"),
+    taken: of("taken"),
+    end: of("end"),
+  };
+  const { started, idle, turns, sandboxes, reported, usage, taken } = found;
 
   const end = ((): ThreadAppendEnd | undefined => {
-    if (!ended) {
+    if (!found.end) {
       return undefined;
     }
 
-    const { kind: _kind, ...rest } = ended;
+    const { kind: _kind, ...rest } = found.end;
 
     return rest;
   })();
