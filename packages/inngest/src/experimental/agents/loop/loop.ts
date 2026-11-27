@@ -34,6 +34,7 @@ import type { IsAny } from "../../../helpers/types.ts";
 import { type BriefingParts, briefingText } from "../agent/briefing.ts";
 import { nextCount } from "../agent/executionCounter.ts";
 import { taggedKeyAddress } from "../agent/relations.ts";
+import { noticeWording } from "../agent/threadWording.ts";
 import type { Json } from "../json.ts";
 import {
   agentAnswer,
@@ -99,10 +100,12 @@ const maxOwedReminders = 2;
 
 const whoOf = (from: Sender | undefined): string => {
   if (from?.kind === "function") {
-    return `function ${from.id ?? "unknown"}`;
+    return noticeWording.functionSender(
+      from.id ?? noticeWording.unknownFunction,
+    );
   }
 
-  return from?.address ?? "an agent";
+  return from?.address ?? noticeWording.unknownSender;
 };
 
 const textOfJson = (value: unknown): string => {
@@ -150,7 +153,9 @@ export const formatEvent = (
   const from = (report ? (event as { from?: unknown }).from : data.from) as
     | Sender
     | undefined;
-  const where = from?.key === undefined ? "" : ` (thread ${from.key})`;
+  const where =
+    from?.key === undefined ? "" : noticeWording.senderThread(from.key);
+  const who = `${whoOf(from)}${where}`;
 
   if (event.name === agentMessage.name) {
     const content = data.content;
@@ -160,7 +165,7 @@ export const formatEvent = (
     }
 
     if (from) {
-      return `Message from ${whoOf(from)}${where}: ${textOfJson(content)}`;
+      return noticeWording.message(who, textOfJson(content));
     }
 
     // An agent that another agent started works for it, so a message from
@@ -168,66 +173,67 @@ export const formatEvent = (
     const thread = getAsyncCtxSync()?.execution?.agent?.thread;
 
     return thread !== undefined && taggedKeyAddress(thread) !== undefined
-      ? `Message from outside the agent team (not from an agent): ${textOfJson(content)}`
+      ? noticeWording.outsideMessage(textOfJson(content))
       : textOfJson(content);
   }
 
   if (event.name === agentQuestion.name) {
-    return `Question ${String(data.id)} from ${whoOf(from)}${where}: ${String(data.text)}\nAnswer it with the reply tool, giving the question id ${String(data.id)}.`;
+    return noticeWording.question(String(data.id), who, String(data.text));
   }
 
   if (event.name === agentFinished.name) {
-    const who = `${whoOf(from)}${where}`;
+    const { finished } = noticeWording;
     const missing = Array.isArray(data.missing) ? data.missing : [];
-    const owed =
-      missing.length > 0
-        ? ` It never sent the report${missing.length > 1 ? "s" : ""} it owed: ${missing.join(", ")}.`
-        : "";
+    const owed = missing.length > 0 ? finished.owed(missing) : "";
 
     if (data.outcome === "completed") {
       // What a run reported is its result. What it said last is only that.
       const reported = Array.isArray(data.reported) ? data.reported : [];
-      const sent =
-        reported.length > 0
-          ? ` It sent the report${reported.length > 1 ? "s" : ""} ${reported.join(", ")}.`
-          : "";
-      const label = reported.length > 0 ? "It last said" : "Output";
+      const sent = reported.length > 0 ? finished.sent(reported) : "";
+      const label =
+        reported.length > 0 ? finished.lastSaidLabel : finished.outputLabel;
 
       return data.output === undefined || data.output === ""
-        ? `${who} finished: completed.${sent}${owed}`
-        : `${who} finished: completed.${sent} ${label}: ${textOfJson(data.output)}${owed}`;
+        ? finished.completed(who, sent, owed)
+        : finished.completedWith(
+            who,
+            sent,
+            label,
+            textOfJson(data.output),
+            owed,
+          );
     }
 
     if (data.outcome === "failed") {
-      return `${who} finished: failed. Error: ${String(data.error)}${owed}`;
+      return finished.failed(who, String(data.error), owed);
     }
 
     if (data.outcome === "waiting") {
       const on = Array.isArray(data.on) ? data.on : [];
       const why = [
-        on.includes("answer") ? "an answer to a question it asked" : "",
-        on.includes("agents") ? "agents it started" : "",
+        on.includes("answer") ? finished.waitsForAnswer : "",
+        on.includes("agents") ? finished.waitsForAgents : "",
       ]
         .filter(Boolean)
-        .join(" and ");
+        .join(finished.waitsJoin);
       const last =
         data.output === undefined
           ? ""
-          : ` What it last said: ${textOfJson(data.output)}`;
+          : finished.lastSaid(textOfJson(data.output));
 
-      return `${who} has not finished: its run ended to wait for ${why || "something"}. You will hear from it again when it goes on.${last}`;
+      return finished.waiting(who, why || finished.waitsForSomething, last);
     }
 
-    return `${who} finished: stopped.${owed}`;
+    return finished.stopped(who, owed);
   }
 
   if (event.name === threadEndedEntry) {
     const why =
       data.reason === "idle"
-        ? "nothing happened on it for too long"
-        : "it ended itself";
+        ? noticeWording.ended.idle
+        : noticeWording.ended.itself;
 
-    return `${whoOf(from)}${where} has ended and was deleted: ${why}. It can't be reached again; start a new agent if you need one.`;
+    return noticeWording.ended.notice(who, why);
   }
 
   if (event.name === groupJoinedEntry) {
@@ -237,27 +243,33 @@ export const formatEvent = (
       thread?: unknown;
     };
 
-    return `${String(joined.agent)} (thread ${String(joined.thread)}) joined your group "${String(joined.name)}". You can reach it with message_agent or ask_agent.`;
+    return noticeWording.groupJoined(
+      String(joined.agent),
+      String(joined.thread),
+      String(joined.name),
+    );
   }
 
   if (event.name === agentAnswer.name) {
     const id = String(data.re);
     const asked = questions?.get(id);
-    const about = asked === undefined ? `question ${id}` : `"${asked}"`;
+    const { answer } = noticeWording;
+    const about =
+      asked === undefined ? answer.aboutId(id) : answer.aboutText(asked);
 
     if (data.outcome === "refused") {
-      return `No answer to ${about}: ${whoOf(from)} refused.`;
+      return answer.refused(about, whoOf(from));
     }
 
     if (data.outcome === "timed_out") {
-      return `No answer to ${about}: ${whoOf(from)} did not answer in time.`;
+      return answer.timedOut(about, whoOf(from));
     }
 
-    return `Answer to ${about} from ${whoOf(from)}: ${textOfJson(data.text)}`;
+    return answer.answered(about, whoOf(from), textOfJson(data.text));
   }
 
   if (report) {
-    return `Report "${event.name}" from ${whoOf(from)}${where}: ${JSON.stringify(event.data)}`;
+    return noticeWording.report(event.name, who, JSON.stringify(event.data));
   }
 
   return JSON.stringify({ event: event.name, data: event.data });
@@ -1673,7 +1685,7 @@ const runLoop = async <TTools extends SandboxTools>(
       owedReminders += 1;
       messages.push({
         role: "user",
-        content: `You still owe a ${owed.join(" and a ")} report. Send it with the report tool before you finish.`,
+        content: noticeWording.owedReminder(owed),
       });
 
       return true;
