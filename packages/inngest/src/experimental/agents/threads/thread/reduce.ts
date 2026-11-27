@@ -161,20 +161,19 @@ export const reduce = (
     }
   }
 
-  const steps: ((held: ThreadState) => Reduced)[] = [
-    (held) => {
-      return applied(self, held, input, now);
-    },
-    (held) => {
-      return watched(self, held, now);
-    },
-    (held) => {
-      return only(touched(held, input, now));
-    },
-    (held) => {
-      return hasUnread(held) ? offered(held, input) : rested(self, held, now);
-    },
-  ];
+  let step = applied(self, state, input, now);
 
-  return timed(self, steps.reduce(then, only(state)), now);
+  step = then(step, (held) => {
+    return watched(self, held, now);
+  });
+
+  step = then(step, (held) => {
+    return only(touched(held, input, now));
+  });
+
+  step = then(step, (held) => {
+    return hasUnread(held) ? offered(held, input) : rested(self, held, now);
+  });
+
+  return timed(self, step, now);
 };
