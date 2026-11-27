@@ -96,6 +96,7 @@ export const endThread = (
       },
       { kind: "endLoop" },
     ],
+    halt: "ended",
   };
 };
 
@@ -194,6 +195,7 @@ export const rested = (
     return {
       state,
       effects: [{ kind: "findChildren", children: state.children }],
+      halt: "asking",
     };
   }
 

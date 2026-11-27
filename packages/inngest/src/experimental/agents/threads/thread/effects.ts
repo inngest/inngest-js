@@ -91,7 +91,17 @@ export type ReducerInput =
    */
   | { kind: "childrenFound"; alive: string[] };
 
-export type Reduced = { state: ThreadState; effects: ThreadEffect[] };
+/**
+ * Why nothing may follow a step: the thread has `"ended"`, or the reducer is
+ * `"asking"` and waits on an answer.
+ */
+export type Halt = "ended" | "asking";
+
+export type Reduced = {
+  state: ThreadState;
+  effects: ThreadEffect[];
+  halt?: Halt;
+};
 
 /**
  * A state with nothing to do about it.
@@ -101,23 +111,13 @@ export const only = (state: ThreadState): Reduced => {
 };
 
 /**
- * Whether a step leaves nothing for a later one: the thread has ended, or
- * the reducer waits on an answer.
- */
-export const isLast = (step: Reduced): boolean => {
-  return step.effects.some((effect) => {
-    return effect.kind === "endLoop" || effect.kind === "findChildren";
-  });
-};
-
-/**
- * One step after another. A step that is the last is not followed.
+ * One step after another. A step that halted is not followed.
  */
 export const then = (
   step: Reduced,
   next: (state: ThreadState) => Reduced,
 ): Reduced => {
-  if (isLast(step)) {
+  if (step.halt) {
     return step;
   }
 
@@ -126,5 +126,6 @@ export const then = (
   return {
     state: after.state,
     effects: [...step.effects, ...after.effects],
+    ...(after.halt && { halt: after.halt }),
   };
 };

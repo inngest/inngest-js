@@ -84,7 +84,11 @@ export const guard = (
   switch (input.kind) {
     // The start never came for what was held: its thread has ended.
     case "wake":
-      return { state, effects: refused(state.early ?? [], self.key) };
+      return {
+        state,
+        effects: refused(state.early ?? [], self.key),
+        halt: "ended",
+      };
 
     case "arrival": {
       const made = input.event;
@@ -114,7 +118,11 @@ export const guard = (
       }
 
       if (from?.kind === "agent" && !startsThread(made.name)) {
-        return { state, effects: refused([made], self.key) };
+        return {
+          state,
+          effects: refused([made], self.key),
+          halt: "ended",
+        };
       }
 
       return "make";
@@ -128,10 +136,9 @@ export const guard = (
     case "append":
     case "listen":
     case "runFinished":
-      return {
-        state,
-        effects: state.early?.length ? [] : [{ kind: "endLoop" }],
-      };
+      return state.early?.length
+        ? { state, effects: [] }
+        : { state, effects: [{ kind: "endLoop" }], halt: "ended" };
 
     case "subscription":
     case "tick":

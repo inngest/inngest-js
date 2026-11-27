@@ -9,7 +9,6 @@
 
 import type { AppendMessage, ThreadInput, ThreadState } from "../contract.ts";
 import {
-  isLast,
   only,
   type Reduced,
   type ReducerInput,
@@ -126,10 +125,10 @@ const applied = (
 };
 
 /**
- * Arms the thread's timer, unless the step was the last.
+ * Arms the thread's timer, unless the step halted.
  */
 const timed = (self: ThreadSelf, step: Reduced, now: number): Reduced => {
-  return isLast(step)
+  return step.halt
     ? step
     : {
         state: step.state,
