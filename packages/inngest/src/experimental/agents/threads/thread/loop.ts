@@ -17,6 +17,7 @@ import type { Inngest } from "../../../../components/Inngest.ts";
 import type { InngestFunction } from "../../../../components/InngestFunction.ts";
 import { createLoop } from "../../../../components/LoopFunction.ts";
 import { internalEvents } from "../../../../helpers/consts.ts";
+import { UnreachableError } from "../../../../helpers/errors.ts";
 import {
   parseThreadEvent,
   type ThreadState,
@@ -272,6 +273,14 @@ export const createThreadLoop = (
             case "endLoop": {
               loop.end();
               break;
+            }
+
+            default: {
+              const unhandled: never = effect;
+
+              throw new UnreachableError(
+                `Unhandled thread effect: ${JSON.stringify(unhandled)}`,
+              );
             }
           }
         }
