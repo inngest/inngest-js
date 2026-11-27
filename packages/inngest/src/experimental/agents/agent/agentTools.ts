@@ -49,7 +49,7 @@ import {
   threadSessions,
 } from "../threads/thread.ts";
 import { threadExists } from "../threads/threadLoop.ts";
-import { trackChild } from "./children.ts";
+import { codeStarted, trackChild, trackCodeStarted } from "./children.ts";
 import { nextCount } from "./executionCounter.ts";
 import {
   type Grant,
@@ -68,7 +68,7 @@ import { agentOfKey, relationOf } from "./relations.ts";
 import type { RunFieldContext } from "./runField.ts";
 import { AgentStoppedError } from "./runResults.ts";
 import { senderOf } from "./sender.ts";
-import { type StartedThread, startThread } from "./startThread.ts";
+import { startThread } from "./startThread.ts";
 
 /**
  * Options of the agent tools.
@@ -119,14 +119,6 @@ const executionOf = () => {
 
   return execution;
 };
-
-/**
- * The threads sandbox code started in one execution, by key, so that
- * `agent_result` reads the invoke `start()` made: a run that finished first
- * is never missed. A replay starts them again, in the same order, from the
- * journal.
- */
-const startedBySandbox = new WeakMap<object, Map<string, StartedThread>>();
 
 const reportsInput = z
   .array(
@@ -261,10 +253,7 @@ const startAgent = (options: AgentToolSetOptions, via?: "start_agent") => {
     }
 
     if (via === undefined) {
-      const threads = startedBySandbox.get(execution.instance) ?? new Map();
-
-      threads.set(started.key, started);
-      startedBySandbox.set(execution.instance, threads);
+      trackCodeStarted(execution.instance, started.key, started);
     }
 
     return { thread: started.key };
@@ -802,9 +791,7 @@ export const sandboxAgentTools = (
       ]),
       waits: true,
       run: async ({ thread }: { thread: string }) => {
-        const started = startedBySandbox
-          .get(executionOf().instance)
-          ?.get(thread);
+        const started = codeStarted(executionOf().instance, thread);
 
         if (!started) {
           throw new Error(
