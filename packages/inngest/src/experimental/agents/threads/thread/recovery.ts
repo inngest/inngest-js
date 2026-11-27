@@ -16,6 +16,7 @@ import {
   only,
   type Reduced,
   type ReducerInput,
+  stepIds,
   type ThreadSelf,
   then,
 } from "./effects.ts";
@@ -68,7 +69,7 @@ export const runFinished = (
           ? [
               {
                 kind: "send",
-                step: "results",
+                step: stepIds.results,
                 events: told.map((entry) => {
                   return agentMessageResult.create({
                     id: entry.id,

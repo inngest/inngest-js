@@ -39,6 +39,22 @@ export type ThreadSelf = {
 };
 
 /**
+ * The IDs of the steps the thread's effects run as. They are memoization
+ * keys: changing one changes what a run in flight replays.
+ */
+export const stepIds = {
+  ended: "ended",
+  end: "end",
+  finished: "finished",
+  results: "results",
+  poke: "poke",
+  idleChildren: "idle:children",
+  endSandbox: (name: string): string => {
+    return `end:sandbox:${name}`;
+  },
+} as const;
+
+/**
  * An event a thread sends.
  */
 export type ThreadSend = { id?: string; name: string; data?: unknown };

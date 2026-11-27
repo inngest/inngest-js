@@ -19,6 +19,7 @@ import {
   only,
   type Reduced,
   type ReducerInput,
+  stepIds,
   type ThreadSelf,
 } from "./effects.ts";
 import { earlyHoldMs } from "./guards.ts";
@@ -65,7 +66,7 @@ export const endThread = (
       }),
       {
         kind: "send",
-        step: "end",
+        step: stepIds.end,
         events: [
           // The run that is live, if one is.
           ...(live

@@ -17,7 +17,12 @@ import {
   type ThreadInput,
   type ThreadState,
 } from "../contract.ts";
-import type { Reduced, ThreadSelf, ThreadSend } from "./effects.ts";
+import {
+  type Reduced,
+  stepIds,
+  type ThreadSelf,
+  type ThreadSend,
+} from "./effects.ts";
 
 /**
  * How long what arrives ahead of a thread's start is held for it.
@@ -65,7 +70,7 @@ const refused = (events: ThreadEvent[], thread: string): Reduced["effects"] => {
 
   return [
     ...(refusals.length > 0
-      ? [{ kind: "send", step: "ended", events: refusals } as const]
+      ? [{ kind: "send", step: stepIds.ended, events: refusals } as const]
       : []),
     { kind: "endLoop" },
   ];

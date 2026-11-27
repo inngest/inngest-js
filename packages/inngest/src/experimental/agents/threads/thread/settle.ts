@@ -14,7 +14,7 @@ import {
   type ThreadOutcome,
   type ThreadState,
 } from "../contract.ts";
-import type { Reduced, ThreadSelf } from "./effects.ts";
+import { type Reduced, stepIds, type ThreadSelf } from "./effects.ts";
 
 const endedKept = 20;
 
@@ -151,7 +151,7 @@ export const settled = (
     },
     effects:
       notices.length > 0
-        ? [{ kind: "send", step: "finished", events: notices }]
+        ? [{ kind: "send", step: stepIds.finished, events: notices }]
         : [],
   };
 };

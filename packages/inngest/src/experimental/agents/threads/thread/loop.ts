@@ -28,7 +28,7 @@ import {
   threadPoke,
 } from "../contract.ts";
 import type { ThreadListen } from "../thread.ts";
-import type { ReducerInput, ThreadSelf } from "./effects.ts";
+import { type ReducerInput, stepIds, type ThreadSelf } from "./effects.ts";
 import { defaultIdleMs } from "./lifecycle.ts";
 import { reduce } from "./reduce.ts";
 
@@ -220,7 +220,7 @@ export const createThreadLoop = (
             }
 
             case "poke": {
-              await step.sendEvent("poke", {
+              await step.sendEvent(stepIds.poke, {
                 name: threadPoke.name,
                 data: { agent: ref, thread: input.key },
               });
@@ -246,7 +246,7 @@ export const createThreadLoop = (
             }
 
             case "destroySandbox": {
-              await step.run(`end:sandbox:${effect.name}`, async () => {
+              await step.run(stepIds.endSandbox(effect.name), async () => {
                 await (await client.sandboxes.get(effect.id))?.destroy();
               });
               break;
@@ -254,7 +254,7 @@ export const createThreadLoop = (
 
             case "findChildren": {
               const children = Object.entries(effect.children);
-              const alive = await step.run("idle:children", async () => {
+              const alive = await step.run(stepIds.idleChildren, async () => {
                 const found = await Promise.all(
                   children.map(async ([thread, agent]) => {
                     return (await threadExists(client, agent, thread))
