@@ -1,0 +1,190 @@
+/**
+ * @module
+ * EXPERIMENTAL: telling whoever waits on a thread how a run of it ended.
+ */
+
+import { fingerprint, summarize } from "../../agent/recovery.ts";
+import {
+  agentFinished,
+  outcomeOfEnd,
+  runStatusOf,
+  type Starter,
+  starterOf,
+  type ThreadAppendEnd,
+  type ThreadOutcome,
+  type ThreadState,
+} from "../contract.ts";
+import type { Reduced, ThreadSelf } from "./effects.ts";
+
+const endedKept = 20;
+
+/**
+ * The required report types a start asked for that were not sent, as the
+ * `missing` of the notice its starter gets.
+ */
+const missingOf = (
+  reports: Starter["reports"],
+  reported: string[],
+): { missing?: string[] } => {
+  const missing = Object.entries(reports ?? {})
+    .filter(([type, spec]) => {
+      return spec.required === true && !reported.includes(type);
+    })
+    .map(([type]) => {
+      return type;
+    });
+
+  return missing.length > 0 ? { missing } : {};
+};
+
+/**
+ * Keeps the report types a run says it just sent, until the run ends. A note
+ * that arrives after its run ended is for nobody.
+ */
+export const reportsNoted = (
+  state: ThreadState,
+  run: string,
+  types: string[],
+): ThreadState => {
+  if (state.last?.runId === run || state.ended?.includes(run)) {
+    return state;
+  }
+
+  return {
+    ...state,
+    reported: {
+      ...state.reported,
+      [run]: [...(state.reported?.[run] ?? []), ...types],
+    },
+  };
+};
+
+/**
+ * Settles a run's ending: an agent that started a run with `start_agent`
+ * hears how it ended, as a message on its own thread, and `settled` catches
+ * up with `taken`.
+ */
+export const settled = (
+  self: ThreadSelf,
+  state: ThreadState,
+  ending: {
+    run: string;
+    outcome: ThreadOutcome;
+
+    /**
+     * Set for a run that found nothing to read, which is not the thread's
+     * last run.
+     */
+    idle?: boolean;
+
+    /**
+     * Report types the run says it sent, beside the notes of them.
+     */
+    sent?: string[];
+  },
+  now: number,
+): Reduced => {
+  const { run, outcome } = ending;
+  const before = state.settled ?? 0;
+  const owed = state.owed ?? [];
+  const reported = [...(state.reported?.[run] ?? []), ...(ending.sent ?? [])];
+  const told = state.log.flatMap((entry) => {
+    const from = starterOf(entry.data);
+
+    return entry.own ||
+      (entry.seq <= before && !owed.includes(entry.seq)) ||
+      entry.seq > state.taken ||
+      from?.kind !== "agent" ||
+      from.via === undefined
+      ? []
+      : [{ seq: entry.seq, from }];
+  });
+  const notices = told.map(({ seq, from }) => {
+    return {
+      id: `finished-${run}-${seq}`,
+      name: agentFinished.name,
+      data: {
+        agent: from.address,
+        thread: from.key,
+        from: {
+          kind: "agent",
+          address: from.target ?? self.agent,
+          key: from.thread ?? self.key,
+        },
+        ...outcome,
+        ...(reported.length > 0 && { reported: [...new Set(reported)] }),
+
+        // What the run owed its starter and never sent. A run that waits
+        // has not had its last chance to send it.
+        ...(outcome.outcome !== "waiting" && missingOf(from.reports, reported)),
+
+        // An attached child may have been stopped because its parent's run
+        // ended, which must not start the parent again.
+        ...(outcome.outcome === "stopped" &&
+          from.parent_run !== undefined && { quiet: true }),
+      },
+    };
+  });
+  const { reported: _reported, owed: _owed, ...kept } = state;
+
+  return {
+    state: {
+      ...kept,
+      ...(!ending.idle && {
+        last: {
+          runId: run,
+          status: runStatusOf(outcome.outcome),
+          at: now,
+          ...(outcome.outcome === "failed" && {
+            error: summarize(outcome.error),
+            fingerprint: fingerprint(undefined, outcome.error),
+          }),
+        },
+      }),
+      settled: state.taken,
+      ...(outcome.outcome === "waiting" &&
+        told.length > 0 && {
+          owed: told.map(({ seq }) => {
+            return seq;
+          }),
+        }),
+    },
+    effects:
+      notices.length > 0
+        ? [{ kind: "send", step: "finished", events: notices }]
+        : [],
+  };
+};
+
+/**
+ * A run said it completed, with its last append: its ending is settled, and
+ * the executor's word on it is no longer waited for or heeded.
+ */
+export const runEnded = (
+  self: ThreadSelf,
+  state: ThreadState,
+  end: ThreadAppendEnd,
+  now: number,
+): Reduced => {
+  const step = settled(
+    self,
+    state,
+    {
+      run: end.run,
+      outcome: outcomeOfEnd(end),
+      idle: end.idle === true,
+      sent: end.reported,
+    },
+    now,
+  );
+  const { awaiting, ...kept } = step.state;
+
+  return {
+    state: {
+      ...kept,
+      ...(awaiting !== undefined && awaiting !== end.run && { awaiting }),
+      ended: [...(step.state.ended ?? []), end.run].slice(-endedKept),
+    },
+    effects: step.effects,
+  };
+};

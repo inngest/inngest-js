@@ -1,0 +1,107 @@
+/**
+ * @module
+ * EXPERIMENTAL: keeping a thread going when a run of it ends badly, or its
+ * ending and its last append arrive out of order.
+ */
+
+import type { Finished } from "../../agent/recovery.ts";
+import {
+  agentMessageResult,
+  awaitsResult,
+  messageOutcomeOfFinished,
+  outcomeOfFinished,
+  type ThreadState,
+} from "../contract.ts";
+import {
+  only,
+  type Reduced,
+  type ReducerInput,
+  type ThreadSelf,
+  then,
+} from "./effects.ts";
+import { settled } from "./settle.ts";
+
+/**
+ * The executor's word on how a run ended.
+ */
+export const runFinished = (
+  self: ThreadSelf,
+  state: ThreadState,
+  run: string,
+  finished: Finished,
+  now: number,
+): Reduced => {
+  // A run that said it completed has been settled.
+  if (state.ended?.includes(run)) {
+    return only(state);
+  }
+
+  // A run that completed says so itself, with its last append. That append
+  // and this event are not ordered, so when this one is first the thread
+  // waits for the other.
+  if (finished.status === "completed") {
+    return only({ ...state, awaiting: run });
+  }
+
+  // A run that did not complete told nobody. What it had read is past
+  // `settled`; one that ended before it said how far it read held at least
+  // the oldest unread entry, which is not offered to another run: a message
+  // that fails every run would wake one forever.
+  const before = state.settled ?? 0;
+  const taken =
+    state.taken <= before
+      ? (state.log.find((entry) => {
+          return !entry.own && entry.seq > state.taken;
+        })?.seq ?? state.taken)
+      : state.taken;
+  const told = state.log
+    .filter((entry) => {
+      return entry.seq > before && entry.seq <= taken;
+    })
+    .filter(awaitsResult);
+
+  return then(
+    {
+      state: { ...state, taken },
+      effects:
+        told.length > 0
+          ? [
+              {
+                kind: "send",
+                step: "results",
+                events: told.map((entry) => {
+                  return agentMessageResult.create({
+                    id: entry.id,
+                    run_id: run,
+                    ...messageOutcomeOfFinished(finished),
+                  });
+                }),
+              },
+            ]
+          : [],
+    },
+    (held) => {
+      return settled(
+        self,
+        held,
+        { run, outcome: outcomeOfFinished(finished) },
+        now,
+      );
+    },
+  );
+};
+
+/**
+ * Offers what is unread to a run. A poke is skipped by the agent when a run
+ * is live, and wakes one that waits on its inbox. The log is not offered
+ * while a run's last append is waited for, until the timer gives up on it.
+ */
+export const offered = (state: ThreadState, input: ReducerInput): Reduced => {
+  if (input.kind === "wake") {
+    const { awaiting: _awaiting, ...kept } = state;
+
+    return { state: kept, effects: [{ kind: "poke" }] };
+  }
+
+  return state.awaiting ? only(state) : { state, effects: [{ kind: "poke" }] };
+};

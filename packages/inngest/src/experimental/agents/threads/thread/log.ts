@@ -1,0 +1,150 @@
+/**
+ * @module
+ * EXPERIMENTAL: a thread's log, its cursors, and what the thread keeps for
+ * the agent's runs beside it.
+ */
+
+import type { ThreadSandboxChange } from "../../sandboxes/threadSandboxes.ts";
+import {
+  idleWindowOf,
+  isQuiet,
+  starterOf,
+  type ThreadEntry,
+  type ThreadEvent,
+  type ThreadState,
+} from "../contract.ts";
+
+const seenKept = 200;
+
+/**
+ * Whether the log holds something the agent has not read.
+ */
+export const hasUnread = (state: ThreadState): boolean => {
+  return state.log.some((entry) => {
+    // A quiet entry is read by a run that is there and never starts one.
+    return !entry.own && entry.seq > state.taken && !isQuiet(entry.data);
+  });
+};
+
+/**
+ * The entries of a log a run has not read, in the order they were sent. The
+ * log is in the order the loop's runs happened, which is not always the order
+ * the events were sent in.
+ */
+export const unreadOf = (
+  state: ThreadState,
+  taken: number, // the `seq` the reader has read up to
+): ThreadEntry[] => {
+  return state.log
+    .filter((entry) => {
+      return !entry.own && entry.seq > taken;
+    })
+    .sort((a, b) => {
+      return a.ts - b.ts || a.seq - b.seq;
+    });
+};
+
+/**
+ * The state with one more entry at the end of its log.
+ */
+export const appended = (
+  state: ThreadState,
+  entry: Omit<ThreadEntry, "seq">,
+): ThreadState => {
+  return {
+    ...state,
+    log: [...state.log, { ...entry, seq: (state.log.at(-1)?.seq ?? 0) + 1 }],
+  };
+};
+
+/**
+ * Appends an event that arrived, once. The first to arrive makes the thread:
+ * it says who started it and how long it may sit idle.
+ */
+export const arrived = (
+  state: ThreadState,
+  event: ThreadEvent,
+): ThreadState => {
+  if (event.id && state.seen.includes(event.id)) {
+    return state;
+  }
+
+  const makes = state.first === undefined;
+  const from = starterOf(event.data);
+  const idle = idleWindowOf(event.data);
+
+  return {
+    ...appended(state, {
+      ...(event.id && { id: event.id }),
+      name: event.name,
+      data: event.data,
+      ts: event.ts ?? 0,
+    }),
+    ...(event.id && { seen: [...state.seen, event.id].slice(-seenKept) }),
+    ...(makes &&
+      from?.kind === "agent" &&
+      from.address &&
+      from.key && { parent: { agent: from.address, thread: from.key } }),
+
+    // The idle window its starter narrowed holds from the start.
+    ...(makes && idle !== undefined && { window: idle }),
+    first: state.first ?? { name: event.name, data: event.data },
+  };
+};
+
+/**
+ * Appends entries of a run's own.
+ */
+export const turned = (
+  state: ThreadState,
+  entries: { name: string; data: unknown }[],
+  now: number,
+): ThreadState => {
+  return entries.reduce((held, entry) => {
+    return appended(held, { ...entry, ts: now, own: true });
+  }, state);
+};
+
+/**
+ * Moves `taken` up to `seq`. It never goes back.
+ */
+export const took = (state: ThreadState, seq: number): ThreadState => {
+  return { ...state, taken: Math.max(state.taken, seq) };
+};
+
+/**
+ * Adds to the tokens the thread's runs have used.
+ */
+export const used = (
+  state: ThreadState,
+  usage: { input: number; output: number },
+): ThreadState => {
+  return {
+    ...state,
+    usage: {
+      input: (state.usage?.input ?? 0) + usage.input,
+      output: (state.usage?.output ?? 0) + usage.output,
+    },
+  };
+};
+
+/**
+ * Applies changes to what the thread keeps of sandboxes: a value sets a
+ * field and `null` clears it.
+ */
+export const sandboxesChanged = (
+  state: ThreadState,
+  changes: Record<string, ThreadSandboxChange>,
+): ThreadState => {
+  return Object.entries(changes).reduce((held, [name, change]) => {
+    const record = Object.fromEntries(
+      Object.entries({ ...held.sandboxes?.[name], ...change }).filter(
+        ([, value]) => {
+          return value !== null;
+        },
+      ),
+    );
+
+    return { ...held, sandboxes: { ...held.sandboxes, [name]: record } };
+  }, state);
+};

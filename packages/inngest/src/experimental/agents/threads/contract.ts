@@ -29,10 +29,7 @@ import {
 } from "../agent/recovery.ts";
 import {
   type AgentRouting,
-  agentAnswer,
   agentMessage,
-  agentMessageResult,
-  agentQuestion,
   type FinishedOutcome,
   type MessageOutcome,
   type WaitingOn,
@@ -397,9 +394,10 @@ export type ThreadEvent = {
 };
 
 /**
- * An event that reached a thread's loop, by what it is to the thread.
- * Everything but an `arrival` is the thread's own machinery, which never
- * makes a thread.
+ * What starts a run of a thread's loop, by what it is to the thread. An
+ * event that reached the loop is one of the first six, and everything among
+ * those but an `arrival` is the thread's own machinery, which never makes a
+ * thread.
  */
 export type ThreadInput =
   | { kind: "end"; data: ThreadEndData }
@@ -416,7 +414,23 @@ export type ThreadInput =
    * Anything else: a message, a question, an answer, an app's own event. It
    * is appended to the log as it is.
    */
-  | { kind: "arrival"; event: ThreadEvent };
+  | { kind: "arrival"; event: ThreadEvent }
+
+  /**
+   * The thread's own timer.
+   */
+  | { kind: "wake" }
+
+  /**
+   * What an event the thread subscribed to left in its inbox. Each is
+   * appended to the log as an arrival is.
+   */
+  | { kind: "subscription"; events: ThreadEvent[] }
+
+  /**
+   * The loop's schedule, which a thread does not have.
+   */
+  | { kind: "tick" };
 
 /**
  * Reads an event that reached a thread's loop. The name alone decides what it
@@ -519,40 +533,6 @@ export const awaitsResult = <
  */
 export const startsThread = (name: string): boolean => {
   return name === agentMessage.name;
-};
-
-/**
- * What tells the sender of something that reached a thread that has ended:
- * a question is refused, and a message a handle waits on failed.
- */
-export const refusalOf = (
-  made: ThreadEvent,
-  thread: string, // the key of the thread that has ended
-): { name: string; data: Record<string, unknown> }[] => {
-  if (made.name === agentQuestion.name) {
-    return [
-      {
-        name: agentAnswer.name,
-        data: { re: questionIdOf(made.data), outcome: "refused" },
-      },
-    ];
-  }
-
-  if (awaitsResult(made)) {
-    return [
-      {
-        name: agentMessageResult.name,
-        data: {
-          id: made.id,
-          run_id: "",
-          status: "failed",
-          error: `Thread "${thread}" has ended.`,
-        },
-      },
-    ];
-  }
-
-  return [];
 };
 
 /**
