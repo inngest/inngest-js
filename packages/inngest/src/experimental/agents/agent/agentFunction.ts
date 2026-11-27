@@ -27,7 +27,6 @@ import {
   type Inngest,
   internalLoggerSymbol,
 } from "../../../components/Inngest.ts";
-import type { InngestFunction } from "../../../components/InngestFunction.ts";
 import type {
   ReadTimeout,
   UntypedInboxMessage,
@@ -43,7 +42,6 @@ import {
 import { addEventIs } from "../../../components/triggers/triggers.ts";
 import { internalEvents } from "../../../helpers/consts.ts";
 import type { Logger } from "../../../middleware/logger.ts";
-import { toAsync } from "../cel.ts";
 import { cardToolsOf } from "../discovery/cardTools.ts";
 import {
   cardOf,
@@ -55,7 +53,6 @@ import { answerQuestion } from "../inbox/answer.ts";
 import {
   type AgentQuestionData,
   agentMessage,
-  agentMessageResult,
   type SenderData,
 } from "../inbox/events.ts";
 import { QuestionBook } from "../inbox/questionBook.ts";
@@ -68,7 +65,6 @@ import {
   reportSenderProblem,
   reportsOf,
   reportTool,
-  reportWireEvent,
   sendReport,
 } from "../inbox/reports.ts";
 import { senderFrom } from "../inbox/sender.ts";
@@ -95,46 +91,32 @@ import {
   skillsPrompt,
 } from "../skills/skills.ts";
 import {
-  type AppendMessage,
   agentAnswer,
   answerReOf,
-  appendEventOf,
   finishedOutcomeOf,
   pokedThreadOf,
-  type ThreadAppendData,
   type ThreadEntry,
   type ThreadState,
   threadListen,
   threadPoke,
-  threadStop,
   threadTurnEntry,
 } from "../threads/contract.ts";
 import {
   agentFinishedEvent,
   agentMessageEvent,
   agentQuestionEvent,
-  eventNameOf,
   noteWakingEvent,
   ownEvents,
-  ownTriggerFilter,
   quote,
   resentAs,
   reservedListenEvent,
-  sendMessage,
   type ThreadListen,
   threadHandle,
   threadSessions,
 } from "../threads/thread.ts";
+import { pulledInbox, pullThread, unreadOf } from "../threads/threadLoop.ts";
 import {
-  createThreadLoop,
-  pulledInbox,
-  pullThread,
-  unreadOf,
-} from "../threads/threadLoop.ts";
-import {
-  compileTriggers,
   schemaProblem,
-  singletonKey,
   type ThreadTriggerEvent,
 } from "../threads/threadTrigger.ts";
 import {
@@ -152,7 +134,7 @@ import {
   registerBriefingFacts,
   toolFacts,
 } from "./briefing.ts";
-import { childWait, openChildren, settleChild } from "./children.ts";
+import { settleChild } from "./children.ts";
 import { nextCount } from "./executionCounter.ts";
 import {
   messageGrantProblem,
@@ -164,10 +146,9 @@ import {
   startedBy,
   startGrantOf,
 } from "./grant.ts";
-import { lentEndedNote, parentEndedCancel } from "./lending.ts";
+import { lentEndedNote } from "./lending.ts";
 import {
   type EffectiveLimits,
-  idleSeconds,
   narrowInherited,
   narrowLimits,
   registerLimits,
@@ -179,9 +160,16 @@ import {
   listenFilter,
 } from "./listenSources.ts";
 import { createLoopWiring } from "./loopWiring.ts";
-import { functionOptions } from "./options.ts";
 import type { LastRun } from "./recovery.ts";
 import { starterOfKey, taggedKeyAddress } from "./relations.ts";
+import { type AwaitedMessage, runToItsEnd } from "./run/closing.ts";
+import { defaultModelBody } from "./run/defaultBody.ts";
+import { createThreadWriter } from "./run/threadWriter.ts";
+import {
+  createAgentThread,
+  passInvocation,
+  runFunctionOptions,
+} from "./run/trigger.ts";
 import {
   createRunFields,
   type RunField,
@@ -197,9 +185,6 @@ import type {
   AgentFunction,
   AgentFunctionConfig,
   AgentMessage,
-  InboxSource,
-  InboxSourceInput,
-  InboxSourcesFn,
 } from "./types.ts";
 
 /**
@@ -236,63 +221,6 @@ const rememberedIn = (log: ThreadEntry[]): Remembered | undefined => {
       ? rememberedWith(known, entry.data as RememberedTurn)
       : known;
   }, undefined);
-};
-
-/**
- * The handler of an agent with a `model` and no handler of its own: each batch
- * goes to the model through the loop, and the final answer is the run's
- * output. The run is short-lived: it ends once the inbox is empty, and the
- * thread starts a new one when it next sees input.
- */
-const defaultModelBody: AgentBody<{ model: AgentModel }> = async ({
-  inbox,
-  loop,
-}) => {
-  let answer: unknown;
-
-  for await (const batch of inbox.batches({ timeout: 0 })) {
-    const result = await loop(batch);
-
-    answer = result.text || answer;
-  }
-
-  // A run opened through a handle waits for the children it started and
-  // the answers to the questions it asked, up to a bound. When the bound is
-  // reached with some still running, the model gets one last turn that names
-  // them, and its answer is the run's output.
-  const execution = getAsyncCtxSync()?.execution;
-  const waits = execution?.agentBridge?.handleOpened === true;
-  const until = Date.now() + childWait.ms;
-
-  const open = () => {
-    return (
-      execution !== undefined &&
-      (openChildren(execution.instance).length > 0 ||
-        (execution.agentBridge?.questions?.open().length ?? 0) > 0)
-    );
-  };
-
-  while (waits && open()) {
-    const batch = await inbox.take({ timeout: new Date(until) });
-
-    if (!batch) {
-      break;
-    }
-
-    answer = (await loop(batch)).text;
-  }
-
-  const running = execution ? openChildren(execution.instance) : [];
-
-  if (execution?.agentBridge?.handleOpened && running.length > 0) {
-    const result = await loop(
-      `These agents are still running, so their results are not in yet: ${running.join(", ")}. Answer with what you have and say which agents are still running.`,
-    );
-
-    answer = result.text;
-  }
-
-  return answer;
 };
 
 /**
@@ -527,139 +455,23 @@ export function createAgentFunction(
     config.listen as readonly ListenSource[] | undefined,
   );
 
-  // A source written as just an event is placed by the agent's `thread`.
-  const inboxSources = config.inbox as
-    | readonly InboxSourceInput[]
-    | InboxSourcesFn
-    | undefined;
-  const staticSources =
-    typeof inboxSources === "function" ? [] : (inboxSources ?? []);
-
-  for (const source of staticSources) {
-    if (
-      (typeof source === "string" || !("event" in source)) &&
-      !config.thread
-    ) {
-      throw new Error(
-        `Agent "${config.id}" has an inbox source (${eventNameOf(source)}) with no \`thread\` or \`if\` of its own and no agent-level \`thread\` to place it: set \`thread\` on the agent or on the source`,
-      );
-    }
-  }
-
   const body: AgentBody<{ model: AgentModel }> =
     bodyOrDefault ?? (config.model ? defaultModelBody : async () => undefined);
   const ref = `${client.id}/${config.id}`;
-  const triggers = compileTriggers(config.id, config);
-
-  // The thread: every event addressed to the agent and every event trigger
-  // reaches its loop, which keeps the log and pokes the function below.
-  // A cron tick reaches the loop like an event. An invocation starts the
-  // function itself, which passes it to the thread and waits (see below).
-  const ownIdle = idleSeconds(config.limits?.idle);
-  const threadLoop = createThreadLoop(client, {
-    agentId: config.id,
-    ...(ownIdle !== undefined && { idle: ownIdle * 1000 }),
-    triggers: [
-      ...ownEvents.map((name) => {
-        return {
-          event: name,
-          if:
-            name === reportWireEvent
-              ? ownTriggerFilter(name, ref)
-              : `event.data.agent == ${quote(ref)}`,
-        };
-      }),
-      ...triggers
-        .filter((trigger) => {
-          return trigger.event !== internalEvents.FunctionInvoked;
-        })
-        .map((trigger) => {
-          return trigger.fnTrigger as InngestFunction.Trigger<string>;
-        }),
-    ],
-    key: singletonKey(triggers),
-    sources: (started) => {
-      if (typeof inboxSources === "function") {
-        return inboxSources(started).map((source) => {
-          return {
-            event: eventNameOf(source.event),
-            ...(source.if && { if: source.if }),
-          };
-        });
-      }
-
-      // A listed source is placed by its `thread` (or the agent's), read off
-      // the arriving event and matched to this thread's key.
-      return staticSources.map((source) => {
-        const own =
-          typeof source !== "string" && "event" in source
-            ? (source as InboxSource)
-            : undefined;
-        const thread = own ? own.thread : config.thread;
-        const filter = [
-          thread && `(${toAsync(thread)}) == ${JSON.stringify(started.thread)}`,
-          own?.if && `(${own.if})`,
-        ]
-          .filter(Boolean)
-          .join(" && ");
-
-        return {
-          event: eventNameOf(
-            own ? own.event : (source as InboxSource["event"]),
-          ),
-          ...(filter && { if: filter }),
-        };
-      });
-    },
-  });
-  const invoked = triggers.find((trigger) => {
-    return trigger.event === internalEvents.FunctionInvoked;
-  });
+  const { triggers, threadLoop, ownIdle } = createAgentThread(
+    client,
+    config,
+    ref,
+  );
 
   const fn = client.createFunction(
-    {
-      ...functionOptions(config),
-      id: config.id,
-      middleware: [...(config.middleware ?? [])],
-
-      // A child started attached ends with its parent's run.
-      // So does the run that is live on a thread when the thread is stopped.
-      cancelOn: [
-        ...(config.cancelOn ?? []),
-        parentEndedCancel,
-        {
-          event: threadStop.name,
-          if: `async.data.agent == ${quote(ref)} && async.data.thread == event.data.thread`,
-        },
-      ],
-
-      // A poke starts a run or is skipped when one is live on the thread. The
-      // thread pokes again while something is unread.
-      triggers: [
-        { event: threadPoke.name, if: `event.data.agent == ${quote(ref)}` },
-      ],
-      singleton: {
-        key: `event.name == "${internalEvents.FunctionInvoked}" ? "invoke:" + event.id : event.data.thread`,
-        mode: "skip",
-      },
-    },
+    runFunctionOptions(config, ref),
     async (ctx) => {
       const { event, step, runId, logger } = ctx;
       const { events: _events, ...functionContext } = ctx;
 
-      // An invocation is not a poke: this run passes what it was given to the
-      // thread as a typed start, and its result is the result of the run that
-      // takes it.
       if (event.name === internalEvents.FunctionInvoked) {
-        const key =
-          invoked?.thread.key(event as unknown as ThreadTriggerEvent) ??
-          config.id;
-
-        const { _inngest, ...given } = event.data as Record<string, Json>;
-
-        return sendMessage(client, ref, key, given, {
-          from: { typed: true },
-        }).result();
+        return passInvocation(client, config, ref, triggers, event);
       }
 
       const threadKey = pokedThreadOf(event.data);
@@ -757,18 +569,38 @@ export function createAgentFunction(
           return cut.entries;
         };
 
+        // Everything the run tells its thread goes through the writer.
+        const writer = createThreadWriter({
+          route: { agent: ref, thread: threadKey },
+          runId,
+          send: (id, payload) => {
+            return step.sendEvent(id, payload);
+          },
+          progress: () => {
+            return {
+              taken: taken(),
+              started: startedBy(instance),
+              used: {
+                input: (limits.used?.input ?? 0) - usedBefore.input,
+                output: (limits.used?.output ?? 0) - usedBefore.output,
+              },
+
+              // What the chain allows, when that is less than the agent's own.
+              ...(limits.limits.idle !== undefined &&
+                limits.limits.idle !== ownIdle && {
+                  idle: limits.limits.idle * 1000,
+                }),
+            };
+          },
+        });
+
         // The first read hands over everything unread, oldest first. A poke
         // that finds nothing (another run read it) ends the run.
         const unread = await read();
         const [woke] = unread;
 
         if (!woke) {
-          await step.sendEvent(
-            "thread:end",
-            appendEventOf({ agent: ref, thread: threadKey }, [
-              { kind: "end", run: runId, idle: true },
-            ]),
-          );
+          await writer.end({ kind: "nothingToRead" });
 
           return undefined;
         }
@@ -801,57 +633,7 @@ export function createAgentFunction(
           }
         }
 
-        // What the run sends its thread: its turns, and how far it has read.
-        let appends = 0;
-        let appended = 0;
-        const closes = { thread: false };
-        const told = { input: 0, output: 0 };
-        const known = new Set<string>();
-        const route = { agent: ref, thread: threadKey };
-        const appendMessages = (
-          entries?: ThreadAppendData["entries"],
-        ): AppendMessage[] => {
-          appended = taken();
-
-          // The threads the run has started since it last said.
-          const children = Object.fromEntries(
-            Object.entries(startedBy(instance)).filter(([key]) => {
-              return !known.has(key);
-            }),
-          );
-
-          for (const key of Object.keys(children)) {
-            known.add(key);
-          }
-
-          // What the run has used since it last said, so a run that fails
-          // later has still been counted.
-          const usage = {
-            input: (limits.used?.input ?? 0) - usedBefore.input - told.input,
-            output:
-              (limits.used?.output ?? 0) - usedBefore.output - told.output,
-          };
-
-          told.input += usage.input;
-          told.output += usage.output;
-
-          return [
-            ...(entries ? [{ kind: "turns", entries } as const] : []),
-            { kind: "taken", seq: appended },
-            ...(usage.input > 0 || usage.output > 0
-              ? [{ kind: "usage", ...usage } as const]
-              : []),
-            ...(Object.keys(children).length > 0
-              ? [{ kind: "started", children } as const]
-              : []),
-
-            // What the chain allows, when that is less than the agent's own.
-            ...(limits.limits.idle !== undefined &&
-            limits.limits.idle !== ownIdle
-              ? [{ kind: "idle", ms: limits.limits.idle * 1000 } as const]
-              : []),
-          ];
-        };
+        let endsThread = false;
 
         // A read that found nothing waits for the thread's next poke. The run
         // first says how far it has read, so the thread stops poking for what
@@ -863,14 +645,7 @@ export function createAgentFunction(
         ): Promise<boolean> => {
           const n = waits++;
 
-          if (read > appended) {
-            appended = read;
-
-            await step.sendEvent(
-              `thread:wait:${n}:taken`,
-              appendEventOf(route, [{ kind: "taken", seq: read }]),
-            );
-          }
+          await writer.taken(read, n);
 
           const poke = await step.waitForEvent(`thread:wait:${n}`, {
             event: threadPoke.name,
@@ -971,14 +746,6 @@ export function createAgentFunction(
           )) ?? [],
         );
 
-        // What closing the sandboxes of a run that completed changes goes to
-        // the thread with the run's last append, so the next run never starts
-        // before the thread knows what this one left.
-        let closingSandboxes:
-          | NonNullable<ThreadAppendData["sandboxes"]>
-          | undefined;
-        let sandboxesClosed = false;
-
         // Parked: the lend record, which said whether this run may use what
         // its parent lent. No run is lent anything.
         const { opened, closeAll, toolsOnly } = await openRunSandboxes({
@@ -992,23 +759,7 @@ export function createAgentFunction(
           step,
           logger,
           held: before.sandboxes ?? {},
-          write: async (id, name, change) => {
-            if (closingSandboxes) {
-              closingSandboxes[name] = {
-                ...closingSandboxes[name],
-                ...change,
-              };
-
-              return;
-            }
-
-            await step.sendEvent(
-              `${name}:thread:record:${id}`,
-              appendEventOf({ agent: ref, thread: threadKey }, [
-                { kind: "sandboxes", changes: { [name]: change } },
-              ]),
-            );
-          },
+          write: writer.sandbox,
         });
 
         const agentScore = createAgentScore(client);
@@ -1034,7 +785,7 @@ export function createAgentFunction(
 
         // The `agent/message` entries the run read, whose senders wait to hear
         // how it ended.
-        const waiting: { id: string; seq: number }[] = [];
+        const awaited: AwaitedMessage[] = [];
 
         // An entry as the handler sees it, or nothing for one that is dropped.
         const present = async (entry: ThreadEntry) => {
@@ -1115,7 +866,7 @@ export function createAgentFunction(
           }
 
           if (raw.name === agentMessageEvent && raw.id?.startsWith("msg:")) {
-            waiting.push({ id: raw.id, seq: entry.seq });
+            awaited.push({ id: raw.id, seq: entry.seq });
           }
 
           const reported = isReportMessage(unwrapped);
@@ -1213,11 +964,7 @@ export function createAgentFunction(
           spec: reportSpec,
           sent: new Set(),
           data: new Map(),
-          note: (type) => {
-            return appendEventOf(route, [
-              { kind: "reported", run: runId, types: [type] },
-            ]);
-          },
+          note: writer.reportedNote,
           ...(startGrant && {
             proof: (id: string, target: string) => {
               return proofOf(
@@ -1260,13 +1007,7 @@ export function createAgentFunction(
             add: async (turn) => {
               remembered = rememberedWith(remembered, turn);
 
-              await step.sendEvent(
-                `thread:append:${appends++}`,
-                appendEventOf(
-                  route,
-                  appendMessages([{ name: threadTurnEntry, data: turn }]),
-                ),
-              );
+              await writer.turn(turn);
             },
           },
         });
@@ -1371,226 +1112,153 @@ export function createAgentFunction(
           },
         });
 
-        let result: unknown;
+        return runToItsEnd({
+          runId,
+          instance,
+          writer,
+          taken,
+          endsThread: () => {
+            return endsThread;
+          },
+          questions,
+          reports: reportBook,
+          awaited,
+          closeSandboxes: closeAll,
+          inbox,
+          score: agentScore,
+          logger,
+          body: () => {
+            return body({
+              ...functionContext,
+              logger,
 
-        let rejected: Awaited<ReturnType<typeof closeAll>>;
+              // Slot: event. What started the run, exactly as sent.
+              event: runEvent as unknown as AgentBodyContext["event"],
+              depth: invokeDepthOf(
+                origin as unknown as { data?: Record<string, unknown> },
+              ),
 
-        try {
-          result = await body({
-            ...functionContext,
-            logger,
+              // Slot: thread. The handle to the run's own thread.
+              thread: {
+                key: threadKey,
+                ...{ [handleAddressKey]: { agent: ref, thread: threadKey } },
+                end: () => {
+                  endsThread = true;
+                },
+                report: async (
+                  type: { name: string; schema?: StandardSchemaV1 },
+                  reported: Record<string, unknown>,
+                ) => {
+                  if (!reportBook) {
+                    throw new Error(
+                      "This run was not started with reports, so it has none to send.",
+                    );
+                  }
 
-            // Slot: event. What started the run, exactly as sent.
-            event: runEvent as unknown as AgentBodyContext["event"],
-            depth: invokeDepthOf(
-              origin as unknown as { data?: Record<string, unknown> },
-            ),
+                  await sendReport(
+                    reportBook,
+                    type.name,
+                    reported,
+                    async (value) => {
+                      const checked =
+                        await type.schema?.["~standard"].validate(value);
 
-            // Slot: thread. The handle to the run's own thread.
-            thread: {
-              key: threadKey,
-              ...{ [handleAddressKey]: { agent: ref, thread: threadKey } },
-              end: () => {
-                closes.thread = true;
-              },
-              report: async (
-                type: { name: string; schema?: StandardSchemaV1 },
-                reported: Record<string, unknown>,
-              ) => {
-                if (!reportBook) {
-                  throw new Error(
-                    "This run was not started with reports, so it has none to send.",
-                  );
-                }
-
-                await sendReport(
-                  reportBook,
-                  type.name,
-                  reported,
-                  async (value) => {
-                    const checked =
-                      await type.schema?.["~standard"].validate(value);
-
-                    return checked?.issues
-                      ?.map((issue) => {
-                        return issue.message;
-                      })
-                      .join("; ");
-                  },
-                );
-              },
-              listen: async (
-                event: string | { name: string },
-                where?: Record<string, string | number | boolean>,
-              ) => {
-                const name = typeof event === "string" ? event : event.name;
-
-                // the handler is the developer's code, so the agent's
-                // `listen` list does not apply.  the reserved names do.
-                if (reservedListenEvent(name)) {
-                  throw new Error(
-                    `A thread cannot watch "${name}": a name with a \`*\`, and the events of the agent layer (\`agent/\`) and of the platform (\`inngest/\`), are reserved`,
-                  );
-                }
-
-                const filter = listenFilter(where);
-
-                return listen({
-                  event: name,
-                  ...(filter !== undefined && { if: filter }),
-                });
-              },
-              unlisten: async (
-                event: string | { name: string },
-                where?: Record<string, string | number | boolean>,
-              ) => {
-                const filter = listenFilter(where);
-
-                return listen(
-                  {
-                    event: typeof event === "string" ? event : event.name,
-                    ...(filter !== undefined && { if: filter }),
-                  },
-                  true,
-                );
-              },
-              message: async (content: Json) => {
-                const execution = getAsyncCtxSync()?.execution;
-
-                if (!execution) {
-                  throw new Error(
-                    "thread.message() must be called inside the run",
-                  );
-                }
-
-                await step.sendEvent(
-                  `thread:${threadKey}:message:${nextCount(execution.instance, "thread.message")}`,
-                  agentMessage.create(
-                    {
-                      agent: ref,
-                      thread: threadKey,
-                      content,
-                      from: senderOf(execution),
+                      return checked?.issues
+                        ?.map((issue) => {
+                          return issue.message;
+                        })
+                        .join("; ");
                     },
-                    { meta: { sessions: threadSessions(threadKey) } },
-                  ),
-                );
+                  );
+                },
+                listen: async (
+                  event: string | { name: string },
+                  where?: Record<string, string | number | boolean>,
+                ) => {
+                  const name = typeof event === "string" ? event : event.name;
+
+                  // the handler is the developer's code, so the agent's
+                  // `listen` list does not apply.  the reserved names do.
+                  if (reservedListenEvent(name)) {
+                    throw new Error(
+                      `A thread cannot watch "${name}": a name with a \`*\`, and the events of the agent layer (\`agent/\`) and of the platform (\`inngest/\`), are reserved`,
+                    );
+                  }
+
+                  const filter = listenFilter(where);
+
+                  return listen({
+                    event: name,
+                    ...(filter !== undefined && { if: filter }),
+                  });
+                },
+                unlisten: async (
+                  event: string | { name: string },
+                  where?: Record<string, string | number | boolean>,
+                ) => {
+                  const filter = listenFilter(where);
+
+                  return listen(
+                    {
+                      event: typeof event === "string" ? event : event.name,
+                      ...(filter !== undefined && { if: filter }),
+                    },
+                    true,
+                  );
+                },
+                message: async (content: Json) => {
+                  const execution = getAsyncCtxSync()?.execution;
+
+                  if (!execution) {
+                    throw new Error(
+                      "thread.message() must be called inside the run",
+                    );
+                  }
+
+                  await step.sendEvent(
+                    `thread:${threadKey}:message:${nextCount(execution.instance, "thread.message")}`,
+                    agentMessage.create(
+                      {
+                        agent: ref,
+                        thread: threadKey,
+                        content,
+                        from: senderOf(execution),
+                      },
+                      { meta: { sessions: threadSessions(threadKey) } },
+                    ),
+                  );
+                },
               },
-            },
 
-            // Slot: sandboxes. The agent's sandboxes and their tools.
-            sandboxes: Object.fromEntries(
-              Object.entries(opened)
-                .filter(([name]) => {
-                  // A machine lent for its tools only is not the code's.
-                  return !toolsOnly.has(name);
-                })
-                .map(([name, lazy]) => {
-                  return [name, agentSandbox(lazy)];
-                }),
-            ) as unknown as AgentBodyContext["sandboxes"],
-
-            // Slot: inbox. The thread's messages.
-            inbox,
-
-            previousRun: before.last,
-            get restarts() {
-              return restarts;
-            },
-
-            // Slot: score. The run's own scores.
-            score: agentScore.score,
-
-            // Slot: loop. The agent's own loop: its model, system and tools,
-            // with the model's `inbox_listen` and `inbox_close` among them.
-            loop: handlerLoop,
-          });
-
-          // The run tells its thread that it completed and how far it read,
-          // and tells each sender that waits how it ended. A run that
-          // fails or is cancelled sends neither: its thread hears how it ended
-          // and tells them.
-          const read = taken();
-          const kept: NonNullable<ThreadAppendData["sandboxes"]> = {};
-
-          closingSandboxes = kept;
-          sandboxesClosed = true;
-          rejected = await closeAll();
-          closingSandboxes = undefined;
-
-          // What the run leaves open: its starter hears that it waits.
-          const leftOpen = [
-            ...(questions.open().length > 0 ? (["answer"] as const) : []),
-            ...(openChildren(instance).length > 0 ? (["agents"] as const) : []),
-          ];
-          const closing = [
-            appendEventOf(route, [
-              ...appendMessages(),
-              ...(Object.keys(kept).length > 0
-                ? [{ kind: "sandboxes", changes: kept } as const]
-                : []),
-              {
-                kind: "end",
-                run: runId,
-                output: result,
-                ...(closes.thread && { close: true }),
-                ...(leftOpen.length > 0 && { waiting: leftOpen }),
-                ...(reportBook &&
-                  reportBook.sent.size > 0 && {
-                    reported: [...reportBook.sent],
+              // Slot: sandboxes. The agent's sandboxes and their tools.
+              sandboxes: Object.fromEntries(
+                Object.entries(opened)
+                  .filter(([name]) => {
+                    // A machine lent for its tools only is not the code's.
+                    return !toolsOnly.has(name);
+                  })
+                  .map(([name, lazy]) => {
+                    return [name, agentSandbox(lazy)];
                   }),
+              ) as unknown as AgentBodyContext["sandboxes"],
+
+              // Slot: inbox. The thread's messages.
+              inbox,
+
+              previousRun: before.last,
+              get restarts() {
+                return restarts;
               },
-            ]),
-            ...waiting
-              .filter((message) => {
-                return message.seq <= read;
-              })
-              .map((message) => {
-                return agentMessageResult.create({
-                  id: message.id,
-                  run_id: runId,
-                  status: "completed",
-                  output: result as Json,
-                  ...(reportBook &&
-                    reportBook.data.size > 0 && {
-                      reports: Object.fromEntries(reportBook.data) as Record<
-                        string,
-                        Json
-                      >,
-                    }),
-                });
-              }),
-          ];
 
-          await step.sendEvent("thread:end", closing);
+              // Slot: score. The run's own scores.
+              score: agentScore.score,
 
-          await inbox.close();
-
-          // A score the handler did not await is still written.
-          await agentScore.flush();
-        } catch (error) {
-          closingSandboxes = undefined;
-
-          if (!sandboxesClosed) {
-            await closeAll();
-          }
-
-          throw error;
-        }
-
-        // The body succeeded, so an eager sandbox nothing used that failed to
-        // create is a warning, not a failed run.
-        if (rejected) {
-          logger.warn(
-            `An unused eager sandbox failed to create: ${
-              rejected.reason instanceof Error
-                ? rejected.reason.message
-                : String(rejected.reason)
-            }`,
-          );
-        }
-
-        return result;
+              // Slot: loop. The agent's own loop: its model, system and tools,
+              // with the model's `inbox_listen` and `inbox_close` among them.
+              loop: handlerLoop,
+            });
+          },
+        });
       }
 
       const als = getAsyncCtxSync();
