@@ -237,7 +237,6 @@ export const generateMeal = inngest.createFunction(
       Format the response in a clear, organized way.`,
           },
         ],
-        temperature: 0.7,
       },
     });
 
