@@ -12,7 +12,6 @@ import type {
   BatchOptions,
   Inbox,
   ReadOptions,
-  ReadTimeout,
 } from "../../../components/inbox/Inbox.ts";
 import type { ThreadEntry } from "./contract.ts";
 
@@ -31,9 +30,8 @@ export {
  * holds unread and pulls the log only when it holds nothing, so the run never
  * subscribes to anything.
  *
- * A read with nothing unread waits for the thread's next poke and pulls again,
- * up to its `timeout`, and returns `null` when that passes. A `timeout` of `0`
- * never waits.
+ * A read never waits: with nothing unread it returns `null`, the run ends,
+ * and the thread starts a new one when it next has input.
  */
 export const pulledInbox = <TMessage>(source: {
   /**
@@ -46,11 +44,6 @@ export const pulledInbox = <TMessage>(source: {
    * entries when the run replays.
    */
   read: () => Promise<ThreadEntry[]>;
-
-  /**
-   * Waits for the thread's next poke. `false` when `timeout` passed first.
-   */
-  wait: (timeout: ReadTimeout | undefined, taken: number) => Promise<boolean>;
 
   /**
    * An entry as the handler sees it, or `undefined` to drop it.
@@ -83,6 +76,8 @@ export const pulledInbox = <TMessage>(source: {
 
   const filled = hold(source.first);
 
+  // A `timeout` is accepted because the shape is the step inbox's, and is not
+  // used: a read never waits.
   const take = async (options?: BatchOptions & Partial<ReadOptions>) => {
     await filled;
 
@@ -91,16 +86,6 @@ export const pulledInbox = <TMessage>(source: {
     }
 
     if (held.length === 0) {
-      await hold(await source.read());
-    }
-
-    // One wait: a poke that brings nothing this run can use (a dropped
-    // entry) reads as a timeout.
-    if (
-      held.length === 0 &&
-      options?.timeout !== 0 &&
-      (await source.wait(options?.timeout, pulled))
-    ) {
       await hold(await source.read());
     }
 

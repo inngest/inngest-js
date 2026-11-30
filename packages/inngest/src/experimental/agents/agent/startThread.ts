@@ -5,8 +5,8 @@
  * returns at once. `result()` waits for the run that takes it, through an
  * inbox opened before the send.
  * The sender rides in `data.from` with the chain depth and the callee's
- * thread. What the callee may do (limits it inherits, report routes, lend,
- * who started it) rides in one signed grant under `data["::agents"]`.
+ * thread. What the callee may do (limits it inherits, report routes, who
+ * started it) rides in one signed grant under `data["::agents"]`.
  */
 
 import { getAsyncCtxSync } from "../../../components/execution/als.ts";
@@ -22,7 +22,6 @@ import {
   schemasOf,
 } from "../inbox/reports.ts";
 import type { Json } from "../json.ts";
-import type { LentMachine } from "../sandboxes/defs.ts";
 import {
   type RunHandle,
   sendMessage,
@@ -32,7 +31,6 @@ import {
 import { nextCount } from "./executionCounter.ts";
 import {
   grantOfExecution,
-  lendDigest,
   mintGrant,
   noteStarted,
   parentLine,
@@ -41,7 +39,6 @@ import {
   routeLine,
   unattachedGrantSeconds,
 } from "./grant.ts";
-import { type LendOptions, parentEndedFunction, planLend } from "./lending.ts";
 import { checkInvoke, childLimits, limitStateOf } from "./limits.ts";
 import { relatedKey } from "./relations.ts";
 import type { ResultOptions } from "./runResults.ts";
@@ -150,30 +147,6 @@ export type StartedThreadPromise<TOutput = unknown> = Promise<
   >;
 
 /**
- * Schedules the defer that sends `agent/parent.ended` when this run ends for
- * good, once per run.
- */
-const scheduled = new WeakSet<object>();
-
-const scheduleParentEnded = (
-  execution: NonNullable<ReturnType<typeof getAsyncCtxSync>>["execution"],
-): void => {
-  if (!execution || scheduled.has(execution.instance)) {
-    return;
-  }
-
-  scheduled.add(execution.instance);
-
-  const { ctx } = execution;
-  const defer = (ctx as unknown as { defer: Context.Any["defer"] }).defer;
-
-  defer("parent-ended", {
-    function: parentEndedFunction(getAsyncCtxSync()?.app as Inngest.Any),
-    data: { run_id: ctx.runId as string },
-  });
-};
-
-/**
  * Starts the agent.
  * @param target The agent to start.
  * @param input Its input.
@@ -181,7 +154,6 @@ const scheduleParentEnded = (
 export function startThread<TOutput>(
   target: StartTarget,
   input: unknown,
-  lending: LendOptions = {},
 ): StartedThreadPromise<TOutput> {
   const execution = getAsyncCtxSync()?.execution;
 
@@ -197,27 +169,6 @@ export function startThread<TOutput>(
   if (limits) {
     checkInvoke(limits, target.address);
   }
-
-  // What is lent is checked before anything is sent.
-  const plan = planLend(lending);
-
-  if (plan) {
-    const app = (getAsyncCtxSync()?.app as { id?: string } | undefined)?.id;
-
-    if (!target.address.startsWith(`${app}/`)) {
-      throw new Error(
-        `Tools and sandboxes can only be lent to an agent in the same app: "${target.address}" is not in "${app}"`,
-      );
-    }
-
-    if (lending.attach === false) {
-      throw new Error(
-        "A child that borrows lent tools or sandboxes is tied to this run, so `attach: false` is not allowed",
-      );
-    }
-  }
-
-  const attached = lending.attach ?? plan !== undefined;
 
   const n = nextCount(instance, "start");
 
@@ -248,19 +199,13 @@ export function startThread<TOutput>(
     agent_thread: key,
   };
 
-  // An attached child is cancelled by the one `agent/parent.ended` this run
-  // sends when it ends for good: the defer is scheduled once per run.
-  if (attached) {
-    scheduleParentEnded(execution);
-  }
-
   noteStarted(instance, key, target.address);
 
   // A start is a message to the new thread: the sender carries the key of the
   // thread it opens, and one grant made for that thread carries what it
   // passes down. The result comes back to a private inbox opened before the
   // send, so no step waits for the child.
-  const send = (lent?: Record<string, LentMachine>) => {
+  const send = () => {
     const at = Math.floor(Date.now() / 1000);
     const grant = mintGrant(target.client, {
       ...(held && { parent: held }),
@@ -271,15 +216,12 @@ export function startThread<TOutput>(
       lines: [
         `iss=${(getAsyncCtxSync()?.app as { id?: string } | undefined)?.id ?? target.client.id}`,
         `iat=${at}`,
-        // An attached child ends with the run that started it, which cancels
-        // it. Any other lasts 7 days, and a message from its starter renews.
-        ...(attached ? [] : [`until=${at + unattachedGrantSeconds}`]),
+        // A child's grant lasts 7 days, and a message from its starter renews.
+        `until=${at + unattachedGrantSeconds}`,
         ...(starter.address !== ""
           ? [parentLine(starter.address, starter.key)]
           : []),
-        ...(attached ? [`run=${ctx.runId as string}`] : []),
         ...(reports ? routesOf(reports).map(routeLine) : []),
-        ...(lent ? [`lend=${lendDigest(lent)}`] : []),
       ],
     });
 
@@ -296,39 +238,17 @@ export function startThread<TOutput>(
           ...(target.via && { via: target.via, target: target.address }),
           ...(reports &&
             Object.keys(reports).length > 0 && { reports: schemasOf(reports) }),
-          ...(attached && { parent_run: ctx.runId as string }),
-          ...(lent && { lent }),
         },
         agents: (id) => {
           return proofOf(target.client, grant, id, key);
         },
+
+        // A model's start hears of its child on its own thread.
+        ...(target.via === "start_agent" && { unread: true as const }),
       },
     );
   };
-  // Lending opens the lent sandboxes first (a step), so the send follows it.
-  const call = plan
-    ? (() => {
-        const sent = plan.open().then(send);
-
-        sent.catch(() => {});
-
-        return Object.assign(
-          sent.then(() => undefined),
-          {
-            result: (options?: ResultOptions) => {
-              return sent.then((made) => {
-                return made.result(options);
-              });
-            },
-            report: ((type, options) => {
-              return sent.then((made) => {
-                return made.report(type, options);
-              });
-            }) as RunHandle<TOutput>["report"],
-          },
-        );
-      })()
-    : send();
+  const call = send();
   const thread = threadHandle<TOutput>(target.client, target.address, key);
   const handle: StartedThread<TOutput> = {
     ...thread,

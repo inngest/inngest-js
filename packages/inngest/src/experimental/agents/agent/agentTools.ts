@@ -6,13 +6,12 @@
  * a message in its inbox. A model agent can therefore never deadlock on
  * another agent.
  *
- * - `start_agent({ address, input?, attach? })`: starts an agent on a new
- *   thread; with `attach` it ends when the model's run does.
+ * - `start_agent({ address, input? })`: starts an agent on a new thread.
  * - `stop_agent({ thread })`: stops the run of a thread the model started.
  * - `dismiss_agent({ thread })`: ends a thread the model started for good.
  *
- * Sandbox code gets the same three plus `agent_result({ thread })`, which waits
- * for the run's end: code waits, so nothing it started lands in an inbox.
+ * Sandbox code gets the same three. What an agent it started sends back
+ * reaches the model as a message, as for one the model started.
  */
 
 import { z } from "zod/v4";
@@ -49,7 +48,7 @@ import {
   threadSessions,
 } from "../threads/thread.ts";
 import { threadExists } from "../threads/threadLoop.ts";
-import { codeStarted, trackChild, trackCodeStarted } from "./children.ts";
+import { trackChild } from "./children.ts";
 import { nextCount } from "./executionCounter.ts";
 import {
   type Grant,
@@ -66,7 +65,6 @@ import {
 } from "./listenSources.ts";
 import { agentOfKey, relationOf } from "./relations.ts";
 import type { RunFieldContext } from "./runField.ts";
-import { AgentStoppedError } from "./runResults.ts";
 import { senderOf } from "./sender.ts";
 import { startThread } from "./startThread.ts";
 import { refusalWording, resultWording, toolWording } from "./threadWording.ts";
@@ -80,10 +78,7 @@ export interface AgentToolSetOptions extends DiscoveryToolSetOptions {}
  * The tools that start, message and stop agents.
  */
 type AgentActionToolSet = {
-  start_agent: AgentTool<
-    { address: string; input?: Json; attach?: boolean },
-    { thread: string }
-  >;
+  start_agent: AgentTool<{ address: string; input?: Json }, { thread: string }>;
   message_agent: AgentTool<{ thread: string; content: Json }, { ok: true }>;
   ask_agent: AgentTool<{ thread: string; question: string }, { id: string }>;
   stop_agent: AgentTool<{ thread: string }, { ok: true }>;
@@ -138,24 +133,21 @@ const startInput = z.object({
   address: z.string().describe(toolWording.start_agent.input.address),
   input: z.any().optional().describe(toolWording.start_agent.input.input),
   reports: reportsInput,
-  attach: z.boolean().optional().describe(toolWording.start_agent.input.attach),
 });
 
 const stopInput = z.object({
   thread: z.string().describe(toolWording.threadKey),
 });
 
-const startAgent = (options: AgentToolSetOptions, via?: "start_agent") => {
+const startAgent = (options: AgentToolSetOptions) => {
   return async ({
     address,
     input,
     reports,
-    attach,
   }: {
     address: string;
     input?: Json;
     reports?: { type: string; schema?: JsonSchema; required?: boolean }[];
-    attach?: boolean;
   }) => {
     const execution = executionOf();
     const client = clientOf();
@@ -231,20 +223,13 @@ const startAgent = (options: AgentToolSetOptions, via?: "start_agent") => {
         id: address.slice(slash + 1),
         address,
         typed: card.input !== undefined,
-        via,
+        via: "start_agent",
         ...(resolved && { resolved }),
       },
       card.input ? prepared : (prepared ?? ""),
-      attach === undefined ? {} : { attach },
     );
 
-    if (via === "start_agent") {
-      trackChild(execution.instance, started.key);
-    }
-
-    if (via === undefined) {
-      trackCodeStarted(execution.instance, started.key, started);
-    }
+    trackChild(execution.instance, started.key);
 
     return { thread: started.key };
   };
@@ -504,7 +489,7 @@ export const agentToolSet = (
       group: true,
       input: startInput,
       output: threadOutput,
-      run: startAgent(options, "start_agent"),
+      run: startAgent(options),
     }),
     ...relativeTools,
     reply: replyTool,
@@ -645,18 +630,12 @@ export const agentToolsFor = (
 
 /**
  * The tools sandbox code gets: `start_agent`, `stop_agent` and
- * `dismiss_agent` as for a model,
- * plus `agent_result({ thread })`, which waits for the run to end and gives
- * `{ outcome, output | error }`. It waits (the script exits and runs again from
- * its journal) on the invoke that started the run, so a run that finished
- * first is never missed.
+ * `dismiss_agent` as for a model. None waits: what an agent the code started
+ * sends back reaches the model as a message.
  */
 export const sandboxAgentTools = (
   options: AgentToolSetOptions = {},
-): Record<
-  "start_agent" | "stop_agent" | "dismiss_agent" | "agent_result",
-  SandboxTool
-> => {
+): Record<"start_agent" | "stop_agent" | "dismiss_agent", SandboxTool> => {
   return {
     start_agent: tool.group({
       description: toolWording.start_agent.codeDescription,
@@ -676,53 +655,13 @@ export const sandboxAgentTools = (
       output: okOutput,
       run: dismissAgent,
     }),
-    agent_result: tool.group({
-      description: toolWording.agent_result.description,
-      input: z.object({
-        thread: z.string().describe(toolWording.threadKey),
-      }),
-      output: z.union([
-        z.object({
-          outcome: z.literal("completed"),
-          output: z.any().optional(),
-        }),
-        z.object({ outcome: z.literal("failed"), error: z.string() }),
-        z.object({ outcome: z.literal("stopped") }),
-      ]),
-      waits: true,
-      run: async ({ thread }: { thread: string }) => {
-        const started = codeStarted(executionOf().instance, thread);
-
-        if (!started) {
-          throw new Error(refusalWording.notStartedByCode(thread));
-        }
-
-        try {
-          const output = await started.result();
-
-          return {
-            outcome: "completed" as const,
-            ...(output !== undefined && { output: output as Json }),
-          };
-        } catch (error) {
-          if (error instanceof AgentStoppedError) {
-            return { outcome: "stopped" as const };
-          }
-
-          return {
-            outcome: "failed" as const,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
-      },
-    }),
   };
 };
 
 /**
  * The agent tools sandbox code gets in a `runCode` the agent lists, with no
  * setup: `list_agents`, `describe_agent`, `start_agent`, `message_agent`,
- * `stop_agent` and the waiting `agent_result`. They follow the agent's
+ * `stop_agent` and `dismiss_agent`. They follow the agent's
  * `discovery` as the model's do, and `false` gives none. `ask_agent` and
  * `reply` are the model's alone: their answers arrive as messages, and code
  * has no inbox. A run that owes reports also gives code `report`, whatever

@@ -15,6 +15,7 @@ import type { ThreadSandboxChange } from "../../sandboxes/threadSandboxes.ts";
 import {
   type AppendMessage,
   appendEventOf,
+  type ThreadOpen,
   threadTurnEntry,
 } from "../../threads/contract.ts";
 
@@ -116,6 +117,12 @@ export type RunEnding =
       waiting: WaitingOn[];
 
       /**
+       * The agents and questions behind `waiting`, which the thread keeps
+       * for its next run.
+       */
+      open: ThreadOpen;
+
+      /**
        * Every report type the run sent.
        */
       reported: string[];
@@ -132,16 +139,6 @@ export type ThreadWriter = {
    * stands.
    */
   turn: (turn: RememberedTurn) => Promise<void>;
-
-  /**
-   * Says how far the run has read before it waits for more, so the thread
-   * stops poking for what the run already holds. Sends nothing when the
-   * thread already knows.
-   */
-  taken: (
-    seq: number,
-    wait: number, // which of the run's waits this is, from 0
-  ) => Promise<void>;
 
   /**
    * Says a sandbox changed. While `holdingSandboxes` runs, the change is
@@ -201,7 +198,6 @@ export const createThreadWriter = (options: {
   const { route, runId, send, progress } = options;
 
   let turns = 0;
-  let saidTaken = 0;
   const saidUsed = { input: 0, output: 0 };
   const saidStarted = new Set<string>();
   let held: SandboxChanges | undefined;
@@ -212,8 +208,6 @@ export const createThreadWriter = (options: {
    */
   const sinceLastSaid = (): Parts => {
     const now = progress();
-
-    saidTaken = now.taken;
 
     const children = Object.fromEntries(
       Object.entries(now.started).filter(([key]) => {
@@ -260,19 +254,6 @@ export const createThreadWriter = (options: {
             entries: [{ name: threadTurnEntry, data: turn }],
           },
         }),
-      );
-    },
-
-    taken: async (seq, wait) => {
-      if (seq <= saidTaken) {
-        return;
-      }
-
-      saidTaken = seq;
-
-      await send(
-        `thread:wait:${wait}:taken`,
-        eventOf({ taken: { kind: "taken", seq } }),
       );
     },
 
@@ -364,6 +345,7 @@ export const createThreadWriter = (options: {
             output: ending.output,
             ...(ending.endsThread && { close: true }),
             ...(ending.waiting.length > 0 && { waiting: ending.waiting }),
+            ...(ending.waiting.length > 0 && { open: ending.open }),
             ...(ending.reported.length > 0 && { reported: ending.reported }),
           },
         }),

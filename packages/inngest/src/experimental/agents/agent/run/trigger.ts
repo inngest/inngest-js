@@ -28,7 +28,6 @@ import {
   singletonKey,
   type ThreadTriggerEvent,
 } from "../../threads/threadTrigger.ts";
-import { parentEndedCancel } from "../lending.ts";
 import { idleSeconds } from "../limits.ts";
 import { functionOptions } from "../options.ts";
 import type {
@@ -144,11 +143,9 @@ export const runFunctionOptions = (
     id: config.id,
     middleware: [...(config.middleware ?? [])],
 
-    // A child started attached ends with its parent's run.
-    // So does the run that is live on a thread when the thread is stopped.
+    // The run that is live on a thread ends when the thread is stopped.
     cancelOn: [
       ...(config.cancelOn ?? []),
-      parentEndedCancel,
       {
         event: threadStop.name,
         if: `async.data.agent == ${quote(ref)} && async.data.thread == event.data.thread`,

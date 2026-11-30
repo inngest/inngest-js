@@ -35,7 +35,6 @@ import type {
 } from "../threads/threadTrigger.ts";
 import { createAgentFunction } from "./agentFunction.ts";
 import { askTimeoutFunction } from "./askTimeout.ts";
-import { parentEndedFunction } from "./lending.ts";
 import { createSharedToolFunction } from "./sharedToolFunction.ts";
 import type {
   AgentBody,
@@ -364,9 +363,6 @@ export const createAgents = <TClient extends Inngest.Any>(
         askTimeoutFunctions.set(client, askTimeoutFunction(client));
       }
 
-      // Sent by a run that started attached children, once it ends for good.
-      parentEndedFunction(client);
-
       return created;
     }) as unknown as Agents<TClient>["agent"],
     functions: () => {
@@ -379,13 +375,7 @@ export const createAgents = <TClient extends Inngest.Any>(
       const timeout = askTimeoutFunctions.get(client);
 
       if (made.length > 0 && announcer && timeout) {
-        return [
-          ...hosted,
-          ...functions,
-          announcer,
-          timeout,
-          parentEndedFunction(client),
-        ];
+        return [...hosted, ...functions, announcer, timeout];
       }
 
       return announcer && hosted.length > 0

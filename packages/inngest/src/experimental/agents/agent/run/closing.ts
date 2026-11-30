@@ -116,16 +116,31 @@ export const runToItsEnd = async (run: {
       ...(openChildren(instance).length > 0 ? (["agents"] as const) : []),
     ];
 
+    const openAgents = openChildren(instance);
+    const openQuestions = Object.fromEntries(
+      [...questions.texts()].filter(([id]) => {
+        return questions.open().includes(id);
+      }),
+    );
+
     await writer.end(
       {
         kind: "completed",
         output,
         endsThread: run.endsThread(),
         waiting,
+        open: {
+          ...(openAgents.length > 0 && { agents: openAgents }),
+          ...(Object.keys(openQuestions).length > 0 && {
+            questions: openQuestions,
+          }),
+        },
         reported: [...(reports?.sent ?? [])],
         sandboxes: closed.changes,
       },
-      run.awaited
+      // While the work is open the thread holds the senders that wait: the
+      // run that closes it sends them the result.
+      (waiting.length > 0 ? [] : run.awaited)
         .filter((message) => {
           return message.seq <= read;
         })

@@ -16,14 +16,13 @@ import {
 } from "../../../components/triggers/triggers.ts";
 import type { Renewal, WireGrant } from "../agent/grant.ts";
 import type { Json } from "../json.ts";
-import type { LentMachine } from "../sandboxes/defs.ts";
 import type { ReportSchemas } from "./reports.ts";
 
 /**
  * What a message carries under the reserved key `"::agents"` when it relies on
  * a grant: the grant, and a proof made for this event and target. A start
- * always carries it; a message sent to an unattached child by its starter may
- * carry a `renew`.
+ * always carries it; a message sent to a child by its starter may carry a
+ * `renew`.
  */
 export type GrantData = {
   grant?: WireGrant;
@@ -69,7 +68,7 @@ export type SenderData = (
    * On the message `start()` sends: the key of the thread it opens, and
    * whether the agent has an `invoke()` trigger, so `content` is that
    * trigger's data and the run's event has its shape. The limits, report
-   * routes and lend it passes down are in the signed grant, under
+   * routes it passes down are in the signed grant, under
    * `data["::agents"]`.
    */
   thread?: string;
@@ -81,20 +80,6 @@ export type SenderData = (
    * grant.
    */
   reports?: ReportSchemas;
-
-  /**
-   * On the message `start()` or `start_agent` sends to an attached child:
-   * the run ID of the parent. The child is cancelled by the `agent/parent.ended`
-   * event of that run. The grant carries the same run ID, signed.
-   */
-  parent_run?: string;
-
-  /**
-   * On the message `start()` sends when it lends the child tools or sandboxes:
-   * what is lent, by sandbox name. The grant holds a digest of it, so a child
-   * refuses a `lent` that does not match.
-   */
-  lent?: Record<string, LentMachine>;
 };
 
 /**
@@ -156,13 +141,6 @@ export type AgentFinishedData = AgentRouting & {
   from?: SenderData;
 
   /**
-   * Set on the report of an attached child that was stopped. A run that is
-   * live on the thread reads it; it never starts a run, so a child cancelled
-   * because its parent ended does not wake the parent's thread.
-   */
-  quiet?: true;
-
-  /**
    * The names of the reports the run owed (`report.required()`) and finished
    * without sending. An empty list means every owed report was sent. The
    * starter's SDK sets it when the message reaches the starter's inbox: it
@@ -215,25 +193,6 @@ export const agentAnswer = eventType("agent/answer", {
  */
 export const agentFinished = eventType("agent/finished", {
   schema: staticSchema<AgentFinishedData>(),
-});
-
-/**
- * The data of `agent/parent.ended`: the run that ended for good.
- */
-export type AgentParentEndedData = {
-  /**
-   * The ID of the run that ended: completed, failed after its retries, or
-   * cancelled.
-   */
-  run_id: string;
-};
-
-/**
- * Sent once when a run that started attached children ends for good. Each
- * attached child is cancelled by it, matched on its `parent_run`.
- */
-export const agentParentEnded = eventType("agent/parent.ended", {
-  schema: staticSchema<AgentParentEndedData>(),
 });
 
 /**

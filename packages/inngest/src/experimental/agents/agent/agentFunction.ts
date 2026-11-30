@@ -1,20 +1,17 @@
 /**
  * @module
- * EXPERIMENTAL: the agent function, an Inngest function whose body owns its
- * loop and reads a durable inbox. It adds what a plain function lacks for a
- * conversation that spans runs:
+ * EXPERIMENTAL: the agent function, an Inngest function that runs one short
+ * piece of a thread's work. The thread's loop keeps the conversation and
+ * starts a run when it has something unread. A run gets:
  *
- * - a singleton per thread, so there is never more than one live run per thread;
- * - `inbox`, a `step.subscribe()` inbox of the thread's messages, whose first message
- *   is the event that started the run;
- * - `loop`, the model-and-tools loop wired to the thread's inbox and budget, so
- *   a running turn takes the messages that arrive meanwhile.
+ * - `inbox`, what is unread in the thread's log, whose first message is the
+ *   event that started the run. A read never waits;
+ * - `loop`, the model-and-tools loop, which reads the thread again before
+ *   each model call, so a running turn takes what arrived meanwhile.
  *
- * The inbox closes when the body returns. Messages it saved but the body never
- * read are discarded, and a message that arrives after that, while the thread's
- * singleton is still in effect, is dropped: it neither starts a new run nor
- * reaches the finished one. The gap is small (the time between the body
- * returning and the run ending), and nothing is re-sent at run end.
+ * A run ends when nothing is unread. What arrives after its last read starts
+ * the next run, and what it left open (agents it started, questions it asked)
+ * is handed to that run by the thread.
  */
 
 import type { StandardSchemaV1 } from "@standard-schema/spec";
@@ -27,10 +24,7 @@ import {
   type Inngest,
   internalLoggerSymbol,
 } from "../../../components/Inngest.ts";
-import type {
-  ReadTimeout,
-  UntypedInboxMessage,
-} from "../../../components/inbox/Inbox.ts";
+import type { UntypedInboxMessage } from "../../../components/inbox/Inbox.ts";
 import { NonRetriableError } from "../../../components/NonRetriableError.ts";
 import type { SourceLocation } from "../../../components/sandbox/callSite.ts";
 import {
@@ -97,10 +91,10 @@ import {
   pokedStateOf,
   pokedThreadOf,
   type ThreadEntry,
+  type ThreadOpen,
   type ThreadState,
   threadContinueEntry,
   threadListen,
-  threadNudge,
   threadPoke,
   threadTurnEntry,
 } from "../threads/contract.ts";
@@ -110,7 +104,6 @@ import {
   agentQuestionEvent,
   noteWakingEvent,
   ownEvents,
-  quote,
   resentAs,
   reservedListenEvent,
   type ThreadListen,
@@ -141,7 +134,7 @@ import {
   registerBriefingFacts,
   toolFacts,
 } from "./briefing.ts";
-import { openChildren, settleChild } from "./children.ts";
+import { openChildren, settleChild, trackChild } from "./children.ts";
 import { nextCount } from "./executionCounter.ts";
 import {
   messageGrantProblem,
@@ -153,7 +146,6 @@ import {
   startedBy,
   startGrantOf,
 } from "./grant.ts";
-import { lentEndedNote } from "./lending.ts";
 import {
   type EffectiveLimits,
   narrowInherited,
@@ -244,12 +236,6 @@ const createHandlerLoop = async (options: {
   skills: readonly Skill[];
 
   /**
-   * The names of tools a parent lent this thread that are over, so the model
-   * is told not to call them.
-   */
-  lentEnded?: string[];
-
-  /**
    * The facts of this run that the briefing is made from, apart from the
    * loop's tools.
    */
@@ -273,7 +259,6 @@ const createHandlerLoop = async (options: {
     fields,
     addedTools,
     skills,
-    lentEnded,
     briefing,
     related,
     listenSources,
@@ -296,14 +281,8 @@ const createHandlerLoop = async (options: {
     config.system as RunField<string | undefined>,
   );
   const system =
-    skills.length > 0 || lentEnded
-      ? [
-          written,
-          skills.length > 0 ? skillsPrompt(skills) : undefined,
-          lentEnded ? lentEndedNote(lentEnded) : undefined,
-        ]
-          .filter(Boolean)
-          .join("\n\n")
+    skills.length > 0
+      ? [written, skillsPrompt(skills)].filter(Boolean).join("\n\n")
       : written;
   const tools = await fields.get(
     "tools",
@@ -518,13 +497,17 @@ export function createAgentFunction(
             }
           | undefined;
         let carriedPast = 0;
+        // What the thread's earlier runs left open, and the messages whose
+        // senders have had no result because of it.
+        let openBefore: ThreadOpen | undefined;
+        let owedBefore: AwaitedMessage[] = [];
         let offered = pokedStateOf(event.data);
         const read = async (): Promise<ThreadEntry[]> => {
           const first = reads === 0;
           const from = pulled;
-          // The thread's state comes with the poke that started the run, or
-          // with the one that ended a wait. Between those the run reads it,
-          // so what arrives mid-job is seen before the next model call.
+          // The thread's state comes with the poke that started the run.
+          // After that the run reads it, so what arrives mid-job is seen
+          // before the next model call.
           const given = offered;
           const have = version;
 
@@ -600,6 +583,19 @@ export function createAgentFunction(
                 },
               }),
               ...(first && {
+                ...(state.open && { open: state.open }),
+                owed: state.log
+                  .filter((entry) => {
+                    return (
+                      !entry.own &&
+                      state.owed?.includes(entry.seq) === true &&
+                      entry.name === agentMessageEvent &&
+                      entry.id?.startsWith("msg:")
+                    );
+                  })
+                  .map((entry) => {
+                    return { id: entry.id as string, seq: entry.seq };
+                  }),
                 remembered: rememberedIn(state.log),
                 before: {
                   ...(state.last && { last: state.last }),
@@ -632,6 +628,8 @@ export function createAgentFunction(
             version?: number;
             remembered?: Remembered;
             before?: ThreadBefore;
+            open?: ThreadOpen;
+            owed?: AwaitedMessage[];
             resume?: NonNullable<typeof resume>;
           };
 
@@ -640,6 +638,8 @@ export function createAgentFunction(
             before = cut.before ?? {};
             resume = cut.resume;
             carriedPast = cut.past;
+            openBefore = cut.open;
+            owedBefore = cut.owed ?? [];
           }
 
           // Each read is a step that names the process it ran in, so a replay
@@ -729,32 +729,9 @@ export function createAgentFunction(
 
         let endsThread = false;
 
-        // A read that found nothing waits for the thread's next poke. The run
-        // first says how far it has read, so the thread stops poking for what
-        // the run already holds.
-        let waits = 0;
-        const wait = async (
-          timeout: ReadTimeout | undefined,
-          read: number,
-        ): Promise<boolean> => {
-          const n = waits++;
-
-          await writer.taken(read, n);
-
-          const poke = await step.waitForEvent(`thread:wait:${n}`, {
-            event: threadNudge.name,
-            if: `async.data.agent == ${quote(ref)} && async.data.thread == ${quote(threadKey)}`,
-            timeout: timeout ?? "365d",
-          });
-
-          offered = pokedStateOf(poke?.data);
-
-          return poke !== null;
-        };
-
         // The grant a start carries, checked: a start that claims a starter
-        // but has no valid grant fails for good, so limits, report routes and
-        // lends only come from a signed grant.
+        // but has no valid grant fails for good, so limits and report routes
+        // only come from a signed grant.
         const startGrant = startGrantOf(client, origin, threadKey);
 
         if (
@@ -842,9 +819,7 @@ export function createAgentFunction(
           )) ?? [],
         );
 
-        // Parked: the lend record, which said whether this run may use what
-        // its parent lent. No run is lent anything.
-        const { opened, closeAll, toolsOnly } = await openRunSandboxes({
+        const { opened, closeAll } = await openRunSandboxes({
           skills: runSkills,
           config,
           client,
@@ -881,7 +856,24 @@ export function createAgentFunction(
 
         // The `agent/message` entries the run read, whose senders wait to hear
         // how it ended.
-        const awaited: AwaitedMessage[] = [...(resume?.awaited ?? [])];
+        const awaited: AwaitedMessage[] = [
+          ...(resume?.awaited ?? []),
+          ...owedBefore.filter((owed) => {
+            return !resume?.awaited.some((message) => {
+              return message.id === owed.id;
+            });
+          }),
+        ];
+
+        // A job that spans runs: the agents and questions the last run left
+        // open are still open in this one.
+        for (const key of openBefore?.agents ?? []) {
+          trackChild(instance, key);
+        }
+
+        for (const [id, text] of Object.entries(openBefore?.questions ?? {})) {
+          questions.ask(id, text);
+        }
         const heldTurns: RememberedTurn[] = [];
         let turnsCarried = resume?.turns ?? 0;
         let turnsUsed = 0;
@@ -1049,7 +1041,6 @@ export function createAgentFunction(
         const { inbox, taken: tookByBody } = pulledInbox({
           first: unread,
           read,
-          wait,
           present,
         });
 
@@ -1133,8 +1124,7 @@ export function createAgentFunction(
                 return before;
               },
               yieldNow: (turns: number, used: number) => {
-                // An attached child is stopped when the run that started
-                // it ends, so the run stays while one is open.
+                // The run stays while a child it started is open.
                 if (turns < 1 || openChildren(instance).length > 0) {
                   return false;
                 }
@@ -1237,7 +1227,6 @@ export function createAgentFunction(
           config,
           fields,
           skills: runSkills,
-          lentEnded: undefined,
           briefing: runBriefing,
           related: starter !== undefined,
           listenSources,
@@ -1372,14 +1361,9 @@ export function createAgentFunction(
 
               // Slot: sandboxes. The agent's sandboxes and their tools.
               sandboxes: Object.fromEntries(
-                Object.entries(opened)
-                  .filter(([name]) => {
-                    // A machine lent for its tools only is not the code's.
-                    return !toolsOnly.has(name);
-                  })
-                  .map(([name, lazy]) => {
-                    return [name, agentSandbox(lazy)];
-                  }),
+                Object.entries(opened).map(([name, lazy]) => {
+                  return [name, agentSandbox(lazy)];
+                }),
               ) as unknown as AgentBodyContext["sandboxes"],
 
               // Slot: inbox. The thread's messages.
@@ -1452,7 +1436,6 @@ export function createAgentFunction(
           ...(options?.reports && { reports: options.reports }),
         },
         input,
-        options,
       );
     },
   };

@@ -6,11 +6,9 @@
  *
  *     iss=billing                       the app that issued the block
  *     iat=1762196400                    when
- *     until=1762801200                  unattached child: valid 7 days
+ *     until=1762801200                  valid 7 days, renewable
  *     par=["billing/triage","billing/triage:01J.0"]   who started it
- *     run=01JRUN                        attached child: ends with this run
  *     rep=["milestone","billing/triage","billing/triage:01J.0"]   report route
- *     lend=3f9a...                      digest of what is lent
  *     depth=1                           levels of sub-agents still allowed
  *     idle=3600                         seconds its threads may sit idle
  *     start=[{"effects":"read"}]        an inherited discovery list (agents)
@@ -19,8 +17,7 @@
  *
  * A grant is one or more blocks. A block begins at its `sub=` line (the
  * thread that holds it; it is left out on the wire and read from the event)
- * and holds `iss`, `iat`, `until`, `par`, `run`, `rep` and `lend`:
- * what the holder may do. Only the last block counts for those. The
+ * and holds `iss`, `iat`, `until`, `par` and `rep`: what the holder may do. Only the last block counts for those. The
  * restriction lines (`depth`, `idle`, `start`, `tool`, `exp`) count wherever
  * they are: the lowest depth and idle win, every list must match and the earliest `exp`
  * ends the grant, so a line can only narrow.
@@ -46,7 +43,6 @@
  * issuer is checked only against what the grant says.
  */
 
-import hashjs from "hash.js";
 import type { Inngest } from "../../../components/Inngest.ts";
 import { NonRetriableError } from "../../../components/NonRetriableError.ts";
 import type { NormalizedDiscoveryEntry } from "../discovery/match.ts";
@@ -58,10 +54,8 @@ import {
 import { type EffectiveLimits, readInheritedLimits } from "./limits.ts";
 import { fullMac, type SigningKeys, secretsOf } from "./relations.ts";
 
-const { sha256 } = hashjs;
-
 /**
- * How long an unattached child's grant lasts, in seconds.
+ * How long a child's grant lasts, in seconds.
  */
 export const unattachedGrantSeconds = 7 * 24 * 60 * 60;
 
@@ -113,7 +107,7 @@ export interface Grant {
   iat?: number;
 
   /**
-   * When the last block ends, in unix seconds, for an unattached child.
+   * When the last block ends, in unix seconds.
    */
   until?: number;
 
@@ -132,12 +126,7 @@ export interface Grant {
    */
   par?: { address: string; key: string };
 
-  /**
-   * The run of the parent, for an attached child.
-   */
-  run?: string;
   rep: GrantRoute[];
-  lend?: string;
 }
 
 const link = (key: string, data: string): string => {
@@ -209,7 +198,7 @@ const parse = (lines: string[], sig: string): Grant | undefined => {
   const tools: unknown[] = [];
   let block: Pick<
     Grant,
-    "sub" | "iss" | "iat" | "until" | "par" | "run" | "rep" | "lend"
+    "sub" | "iss" | "iat" | "until" | "par" | "rep"
   > | null = null;
 
   for (const line of lines) {
@@ -246,8 +235,6 @@ const parse = (lines: string[], sig: string): Grant | undefined => {
         ) {
           block.par = { address: given[0], key: given[1] };
         }
-      } else if (name === "run") {
-        block.run = value;
       } else if (name === "rep") {
         const given = json<unknown>(value);
 
@@ -264,8 +251,6 @@ const parse = (lines: string[], sig: string): Grant | undefined => {
             ...(typeof given[3] === "string" && { if: given[3] }),
           });
         }
-      } else if (name === "lend") {
-        block.lend = value;
       }
     }
   }
@@ -454,38 +439,6 @@ export const parentLine = (address: string, key: string): string => {
 };
 
 /**
- * A short digest of what a start lends, to put in the grant. A lend is
- * checked against it.
- * @param lent The lent machines.
- */
-export const lendDigest = (lent: unknown): string => {
-  return sha256()
-    .update(JSON.stringify(sortKeys(lent)))
-    .digest("hex")
-    .slice(0, 24);
-};
-
-const sortKeys = (value: unknown): unknown => {
-  if (Array.isArray(value)) {
-    return value.map(sortKeys);
-  }
-
-  if (typeof value === "object" && value !== null) {
-    return Object.fromEntries(
-      Object.entries(value)
-        .sort(([a], [b]) => {
-          return a < b ? -1 : a > b ? 1 : 0;
-        })
-        .map(([name, inner]) => {
-          return [name, sortKeys(inner)];
-        }),
-    );
-  }
-
-  return value;
-};
-
-/**
  * The key of a discovery list, so a list the chain already has is not added
  * again.
  */
@@ -596,7 +549,7 @@ export const proofIsValid = (
 };
 
 /**
- * What a starter sends its unattached child to keep the grant alive: a new
+ * What a starter sends its child to keep the grant alive: a new
  * end, made for that child and that starter.
  */
 export interface Renewal {
@@ -776,14 +729,12 @@ export const startGrantOf = (
   if (carried?.grant === undefined) {
     if (
       from &&
-      ["thread", "limits", "reports", "reports_sig", "lent", "lent_sig"].some(
-        (field) => {
-          return from[field] !== undefined;
-        },
-      )
+      ["thread", "limits", "reports", "reports_sig"].some((field) => {
+        return from[field] !== undefined;
+      })
     ) {
       throw new NonRetriableError(
-        "This start says it was started by an agent but carries no grant, so it is refused: limits, reports and lends are only taken from a signed grant",
+        "This start says it was started by an agent but carries no grant, so it is refused: limits and reports are only taken from a signed grant",
       );
     }
 

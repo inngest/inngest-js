@@ -96,7 +96,7 @@ export const endThread = (
   const settled = state.settled ?? 0;
   const waiting = state.log
     .filter((entry) => {
-      return entry.seq > settled;
+      return entry.seq > settled || state.owed?.includes(entry.seq);
     })
     .filter(awaitsResult);
 

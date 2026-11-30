@@ -83,11 +83,10 @@ export type TriggerEvent<TName extends string = string, TData = unknown> = {
 /**
  * What a thread is doing.
  *
- * - `running`: a run is live and a turn is in flight.
- * - `waiting`: a run is live and waiting for its next message.
+ * - `running`: a run is live.
  * - `idle`: no run is live (never started, or the last run ended).
  */
-export type ThreadStatus = "running" | "waiting" | "idle";
+export type ThreadStatus = "running" | "idle";
 
 /**
  * Options of `ask()`.
@@ -219,6 +218,12 @@ export function sendMessage<TOutput = unknown>(
     from?: object;
     sessions?: Record<string, string>;
     agents?: (id: string) => object;
+
+    /**
+     * Set when the result comes back to the sender's thread and nothing
+     * reads it here: no inbox is opened for it.
+     */
+    unread?: true;
   } = {},
 ): MessageCall<TOutput> {
   const meta = { sessions: extra.sessions ?? threadSessions(key) };
@@ -232,7 +237,7 @@ export function sendMessage<TOutput = unknown>(
 
   const n = nextCount(execution.instance, "message");
   const id = `msg:${execution.ctx.runId}.${n}`;
-  // A message from the thread that started an unattached child keeps the
+  // A message from the thread that started a child keeps the
   // child's grant alive for another 7 days.
   const self = execution.agent;
   const renew =
@@ -264,13 +269,15 @@ export function sendMessage<TOutput = unknown>(
   // `subscribe` only types once `inboxMiddleware()` is registered - true at
   // runtime (`createAgents` always adds it), but invisible to the ambient
   // `step` singleton's generic type. See `StepWithSubscribe`.
-  const answers = (step as StepWithSubscribe).subscribe(id, {
-    event: agentMessageResultEvent,
-    if: `async.data.id == ${JSON.stringify(id)}`,
-  });
+  const answers = extra.unread
+    ? undefined
+    : (step as StepWithSubscribe).subscribe(id, {
+        event: agentMessageResultEvent,
+        if: `async.data.id == ${JSON.stringify(id)}`,
+      });
   // Both ops are issued in this tick, the open first, so a message that
   // is never awaited is still sent.
-  const opened = inboxOpenedPromise(answers);
+  const opened = answers ? inboxOpenedPromise(answers) : undefined;
   const sent = step.sendEvent(`${id}:send`, event);
   const ready = Promise.all([opened, sent]);
   // How the run ended, once it is known: `result()` and `report()` read the
@@ -278,6 +285,12 @@ export function sendMessage<TOutput = unknown>(
   let ended: AgentMessageResultData | undefined;
   const completed = async (options?: ResultOptions) => {
     await ready;
+
+    if (!answers) {
+      throw new Error(
+        `The result of ${agent} (thread ${key}) comes back to this thread as a message, so it cannot be waited for here.`,
+      );
+    }
 
     if (!ended) {
       const got =

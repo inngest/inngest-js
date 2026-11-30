@@ -29,13 +29,13 @@ export const toolWording = {
     },
 
     /**
-     * For sandbox code, which has no inbox and waits with `agent_result`.
+     * For sandbox code, which has no inbox: the model hears from the agent.
      */
     codeDescription: {
       does: "Starts another agent on a new thread and returns at once with the thread's key. It does not wait.",
       use: "to hand off work that another agent does; `describe_agent` shows the input it takes",
       avoid:
-        "to get the agent's result: call `agent_result` with the thread key for that",
+        "to get the agent's result in this script: it reaches you later as a message, after the script has ended",
     },
     input: {
       address: "The agent's address, `app/agent`.",
@@ -47,8 +47,6 @@ export const toolWording = {
       reportSchema: "A JSON Schema of the report's data.",
       reportRequired:
         "Whether the agent must send this report before it finishes. Default true; set false for a report it may skip.",
-      attach:
-        "Whether the agent ends when your run ends. Default false: it carries on by itself, and tells you how it ended if your thread is still there.",
     },
   },
 
@@ -113,13 +111,6 @@ export const toolWording = {
     input: {
       to: "The ID of the question you are answering.",
       text: "Your answer.",
-    },
-  },
-
-  agent_result: {
-    description: {
-      does: "Waits for an agent this code started to finish and gives its outcome: `completed` with `output`, `failed` with `error`, or `stopped`.",
-      use: "once the code needs the agent's result",
     },
   },
 
@@ -253,12 +244,6 @@ export const refusalWording = {
     return `No question "${id}" is waiting for you. Answer a question by the ID it came with.`;
   },
 
-  /**
-   * `agent_result` was asked for a thread the script did not start.
-   */
-  notStartedByCode: (thread: string): string => {
-    return `This script did not start a thread "${thread}" with start_agent.`;
-  },
   noThreadToListen:
     "This run has no thread to ask, so it cannot watch for events.",
 };

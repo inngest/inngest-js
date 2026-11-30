@@ -6,6 +6,7 @@
 import { fingerprint, summarize } from "../../agent/recovery.ts";
 import {
   agentFinished,
+  awaitsResult,
   outcomeOfEnd,
   runStatusOf,
   type Starter,
@@ -106,6 +107,16 @@ export const settled = (
       ? []
       : [{ seq: entry.seq, from }];
   });
+  // A message a handle waits on has no result while the work is open: the
+  // run that closes it sends the result.
+  const held = state.log
+    .filter((entry) => {
+      return (
+        (entry.seq > before || owed.includes(entry.seq)) &&
+        entry.seq <= state.taken
+      );
+    })
+    .filter(awaitsResult);
   const notices = told.map(({ seq, from }) => {
     return {
       id: `finished-${run}-${seq}`,
@@ -124,11 +135,6 @@ export const settled = (
         // What the run owed its starter and never sent. A run that waits
         // has not had its last chance to send it.
         ...(outcome.outcome !== "waiting" && missingOf(from.reports, reported)),
-
-        // An attached child may have been stopped because its parent's run
-        // ended, which must not start the parent again.
-        ...(outcome.outcome === "stopped" &&
-          from.parent_run !== undefined && { quiet: true }),
       },
     };
   });
@@ -168,8 +174,8 @@ export const settled = (
       }),
       settled: state.taken,
       ...(outcome.outcome === "waiting" &&
-        told.length > 0 && {
-          owed: told.map(({ seq }) => {
+        told.length + held.length > 0 && {
+          owed: [...told, ...held].map(({ seq }) => {
             return seq;
           }),
         }),
@@ -228,11 +234,13 @@ export const runEnded = (
     },
     now,
   );
-  const { awaiting, ...kept } = step.state;
+  const { awaiting, open: _open, ...kept } = step.state;
+  const open = end.idle ? step.state.open : end.open;
 
   return {
     state: {
       ...kept,
+      ...(open && { open }),
       ...(awaiting !== undefined && awaiting !== end.run && { awaiting }),
       ended: [...(step.state.ended ?? []), end.run].slice(-endedKept),
     },

@@ -48,7 +48,6 @@ export {
   agentFinished,
   agentMessage,
   agentMessageResult,
-  agentParentEnded,
   agentQuestion,
 } from "../inbox/events.ts";
 
@@ -117,7 +116,6 @@ export type Starter = {
   via?: string;
   target?: string;
   thread?: string;
-  parent_run?: string;
   reports?: Record<string, { required?: boolean }>;
 };
 
@@ -140,6 +138,16 @@ export type ThreadListenData = AgentRouting & {
 /**
  * How a run that completed ended, as the last append of the run carries it.
  */
+/**
+ * What a thread's runs have left open: the threads a model started whose
+ * result is not in, by key, and the questions it asked that have no answer,
+ * as ID to text.
+ */
+export type ThreadOpen = {
+  agents?: string[];
+  questions?: Record<string, string>;
+};
+
 export type ThreadAppendEnd = {
   run: string;
   output?: unknown;
@@ -154,6 +162,12 @@ export type ThreadAppendEnd = {
    * started. Its starter hears that it waits, not that it finished.
    */
   waiting?: WaitingOn[];
+
+  /**
+   * The agents and questions behind `waiting`, for the thread to keep: the
+   * next run starts with them still open.
+   */
+  open?: ThreadOpen;
 
   /**
    * Every report type the run sent. The notes of them are not ordered
@@ -237,19 +251,10 @@ export const threadAppend = eventType("agent/thread.append", {
 });
 
 /**
- * What a thread sends its agent when the log holds something unread. A poke
- * starts a run, or wakes one that waits on its inbox.
+ * What a thread sends its agent when the log holds something unread and no
+ * run is live. A poke starts a run.
  */
 export const threadPoke = eventType("agent/thread.poke", {
-  schema: staticSchema<AgentRouting & { state?: ThreadState }>(),
-});
-
-/**
- * EXPERIMENTAL: what a thread sends while a run of its agent is live and the
- * log holds something unread. It never starts a run: it wakes one that waits
- * on its inbox, and carries the thread's state as a poke does.
- */
-export const threadNudge = eventType("agent/thread.nudge", {
   schema: staticSchema<AgentRouting & { state?: ThreadState }>(),
 });
 
@@ -710,8 +715,9 @@ export const runStatusOf = (outcome: ThreadOutcome["outcome"]): RunOutcome => {
  * - `taken`: the agent's runs have read up to here;
  * - `settled`: the senders of everything up to here have been told how the
  *   run that took it ended;
- * - `owed`: starts at or before `settled` whose starter was told the run
- *   waits, so it is told again when a later run ends.
+ * - `owed`: starts and awaited messages at or before `settled` whose sender
+ *   is still to hear how the work ends, because the run that took them left
+ *   something open.
  *
  * A thread exists once `first` is set. Before that only `early` may hold
  * anything.
@@ -740,10 +746,16 @@ export type ThreadState = {
 
   /**
    * The `seq` of each start whose starter was last told its run waits, and
-   * so is still owed how the work ends. Only set while the last settled
+   * of each message a handle waits on that has had no result yet. Only set while the last settled
    * outcome was `waiting`, and every `seq` in it is at or before `settled`.
    */
   owed?: number[];
+
+  /**
+   * What the last run that completed left open. A run starts with these
+   * still open, so a job that spans runs ends when the last one closes.
+   */
+  open?: ThreadOpen;
 
   /**
    * What reached a key `start()` made before its start did: inputs are not

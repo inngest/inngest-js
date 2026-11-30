@@ -57,7 +57,10 @@ export const runFinished = (
       : state.taken;
   const told = state.log
     .filter((entry) => {
-      return entry.seq > before && entry.seq <= taken;
+      return (
+        (entry.seq > before || state.owed?.includes(entry.seq)) &&
+        entry.seq <= taken
+      );
     })
     .filter(awaitsResult);
 
@@ -98,9 +101,10 @@ export const runFinished = (
 export const liveGiveUp = { ms: 5 * 60 * 1000 };
 
 /**
- * Offers what is unread to a run. A poke is skipped by the agent when a run
- * is live, and wakes one that waits on its inbox. The log is not offered
- * while a run's last append is waited for, until the timer gives up on it.
+ * Offers what is unread to a run. A run that is live reads the thread before
+ * each model call, and what it leaves unread starts the next run when it
+ * ends. The log is not offered while a run's last append is waited for,
+ * until the timer gives up on it.
  */
 export const offered = (
   state: ThreadState,
@@ -128,8 +132,8 @@ export const offered = (
         : { state: { ...state, live: now }, effects: [{ kind: "poke" }] };
     }
 
-    // A run is live: it is told, and nothing starts another.
-    return { state, effects: [{ kind: "nudge" }] };
+    // A run is live: nothing starts another.
+    return only(state);
   }
 
   return { state: { ...state, live: now }, effects: [{ kind: "poke" }] };

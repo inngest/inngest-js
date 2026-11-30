@@ -20,7 +20,6 @@ import { reportSenderProblem } from "../inbox/reports.ts";
 import { resentAs } from "../threads/thread.ts";
 import {
   attenuate,
-  lendDigest,
   messageGrantProblem,
   mintGrant,
   parentLine,
@@ -32,7 +31,6 @@ import {
   toWire,
   verifyGrant,
 } from "./grant.ts";
-import { lendOf, parentEndedCancel } from "./lending.ts";
 import {
   fullMac,
   relatedKey,
@@ -43,56 +41,6 @@ import {
 // One environment, one signing key: every app in it holds the same key.
 const envSigningKey =
   "signkey-prod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-describe("lending: agent/parent.ended cascade", () => {
-  // In cancelOn, `event` is the run's trigger and `async` the incoming
-  // cancel event. A field the trigger lacks turns `event.data.x == async.y`
-  // into `async.y == null`, which every real `agent/parent.ended` satisfies.
-  test("cancels only the children of the run that ended", () => {
-    expect(parentEndedCancel.if).toBe(
-      "async.data.run_id == event.data.from.parent_run",
-    );
-  });
-});
-
-describe("lending: replay", () => {
-  test("a lend is bound to its run, thread and app by the grant, and has no clock", () => {
-    const app = new Inngest({ id: "a", signingKey: envSigningKey });
-    const other = new Inngest({ id: "b", signingKey: envSigningKey });
-    const lent = { work: { id: "sbx", cwd: "/", code: true, tools: [] } };
-    const thread = "a/worker:runX.0.tag.a%2Fboss";
-    const grant = (run: string | undefined, over = thread) => {
-      return mintGrant(app, {
-        thread: over,
-        lines: [
-          "iss=a",
-          ...(run ? [`run=${run}`] : []),
-          `lend=${lendDigest(lent)}`,
-        ],
-      });
-    };
-    const start = { name: "agent/message", data: { from: { lent } } };
-
-    expect(lendOf(app, start, thread, grant("runX"))?.parentRun).toBe("runX");
-    expect(() => lendOf(app, start, thread, grant(undefined))).toThrow();
-    expect(() =>
-      lendOf(app, start, "a/worker:runX.1", grant("runX")),
-    ).toThrow();
-    expect(() =>
-      lendOf(
-        app,
-        {
-          name: "agent/message",
-          data: { from: { lent: { work: { id: "x" } } } },
-        },
-        thread,
-        grant("runX"),
-      ),
-    ).toThrow();
-    // A grant of another app of the environment lends nothing to this app.
-    expect(() => lendOf(other, start, thread, grant("runX"))).toThrow();
-  });
-});
 
 describe("discovery: announced cards", () => {
   const card = {
@@ -478,7 +426,7 @@ describe("grants", () => {
     ).toBeUndefined();
   });
 
-  test("an unattached child's grant ends after 7 days and its starter renews it", () => {
+  test("a child's grant ends after 7 days and its starter renews it", () => {
     const late = (at + 8 * 86400) * 1000;
     const message = (id: string, ts: number, renew?: object) => {
       return {
@@ -525,26 +473,6 @@ describe("grants", () => {
         boss,
       ),
     ).toContain("expired");
-    // An attached child has no end of its own: it ends with its parent's run.
-    expect(
-      messageGrantProblem(
-        appA,
-        {
-          id: "m4",
-          ts: late,
-          data: {
-            from: { kind: "agent", key: child },
-            "::agents": proofOf(
-              appA,
-              mintGrant(appA, { thread: child, lines: ["iss=a", "run=run1"] }),
-              "m4",
-              boss,
-            ),
-          },
-        },
-        boss,
-      ),
-    ).toBeUndefined();
   });
 });
 

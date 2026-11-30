@@ -29,7 +29,6 @@ describe("messaging types", () => {
               expectTypeOf(call.call.input).toEqualTypeOf<{
                 address: string;
                 input?: Json;
-                attach?: boolean;
               }>();
               expectTypeOf(call.output).toEqualTypeOf<{ thread: string }>();
             }

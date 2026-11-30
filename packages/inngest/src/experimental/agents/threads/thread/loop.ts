@@ -25,7 +25,6 @@ import {
   threadEnd,
   threadGone,
   threadListen,
-  threadNudge,
   threadPoke,
 } from "../contract.ts";
 import type { ThreadListen } from "../thread.ts";
@@ -247,14 +246,6 @@ export const createThreadLoop = (
                 name: threadPoke.name,
                 // The poke carries the thread as it now stands: a run reads
                 // nothing else.
-                data: { agent: ref, thread: input.key, state: held },
-              });
-              break;
-            }
-
-            case "nudge": {
-              await step.sendEvent(stepIds.nudge, {
-                name: threadNudge.name,
                 data: { agent: ref, thread: input.key, state: held },
               });
               break;
