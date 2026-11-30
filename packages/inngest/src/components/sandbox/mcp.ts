@@ -13,7 +13,6 @@
  */
 
 import { traceWarning } from "../../experimental/agents/agent/traceWarning.ts";
-import { currentThreadKey } from "../../experimental/agents/kv/kv.ts";
 import { durationToMs } from "../../helpers/duration.ts";
 import { version } from "../../version.ts";
 import { getAsyncCtxSync } from "../execution/als.ts";
@@ -270,7 +269,7 @@ const currentRunContext = (): RunContext => {
   const { event, runId } = execution.ctx;
   // The run's own logger, so the warning shows with the run.
   const { logger } = execution.ctx as { logger?: RunContext["logger"] };
-  const threadKey = currentThreadKey();
+  const threadKey = execution.agent?.thread;
 
   return {
     logger,

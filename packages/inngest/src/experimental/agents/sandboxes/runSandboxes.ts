@@ -4,14 +4,11 @@
  * by the thread, and closed together when the body is done.
  */
 
-import type { createDefer } from "../../../components/DeferredFunction.ts";
 import type { Inngest } from "../../../components/Inngest.ts";
 import type { step } from "../../../components/InngestStepTools.ts";
 import type { Logger } from "../../../middleware/logger.ts";
-import type { Context } from "../../../types.ts";
 import type { RunFieldContext } from "../agent/runField.ts";
 import type { AgentFunctionConfig } from "../agent/types.ts";
-import type { Kv } from "../kv/kv.ts";
 import type { Skill } from "../skills/skills.ts";
 import type { TriggerEvent } from "../threads/thread.ts";
 import {
@@ -21,7 +18,11 @@ import {
   type SandboxRuntime,
   stepSandboxes,
 } from "./defs.ts";
-import { threadSandboxOwner } from "./threadSandboxes.ts";
+import {
+  loopSandboxOwner,
+  type ThreadSandboxChange,
+  type ThreadSandboxRecord,
+} from "./threadSandboxes.ts";
 
 /**
  * Opens the sandboxes of an agent for one run, and gives back the function that
@@ -34,11 +35,22 @@ export const openRunSandboxes = async (options: {
   context: RunFieldContext<TriggerEvent>;
   thread: string;
   runId: string;
-  store: Kv;
   step: typeof step;
   logger: Logger;
-  defer: Context.Any["defer"];
-  cleanup: ReturnType<typeof createDefer>;
+
+  /**
+   * What the thread keeps of its sandboxes, as the run's first read found it.
+   */
+  held: Record<string, ThreadSandboxRecord>;
+
+  /**
+   * Sends a change of a sandbox's record to the thread.
+   */
+  write: (
+    id: string,
+    name: string,
+    change: ThreadSandboxChange,
+  ) => Promise<void>;
 
   /**
    * The run's skills; their files go to the first sandbox the model can use.
@@ -51,8 +63,7 @@ export const openRunSandboxes = async (options: {
    */
   lent?: Record<string, LentMachine>;
 }) => {
-  const { config, client, ref, thread, runId, store, logger, defer, cleanup } =
-    options;
+  const { config } = options;
   const context = options.context;
   const step = options.step;
 
@@ -68,37 +79,20 @@ export const openRunSandboxes = async (options: {
             run: (id, fn) => {
               return step.run(id, fn) as ReturnType<typeof fn>;
             },
-            // A run that ends without closing a sandbox (cancelled, or failed
-            // for good) still has it destroyed. A defer ID is used once per
-            // run, so a recycled sandbox's cleanup has its own.
-            guard: (name, sandbox, epoch) => {
-              const suffix = epoch > 0 ? `:g${epoch}` : "";
-
-              return defer(`${name}:run:cleanup${suffix}`, {
-                function: cleanup,
-                data: { runId, sandbox: { name, sandboxId: sandbox.id } },
-              });
-            },
           },
-          threadSandboxOwner({
-            client: client as unknown as Parameters<
-              typeof threadSandboxOwner
+          loopSandboxOwner({
+            client: options.client as unknown as Parameters<
+              typeof loopSandboxOwner
             >[0]["client"],
-            ref,
-            thread: thread,
-            runId,
-            scope: store.thread,
+            ref: options.ref,
+            thread: options.thread,
+            held: options.held,
+            write: options.write,
             warn: (data, message) => {
-              logger.warn(data, message);
+              options.logger.warn(data, message);
             },
             run: (id, fn) => {
               return step.run(id, fn) as ReturnType<typeof fn>;
-            },
-            defer: (id, sandbox) => {
-              return defer(id, {
-                function: cleanup,
-                data: { runId, thread: thread, sandbox },
-              });
             },
           }),
           undefined,
