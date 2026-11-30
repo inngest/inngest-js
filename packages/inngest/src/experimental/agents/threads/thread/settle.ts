@@ -135,6 +135,10 @@ export const settled = (
         // What the run owed its starter and never sent. A run that waits
         // has not had its last chance to send it.
         ...(outcome.outcome !== "waiting" && missingOf(from.reports, reported)),
+
+        // A run that ended to wait gives its starter nothing to act on: the
+        // starter reads this when it next runs, and it starts no run.
+        ...(outcome.outcome === "waiting" && { quiet: true }),
       },
     };
   });
@@ -173,6 +177,13 @@ export const settled = (
         },
       }),
       settled: state.taken,
+
+      // A run that left work open has not ended its job: what it reported
+      // still counts when a later run ends it.
+      ...(outcome.outcome === "waiting" &&
+        reported.length > 0 && {
+          reported: { [run]: [...new Set(reported)] },
+        }),
       ...(outcome.outcome === "waiting" &&
         told.length + held.length > 0 && {
           owed: [...told, ...held].map(({ seq }) => {

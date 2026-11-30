@@ -815,9 +815,9 @@ export type ThreadState = {
   sandboxes?: Record<string, ThreadSandboxRecord>;
 
   /**
-   * The report types a run has sent, by run, until the run ends. Cleared
-   * whenever any run's ending is settled, and never added to for a run that
-   * is `last` or in `ended`.
+   * The report types a job's runs have sent, by run. Kept while a run ends
+   * with work still open, cleared when a run's ending is settled otherwise,
+   * and never added to for a run that is `last` or in `ended`.
    */
   reported?: Record<string, string[]>;
 

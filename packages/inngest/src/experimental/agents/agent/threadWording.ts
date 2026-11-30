@@ -288,7 +288,7 @@ export const noticeWording = {
       return ` It never sent the report${plural(missing)} it owed: ${missing.join(", ")}.`;
     },
     sent: (reported: readonly unknown[]): string => {
-      return ` It sent the report${plural(reported)} ${reported.join(", ")}.`;
+      return ` It sent the report${plural(reported)} ${reported.join(", ")}, which you have already read. If this adds nothing to what you last said, do not say it again: end your turn with no text.`;
     },
 
     /**
