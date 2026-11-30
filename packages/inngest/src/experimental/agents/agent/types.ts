@@ -21,7 +21,6 @@ import type {
   EventIs,
   EventShape,
 } from "../../../components/triggers/typeHelpers.ts";
-import type { DurationInput } from "../../../helpers/duration.ts";
 import type {
   ApplyAllMiddlewareCtxExtensions,
   ApplyAllMiddlewareGroupExtensions,
@@ -38,6 +37,10 @@ import type {
   AgentFinishedData,
   AgentMessageData,
   AgentQuestionData,
+  agentAnswer,
+  agentFinished,
+  agentMessage,
+  agentQuestion,
 } from "../inbox/events.ts";
 import type { AgentReportLine } from "../inbox/reports.ts";
 import type { Sender } from "../inbox/sender.ts";
@@ -220,6 +223,14 @@ export interface AgentFunctionConfig<
   id: string;
 
   /**
+   * EXPERIMENTAL, for tests: a run of an agent with no handler of its own
+   * makes one model call of a job and a later run carries the job on. By
+   * default a run carries a job to its end, and reads what arrives mid-job
+   * between model calls.
+   */
+  "~oneTurnPerRun"?: boolean;
+
+  /**
    * What the agent publishes about itself for discovery: `description`,
    * `tags`, `share` (`"private"` by default, only agents of its own app; `"team"`, the
    * whole environment), `owner`, `effects` (`"read"`, `"write"` or
@@ -380,16 +391,18 @@ export interface AgentFunctionConfig<
     | AgentLoop;
 
   /**
-   * Event sources that reach a live run of the thread they map to and never
-   * start one, and read through the one `inbox`.
-   * `triggers` still starts and wakes runs. Each source maps its own events to the
+   * Event sources a thread watches once it exists, read through the one
+   * `inbox`. A source event never makes a thread: `triggers` does that. On a
+   * thread with no live run it starts one, like any other arrival. Each source maps its own events to the
    * thread key with its `thread` expression. A source written as just an event
    * type or name (`inbox: [ciPassed]`) is placed by the agent's own `thread`;
    * an agent with no `thread` can't have one.
    */
-  inbox?: AgentTypesOf<TTypes>["sources"] extends readonly InboxSourceInput[]
-    ? AgentTypesOf<TTypes>["sources"]
-    : readonly InboxSourceInput[];
+  inbox?:
+    | (AgentTypesOf<TTypes>["sources"] extends readonly InboxSourceInput[]
+        ? AgentTypesOf<TTypes>["sources"]
+        : readonly InboxSourceInput[])
+    | InboxSourcesFn;
 
   /**
    * EXPERIMENTAL: the events the model may ask its thread to watch with the
@@ -471,12 +484,12 @@ export interface AgentFunctionConfig<
 }
 
 /**
- * An event source for an agent's inbox. Its events reach the run of the thread
- * they map to while it is live, and never start one. `thread` is an expression
- * over `event` (the arriving event) that gives the thread key. `if` is written
- * like the `if` of `step.subscribe()`: `async` is the arriving event and
- * `event` is the event that started the run, so `async.data.pr == event.data.pr`
- * ties a source to the trigger. At least one is required.
+ * An event source for an agent's inbox. Its events reach the thread they map
+ * to once that thread exists, and start a run there if none is live. `thread`
+ * is an expression over `event` (the arriving event) that gives the thread
+ * key. `if` filters further and reads the arriving event as `async`; there is
+ * no trigger event for it to compare against. At least one is required, and a
+ * source with only an `if` reaches every thread of the agent.
  */
 export type InboxSource = {
   /**
@@ -484,6 +497,36 @@ export type InboxSource = {
    */
   event: string | EventTypeWithAnySchema<string>;
 } & ({ thread: string; if?: string } | { if: string; thread?: string });
+
+/**
+ * An `inbox` written as a function: what a thread watches, worked out from the
+ * thread's key and the first event to arrive on it (a trigger, a message, a
+ * cron tick). It gives each event to watch with an `if` over the arriving
+ * event (`async`), so the key or anything from that first event goes into the
+ * `if` as a literal. It is called on every run of the thread and must give the
+ * same answer for the same input.
+ */
+export type InboxSourcesFn = (thread: {
+  /**
+   * The thread's key.
+   */
+  thread: string;
+
+  /**
+   * The first event to arrive on the thread.
+   */
+  event: { name: string; data?: unknown };
+}) => readonly {
+  /**
+   * The event: a name or an `eventType()`.
+   */
+  event: string | EventTypeWithAnySchema<string>;
+
+  /**
+   * Which of those events, as an expression over `async`.
+   */
+  if?: string;
+}[];
 
 /**
  * What an `inbox` takes for a source: an `InboxSource`, or just the event (a
@@ -557,35 +600,6 @@ export interface StartOptions extends LendOptions {
 }
 
 /**
- * What a thread keeps for your code, as `kv.thread`. A shape users recognise
- * over a log they do not need to see - not a store, and nothing here reaches
- * one.
- */
-export interface AgentThreadKeys {
-  /**
-   * Reads a key from the state this run already holds. Local: no round trip
-   * and no step.
-   */
-  get<T = unknown>(key: string): Promise<T | undefined>;
-
-  /**
-   * Sends the thread one write. One event, one step, no wait: the thread is
-   * the only writer and applies it in the one order it has.
-   */
-  set(key: string, value: Json): Promise<void>;
-
-  /**
-   * Sends the thread a write that drops a key.
-   */
-  delete(key: string): Promise<void>;
-
-  /**
-   * Every key this run holds.
-   */
-  all(): Promise<Record<string, unknown>>;
-}
-
-/**
  * The handle to a run's own thread.
  */
 export interface AgentThread {
@@ -639,6 +653,14 @@ export interface AgentThread {
   ): Promise<boolean>;
 
   /**
+   * EXPERIMENTAL: ends this thread for good once this run ends. The run's
+   * output still reaches whoever waits for it. Then the thread's history and
+   * state are deleted, its sandboxes destroyed, and the threads it started
+   * end with it.
+   */
+  end(): void;
+
+  /**
    * EXPERIMENTAL: sends a typed report to the destinations the run's starter
    * listed for its type (every one whose `if` passes). The type is an
    * ordinary `eventType()`. The data is checked against its schema first and a
@@ -686,20 +708,6 @@ export interface AgentBodyFields<TTypes extends AgentTypes = AgentTypes> {
    * The handle to this run's own thread.
    */
   thread: AgentThread;
-
-  /**
-   * EXPERIMENTAL: what this thread keeps, in a shape you already know. It is
-   * **not** a key-value store and there is no store behind it: `get` reads the
-   * state the run already holds, obtained when it started and kept current by
-   * what the thread forwards, so it is local and costs no round trip; `set`
-   * sends the thread one write, which is one step and no wait.
-   *
-   * ```ts
-   * await kv.thread.set("stage", "triage");
-   * const stage = await kv.thread.get("stage");
-   * ```
-   */
-  kv: { thread: AgentThreadKeys };
 
   /**
    * How many agents deep this run is when another agent started it: 1 for
@@ -935,8 +943,8 @@ export type AgentMessageOf<TTypes extends AgentTypes> = AgentMessage<
 export type AgentMessage<TEvent = TriggerEvent, TSources = undefined> =
   | TriggerMessage<TEvent>
   | SourceMessages<TSources>
-  | (MessageOf<AgentMessageData, "agent/message"> & FromSender)
-  | (MessageOf<AgentQuestionData, "agent/question"> &
+  | (MessageOf<AgentMessageData, typeof agentMessage.name> & FromSender)
+  | (MessageOf<AgentQuestionData, typeof agentQuestion.name> &
       FromSender & {
         /**
          * Answers the question: with text, or with `{ outcome: "refused" }`. Only
@@ -944,8 +952,8 @@ export type AgentMessage<TEvent = TriggerEvent, TSources = undefined> =
          */
         reply(answer: string | { outcome: "refused" }): Promise<void>;
       })
-  | (MessageOf<AgentAnswerData, "agent/answer"> & FromSender)
-  | (MessageOf<AgentFinishedData, "agent/finished"> & FromSender);
+  | (MessageOf<AgentAnswerData, typeof agentAnswer.name> & FromSender)
+  | (MessageOf<AgentFinishedData, typeof agentFinished.name> & FromSender);
 
 /**
  * `step`, widened with `subscribe`. `subscribe` only types on `step` once
@@ -1046,32 +1054,10 @@ export interface AgentFunction<TOutput = unknown, TInput = Json> {
   fn: InngestFunction.Any;
 
   /**
-   * Runs after every run of `fn` ends, whichever way, and removes the run's
-   * run-scoped KV keys.
+   * The thread's loop: one per agent, keyed by the thread. It keeps the log
+   * and pokes `fn` when something in it is unread.
    */
-  cleanup: InngestFunction.Any;
-
-  /**
-   * Runs when the executor reports that a run of `fn` ended, whichever way,
-   * and writes the thread's `lastRun`. It also reports a
-   * failure and resends the turn.
-   */
-  finished: InngestFunction.Any;
-
-  /**
-   * The supervisor of the agent's threads: one live run per thread, keyed on
-   * the thread alone, which does nothing but keep that key and invoke the
-   * holder. It never ends between two holders, so an arrival cannot start a
-   * second, empty thread while state moves from one to the next.
-   */
-  threadRun: InngestFunction.Any;
-
-  /**
-   * The holder of a thread: long-lived, invoked by the supervisor, the only
-   * writer to the thread's state and the holder of every subscription and the
-   * log. Runs of `fn` are short-lived and many; this is the long-lived one.
-   */
-  threadHolder: InngestFunction.Any;
+  threadLoop: InngestFunction.Any;
 
   /**
    * The agent's address, `"<appId>/<functionId>"`.

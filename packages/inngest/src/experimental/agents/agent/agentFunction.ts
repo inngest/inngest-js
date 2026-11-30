@@ -18,7 +18,6 @@
  */
 
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import { createDefer } from "../../../components/DeferredFunction.ts";
 import {
   type AgentBridge,
   getAsyncCtxSync,
@@ -28,14 +27,10 @@ import {
   type Inngest,
   internalLoggerSymbol,
 } from "../../../components/Inngest.ts";
-import { internalQuietOptimizeParallelism } from "../../../components/InngestFunction.ts";
-import { step } from "../../../components/InngestStepTools.ts";
-import {
-  type Inbox,
-  inboxOpenedPromise,
-  type UntypedInboxMessage,
+import type {
+  ReadTimeout,
+  UntypedInboxMessage,
 } from "../../../components/inbox/Inbox.ts";
-import { InboxMiddleware } from "../../../components/inbox/middleware.ts";
 import { NonRetriableError } from "../../../components/NonRetriableError.ts";
 import type { SourceLocation } from "../../../components/sandbox/callSite.ts";
 import {
@@ -47,7 +42,6 @@ import {
 import { addEventIs } from "../../../components/triggers/triggers.ts";
 import { internalEvents } from "../../../helpers/consts.ts";
 import type { Logger } from "../../../middleware/logger.ts";
-import { compileKey, toAsync } from "../cel.ts";
 import { cardToolsOf } from "../discovery/cardTools.ts";
 import {
   cardOf,
@@ -56,35 +50,25 @@ import {
 } from "../discovery/discovery.ts";
 import { sharedToolsFor } from "../discovery/sharedTools.ts";
 import { answerQuestion } from "../inbox/answer.ts";
-import { agentMessage, type SenderData } from "../inbox/events.ts";
+import {
+  type AgentQuestionData,
+  agentMessage,
+  type SenderData,
+} from "../inbox/events.ts";
 import { QuestionBook } from "../inbox/questionBook.ts";
 import {
   codeReportTool,
-  flushOwes,
   handleAddressKey,
   isReportMessage,
-  owesRecord,
   type ReportBook,
+  reportDataProblem,
   reportSenderProblem,
   reportsOf,
   reportTool,
   sendReport,
 } from "../inbox/reports.ts";
 import { senderFrom } from "../inbox/sender.ts";
-import {
-  eventNameOf,
-  inboxFilter,
-  inflightOf,
-  isOwnEvent,
-  missingThreadFilter,
-  ownInboxFilter,
-  quote,
-  type RawEvent,
-  resentAs,
-  threadInbox,
-} from "../inbox/threadInbox.ts";
 import type { Json } from "../json.ts";
-import { kv } from "../kv/kv.ts";
 import {
   type AgentHandlerLoop,
   type AgentLoop,
@@ -93,22 +77,12 @@ import {
   addTools,
   buildHandlerLoop,
   isAgentModel,
+  type Remembered,
+  type RememberedTurn,
 } from "../loop/loop.ts";
 import { createAgentScore } from "../loop/scores.ts";
-import {
-  agentSandbox,
-  type LentMachine,
-  openSandboxes,
-  resolveSandboxes,
-  sandboxTools,
-  stepSandboxes,
-} from "../sandboxes/defs.ts";
+import { agentSandbox, sandboxTools } from "../sandboxes/defs.ts";
 import { openRunSandboxes } from "../sandboxes/runSandboxes.ts";
-import {
-  cleanupThreadSandbox,
-  type ThreadSandboxCleanup,
-  threadSandboxOwner,
-} from "../sandboxes/threadSandboxes.ts";
 import {
   collectSkills,
   createSkillTools,
@@ -117,44 +91,41 @@ import {
   skillsPrompt,
 } from "../skills/skills.ts";
 import {
+  agentAnswer,
+  answerReOf,
+  finishedOutcomeOf,
+  pokedStateOf,
+  pokedThreadOf,
+  type ThreadEntry,
+  type ThreadState,
+  threadContinueEntry,
+  threadListen,
+  threadNudge,
+  threadPoke,
+  threadTurnEntry,
+} from "../threads/contract.ts";
+import {
   agentFinishedEvent,
   agentMessageEvent,
   agentQuestionEvent,
-  type ThreadRecord,
+  noteWakingEvent,
+  ownEvents,
+  quote,
+  resentAs,
+  reservedListenEvent,
+  type ThreadListen,
   threadHandle,
   threadSessions,
 } from "../threads/thread.ts";
 import {
-  atPosition,
-  entryAsMessage,
-  forwardedEntries,
-  obtainThreadState,
-  positionOf,
-  threadKeysFor,
-} from "../threads/threadClient.ts";
+  pulledInbox,
+  pullThreadPast,
+  unreadOf,
+} from "../threads/threadLoop.ts";
 import {
-  reservedListenEvent,
-  type ThreadForwardData,
-  threadForward,
-  threadSubscriptionFilter,
-  threadTriggerFilter,
-} from "../threads/threadProtocol.ts";
-import { createThreadFunctions } from "../threads/threadRun.ts";
-import {
-  markThreadIdle,
-  readLastRun,
-  recordEnd,
-  runScore,
-  threadRecorder,
-} from "../threads/threadState.ts";
-import {
-  compileTriggers,
-  dataProblem,
   schemaProblem,
-  singletonKey,
   type ThreadTriggerEvent,
 } from "../threads/threadTrigger.ts";
-import { wakingEvent } from "../threads/wakingEvent.ts";
 import {
   agentToolsFor,
   codeAgentTools,
@@ -163,7 +134,6 @@ import {
   replyTool,
   waitTool,
 } from "./agentTools.ts";
-import { createCleanupFunction, createFinishedFunction } from "./auxiliary.ts";
 import {
   type BriefingParty,
   briefingParts,
@@ -171,7 +141,7 @@ import {
   registerBriefingFacts,
   toolFacts,
 } from "./briefing.ts";
-import { childWait, openChildren, settleChild } from "./children.ts";
+import { openChildren, settleChild } from "./children.ts";
 import { nextCount } from "./executionCounter.ts";
 import {
   messageGrantProblem,
@@ -180,16 +150,16 @@ import {
   registerGrant,
   renewalOfExecution,
   renewedUntil,
+  startedBy,
   startGrantOf,
 } from "./grant.ts";
+import { lentEndedNote } from "./lending.ts";
 import {
-  lendIsOpen,
-  lendOf,
-  lentEndedNote,
-  lentToolNames,
-  parentEndedCancel,
-} from "./lending.ts";
-import { narrowInherited, narrowLimits, registerLimits } from "./limits.ts";
+  type EffectiveLimits,
+  narrowInherited,
+  narrowLimits,
+  registerLimits,
+} from "./limits.ts";
 import {
   type CompiledListenSource,
   compileListenSources,
@@ -197,18 +167,23 @@ import {
   listenFilter,
 } from "./listenSources.ts";
 import { createLoopWiring } from "./loopWiring.ts";
-import { functionOptions } from "./options.ts";
-import { finishedOf } from "./recovery.ts";
+import type { LastRun } from "./recovery.ts";
 import { starterOfKey, taggedKeyAddress } from "./relations.ts";
+import { type AwaitedMessage, runToItsEnd } from "./run/closing.ts";
+import { defaultModelBody } from "./run/defaultBody.ts";
+import { createThreadWriter } from "./run/threadWriter.ts";
+import {
+  createAgentThread,
+  passInvocation,
+  runFunctionOptions,
+} from "./run/trigger.ts";
 import {
   createRunFields,
   type RunField,
   type RunFieldContext,
   type RunFields,
-  resolveRunField,
 } from "./runField.ts";
 import { senderOf } from "./sender.ts";
-import { startData, startInflight, triggerOf } from "./startEvent.ts";
 import { invokeDepthOf, startThread } from "./startThread.ts";
 import { traceWarning } from "./traceWarning.ts";
 import type {
@@ -217,8 +192,6 @@ import type {
   AgentFunction,
   AgentFunctionConfig,
   AgentMessage,
-  InboxSource,
-  StepWithSubscribe,
 } from "./types.ts";
 
 /**
@@ -228,38 +201,33 @@ import type {
 const freshWarned = new Set<string>();
 
 /**
- * The handler of an agent with a `model` and no handler of its own: each batch
- * goes to the model through the loop, and the final answer is the run's
- * output. The run is short-lived: it ends once the inbox is empty, and the
- * thread starts a new one when it next sees input.
+ * The entries whose drop was already logged, so a replay does not log it again.
  */
-const defaultModelBody: AgentBody<{ model: AgentModel }> = async ({
-  inbox,
-  loop,
-}) => {
-  let answer: unknown;
+const dropWarned = new Set<string>();
 
-  for await (const batch of inbox.batches()) {
-    const result = await loop(batch);
+const rememberedWith = (
+  known: Remembered | undefined,
+  turn: RememberedTurn,
+): Remembered => {
+  const compaction = turn.compaction ?? known?.compaction;
 
-    answer = result.text;
-  }
+  return {
+    history: turn.replace
+      ? turn.messages
+      : [...(known?.history ?? []), ...turn.messages],
+    ...(compaction && { compaction }),
+  };
+};
 
-  // A run opened through a handle waits for the children it started, up to a
-  // bound. When the bound is reached with some still running, the model gets
-  // one last turn that names them, and its answer is the run's output.
-  const execution = getAsyncCtxSync()?.execution;
-  const running = execution ? openChildren(execution.instance) : [];
-
-  if (execution?.agentBridge?.handleOpened && running.length > 0) {
-    const result = await loop(
-      `These agents are still running, so their results are not in yet: ${running.join(", ")}. Answer with what you have and say which agents are still running.`,
-    );
-
-    answer = result.text;
-  }
-
-  return answer;
+/**
+ * What a thread's log remembers of the agent's talk with its model.
+ */
+const rememberedIn = (log: ThreadEntry[]): Remembered | undefined => {
+  return log.reduce<Remembered | undefined>((known, entry) => {
+    return entry.own && entry.name === threadTurnEntry
+      ? rememberedWith(known, entry.data as RememberedTurn)
+      : known;
+  }, undefined);
 };
 
 /**
@@ -434,8 +402,20 @@ const createHandlerLoop = async (options: {
   }) as unknown as AgentHandlerLoop;
 };
 
-// The SDK's own marker for the option: no deprecation warning for agents.
-const quietOptimizeParallelism = { [internalQuietOptimizeParallelism]: true };
+/**
+ * What a run is told of its thread's earlier runs, read with its first read.
+ */
+type ThreadBefore = {
+  last?: LastRun;
+  usage?: { input: number; output: number };
+  inherited?: EffectiveLimits;
+  sandboxes?: ThreadState["sandboxes"];
+};
+
+/**
+ * Names this process, so a run can tell when it continued in another.
+ */
+const processId = Math.random().toString(36).slice(2);
 
 /**
  * Defines an agent function. Use `createAgents(client).agent()`.
@@ -482,103 +462,27 @@ export function createAgentFunction(
     config.listen as readonly ListenSource[] | undefined,
   );
 
-  // A source written as just an event is placed by the agent's `thread`.
-  const inboxSources = (config.inbox ?? []).map((source): InboxSource => {
-    if (typeof source !== "string" && "event" in source) {
-      return source as InboxSource;
-    }
-
-    if (!config.thread) {
-      throw new Error(
-        `Agent "${config.id}" has an inbox source (${eventNameOf(source)}) with no \`thread\` or \`if\` of its own and no agent-level \`thread\` to place it: set \`thread\` on the agent or on the source`,
-      );
-    }
-
-    return { event: source, thread: config.thread };
-  });
   const body: AgentBody<{ model: AgentModel }> =
     bodyOrDefault ?? (config.model ? defaultModelBody : async () => undefined);
   const ref = `${client.id}/${config.id}`;
-  const triggers = compileTriggers(config.id, config);
-  const threadExpression = singletonKey(triggers);
-
-  // Thread state comes from the thread's holder: every function that touches
-  // it obtains the thread's own handle first, and then `kv.thread` reads what
-  // the run already has and writes by sending the thread an event.
-  const store = kv;
-  const cleanup = createCleanupFunction(client, config, ref, store);
-  const finished = createFinishedFunction(client, config, ref, store, triggers);
+  const { triggers, threadLoop, ownIdle } = createAgentThread(
+    client,
+    config,
+    ref,
+  );
 
   const fn = client.createFunction(
-    {
-      ...functionOptions(config),
-      id: config.id,
-
-      // `step.subscribe()` below only types once `inboxMiddleware()` is in
-      // this function's `middleware`. `createAgents` also registers it on
-      // the client itself (for every function's runtime, including ones
-      // the caller added later), but that mutation happens after this call
-      // is type-checked, so it has to be named here too for `step` to type
-      // `subscribe` in this handler.
-      middleware: [InboxMiddleware, ...(config.middleware ?? [])],
-
-      // A child started attached ends with its parent's run.
-      cancelOn: [...(config.cancelOn ?? []), parentEndedCancel],
-
-      // An agent's reads wake it as soon as a message lands, and a reader left
-      // waiting beside its work never holds the run back.
-      optimizeParallelism: false,
-      ...(quietOptimizeParallelism as object),
-      triggers: [
-        // Only what the thread does not subscribe to starts a run directly: a
-        // cron tick and an invoke. Everything else - the agent layer's own
-        // events and every trigger a live run listens for - reaches the
-        // thread first, and the thread's forward below is what starts the
-        // run, carrying the thread's state. A run those events started
-        // directly had to ask the thread for its state while the thread run
-        // the same event started was still on its way up, and an ask that
-        // went unanswered left the run working from an empty thread.
-        ...triggers
-          .filter((trigger) => {
-            return !trigger.listen;
-          })
-          .map((trigger) => {
-            return trigger.fnTrigger;
-          }),
-
-        // What the thread run forwards. Under the thread's singleton in
-        // `skip` mode it either starts a run, carrying the batch, or is
-        // skipped and reaches the live run through its inbox; lost at that
-        // boundary it leaves the agent late rather than wrong, because the
-        // thread still holds the entries and the next read hands them back.
-        { event: threadForward.name, if: threadTriggerFilter(ref) },
-      ],
-      singleton: { key: threadExpression, mode: "skip" },
-    },
+    runFunctionOptions(config, ref),
     async (ctx) => {
-      const { event, step, defer, runId, logger } = ctx;
+      const { event, step, runId, logger } = ctx;
       const { events: _events, ...functionContext } = ctx;
 
-      // The thread a run belongs to comes from its trigger: a message names it,
-      // any other trigger event gives it by the expression of its trigger.
-      const found = triggers.find((t) => {
-        return t.event === event.name;
-      });
-      const data = startData(ref, found, event);
-
-      // A message names its thread, and the thread's key can carry tags that
-      // prove relations (parent, child, peer). A key a start made for another
-      // agent is not this agent's thread: running under it would borrow its
-      // reach.
-      if (!found) {
-        const owner = taggedKeyAddress(data.thread);
-
-        if (owner !== undefined && owner !== ref) {
-          throw new NonRetriableError(
-            `The thread ${data.thread} belongs to ${owner}, not to ${ref}`,
-          );
-        }
+      if (event.name === internalEvents.FunctionInvoked) {
+        return passInvocation(client, config, ref, triggers, event);
       }
+
+      const threadKey = pokedThreadOf(event.data);
+
       // Read by `agent.loop()` once the body's inbox exists.
       const questions = new QuestionBook();
       const bridge: AgentBridge = {
@@ -586,223 +490,300 @@ export function createAgentFunction(
         codeTools: codeAgentTools(config.discovery),
       };
 
-      // Run-scoped KV keys end with the run, whichever way it ends, and the
-      // thread is marked idle.
-      defer("kv-cleanup", {
-        function: cleanup,
-        data: { runId, thread: data.thread },
-      });
+      const thread = threadHandle(client, ref, threadKey);
 
-      const thread = threadHandle(client, ref, data.thread);
-
-      // The KV scopes of the thread and session come from the trigger, which
-      // for an event of `triggers` does not carry them: the whole run reads them
-      // from here.
       async function main() {
-        // Opened before anything else the run does, the thread start included
-        // (on the ledger that is a subscription, a read and a write, which can
-        // take a second or more). A message that arrives before this op matches
-        // no inbox, and the thread's singleton skips it as a trigger, so it is
-        // lost: the gap is kept to the run's first request. Everything the
-        // sources need is known from the trigger. The open is awaited here so
-        // the thread start does not share a request with it.
-        // Closed when the run's work is done, whichever way it ends. That only
-        // ends the inbox.
-        // ONE RESOLVER PER EVENT. This is the run's inbox and its one source is
-        // the thread's forwards; the thread run holds every other subscription
-        // - the agent layer's own events, the agent's triggers, each `inbox`
-        // source, and every listen asked for at runtime - and forwards what
-        // arrives here as one event per batch.
-        //
-        // The rule is that an agent run never subscribes to anything its
-        // thread subscribes to, which is not quite the same as holding exactly
-        // one subscription. A run that awaits a child's `result()` opens an
-        // inbox of its own for `agent/message.result` (see `threads/thread.ts`),
-        // and that is allowed: the thread neither subscribes to that event nor
-        // forwards it, so no event has two resolvers. Routing results through
-        // the thread instead would make `result()` depend on the thread
-        // forwarding them, for no safety gain, and would put
-        // code-waits-for-a-child traffic through the conversation's log.
-        //
-        // What the rule prevents: two subscriptions that match the SAME
-        // arriving event each save it, only the drained one is read, and the
-        // message is lost with no duplicate and no error anywhere. An
-        // arbitrary survivor and silent loss is the signature, and no type
-        // checker will ever catch it. So anything else this run needs from its
-        // thread is a request/response or a write, never a subscription on an
-        // event the thread already takes.
-        //
-        // The requirement this places on the primitive: `step.subscribe` must
-        // hand over everything that matched while the subscription was open,
-        // whether or not a read was outstanding when it arrived. Without that,
-        // the thread's log is not authoritative and "late, not wrong" becomes
-        // "wrong", silently, for every agent.
-        await using subscription = step.subscribe("inbox", [
-          {
-            event: threadForward.name,
-            if: threadSubscriptionFilter(ref, data.thread),
-          },
-        ]);
+        const execution = getAsyncCtxSync()?.execution;
+        const instance = execution?.instance;
 
-        await inboxOpenedPromise(subscription);
-
-        // The thread's state, obtained with the request for it: the wait and
-        // the send are issued together, so the executor registers the wait
-        // before the send executes and no arriving write can reach this run by
-        // neither route. Do not reorder them, and do not serve the answer from
-        // anywhere else - a precomputed answer reopens the gap this closes.
-        // A forward that started this run may carry the thread's state with
-        // it, in which case there is nothing to ask for.
-        const forwardedStart = (event.name as string) === threadForward.name;
-        const handed = forwardedStart
-          ? (event.data as ThreadForwardData).state
-          : undefined;
-        const threadState = await obtainThreadState({
-          client,
-          step: step as unknown as StepWithSubscribe,
-          ref,
-          thread: data.thread,
-          runId,
-          ...(handed && { given: handed }),
-          // The event that started this run travels with the read so the log
-          // holds it even when the thread never saw it - but NOT when a
-          // forward started the run. The thread logged that batch itself, and
-          // the forward is its own event: handing it over would put an
-          // `agent/thread.forward` in the thread's log as though it were
-          // something that had arrived.
-          ...(forwardedStart
-            ? {}
-            : {
-                arrival: {
-                  ...(event.id !== undefined && { id: event.id }),
-                  name: event.name,
-                  data: event.data,
-                },
-              }),
-        });
-
-        // The model's `listen` and `unlisten` tools, and the handler's
-        // `thread.listen()`, reach the thread through this.
-        bridge.thread = threadState;
-
-        if (!threadState.answered) {
-          traceWarning(
-            logger,
-            "thread.unanswered",
-            `No thread run answered ${ref} for ${data.thread}, so this run works from an empty thread. The thread run starts from the same events, so this is either the first moment of the thread or a thread run that was lost.`,
-          );
+        if (!execution || !instance) {
+          throw new Error("An agent must run inside an Inngest function");
         }
 
-        // Writes what `thread.state()` shows. One step per change.
-        // One writer per thread, so a plain read and write where the newest
-        // run wins is enough: there is nothing to compare against.
-        const recorder = threadRecorder(store, ref, runId, true);
+        // A read pulls the thread's log and cuts it past what this run has
+        // pulled. The cut is a step, so a replay sees the same entries.
+        let pulled = 0;
+        let version: number | undefined;
+        let reads = 0;
+        let remembered: Remembered | undefined;
+        let before: ThreadBefore = {};
+        let restarts = 0;
+        let lastProcess: string | undefined;
+        let resume:
+          | {
+              woke: ThreadEntry;
+              awaited: AwaitedMessage[];
+              turns: number;
+              reports: Record<string, unknown>;
+            }
+          | undefined;
+        let carriedPast = 0;
+        let offered = pokedStateOf(event.data);
+        const read = async (): Promise<ThreadEntry[]> => {
+          const first = reads === 0;
+          const from = pulled;
+          // The thread's state comes with the poke that started the run, or
+          // with the one that ended a wait. Between those the run reads it,
+          // so what arrives mid-job is seen before the next model call.
+          const given = offered;
+          const have = version;
+
+          offered = undefined;
+
+          const cut = (await step.run(`thread:read:${reads++}`, async () => {
+            const pulledNow = given
+              ? undefined
+              : await pullThreadPast(client, config.id, threadKey, have);
+            const state = given ?? pulledNow?.state;
+            const at = pulledNow?.version ?? have;
+
+            // Nothing was committed since the last read.
+            if (!state) {
+              return {
+                past: from,
+                entries: [],
+                process: processId,
+                ...(at !== undefined && { version: at }),
+              };
+            }
+
+            const past = first ? state.taken : from;
+            const unreadNow = unreadOf(state, past);
+
+            // A run that stopped mid-job left an entry for this one to carry
+            // the job on: the run is the job's, woken by what started it.
+            const carry = unreadNow
+              .filter((entry) => {
+                return entry.name === threadContinueEntry;
+              })
+              .at(-1);
+            const carried = carry?.data as
+              | {
+                  woke?: number;
+                  turns?: number;
+                  reports?: Record<string, unknown>;
+                }
+              | undefined;
+            const carriedFrom = carried?.woke;
+            const jobStart =
+              first && carriedFrom !== undefined
+                ? state.log.find((entry) => {
+                    return entry.seq === carriedFrom;
+                  })
+                : undefined;
+
+            return {
+              past: carry ? Math.max(past, carry.seq) : past,
+              ...(at !== undefined && { version: at }),
+              entries: unreadNow.filter((entry) => {
+                return entry.name !== threadContinueEntry;
+              }),
+              process: processId,
+              ...(jobStart && {
+                resume: {
+                  woke: jobStart,
+                  turns: carried?.turns ?? 0,
+                  reports: carried?.reports ?? {},
+                  awaited: state.log
+                    .filter((entry) => {
+                      return (
+                        !entry.own &&
+                        entry.seq > (state.settled ?? 0) &&
+                        entry.seq <= past &&
+                        entry.name === agentMessageEvent &&
+                        entry.id?.startsWith("msg:")
+                      );
+                    })
+                    .map((entry) => {
+                      return { id: entry.id as string, seq: entry.seq };
+                    }),
+                },
+              }),
+              ...(first && {
+                remembered: rememberedIn(state.log),
+                before: {
+                  ...(state.last && { last: state.last }),
+                  ...(state.usage && { usage: state.usage }),
+                  ...(state.sandboxes && { sandboxes: state.sandboxes }),
+
+                  // The limits the thread's earlier starts carried: a run a
+                  // plain message starts is still under them.
+                  inherited: state.log
+                    .filter((entry) => {
+                      return !entry.own && entry.seq <= past;
+                    })
+                    .reduce<EffectiveLimits | undefined>((limits, entry) => {
+                      try {
+                        return narrowInherited(
+                          limits,
+                          startGrantOf(client, entry, threadKey)?.limits,
+                        );
+                      } catch {
+                        return limits;
+                      }
+                    }, undefined),
+                } satisfies ThreadBefore,
+              }),
+            };
+          })) as unknown as {
+            past: number;
+            entries: ThreadEntry[];
+            process: string;
+            version?: number;
+            remembered?: Remembered;
+            before?: ThreadBefore;
+            resume?: NonNullable<typeof resume>;
+          };
+
+          if (first) {
+            remembered = cut.remembered;
+            before = cut.before ?? {};
+            resume = cut.resume;
+            carriedPast = cut.past;
+          }
+
+          // Each read is a step that names the process it ran in, so a replay
+          // counts the same restarts at the same point of the body.
+          if (lastProcess !== undefined && cut.process !== lastProcess) {
+            restarts++;
+          }
+
+          lastProcess = cut.process;
+          version = cut.version ?? version;
+
+          pulled = Math.max(
+            cut.past,
+            ...cut.entries.map((entry) => {
+              return entry.seq;
+            }),
+          );
+
+          return cut.entries;
+        };
+
+        // Everything the run tells its thread goes through the writer.
+        const writer = createThreadWriter({
+          route: { agent: ref, thread: threadKey },
+          runId,
+          send: (id, payload) => {
+            return step.sendEvent(id, payload);
+          },
+          progress: () => {
+            return {
+              taken: taken(),
+              started: startedBy(instance),
+              used: {
+                input: (limits.used?.input ?? 0) - usedBefore.input,
+                output: (limits.used?.output ?? 0) - usedBefore.output,
+              },
+
+              // What the chain allows, when that is less than the agent's own.
+              ...(limits.limits.idle !== undefined &&
+                limits.limits.idle !== ownIdle && {
+                  idle: limits.limits.idle * 1000,
+                }),
+            };
+          },
+        });
+
+        // The first read hands over everything unread, oldest first. A poke
+        // that finds nothing (another run read it) ends the run.
+        const unread = await read();
+        const woke = resume?.woke ?? unread[0];
+
+        bridge.resuming = resume !== undefined;
+
+        if (!woke) {
+          await writer.end({ kind: "nothingToRead" });
+
+          return undefined;
+        }
+
+        // The entry that woke the run is the event as it was sent: who sent
+        // it, what it grants and what it asks for are read from it.
+        const origin = {
+          ...(woke.id && { id: woke.id }),
+          name: woke.name,
+          data: woke.data,
+        };
+
+        noteWakingEvent(execution.ctx.event, origin);
+
+        const found = triggers.find((trigger) => {
+          return trigger.event === origin.name;
+        });
+
+        // A message names its thread, and the thread's key can carry tags that
+        // prove relations (parent, child, peer). A key a start made for another
+        // agent is not this agent's thread: running under it would borrow its
+        // reach.
+        if (!found) {
+          const owner = taggedKeyAddress(threadKey);
+
+          if (owner !== undefined && owner !== ref) {
+            throw new NonRetriableError(
+              `The thread ${threadKey} belongs to ${owner}, not to ${ref}`,
+            );
+          }
+        }
+
+        let endsThread = false;
+
+        // A read that found nothing waits for the thread's next poke. The run
+        // first says how far it has read, so the thread stops poking for what
+        // the run already holds.
+        let waits = 0;
+        const wait = async (
+          timeout: ReadTimeout | undefined,
+          read: number,
+        ): Promise<boolean> => {
+          const n = waits++;
+
+          await writer.taken(read, n);
+
+          const poke = await step.waitForEvent(`thread:wait:${n}`, {
+            event: threadNudge.name,
+            if: `async.data.agent == ${quote(ref)} && async.data.thread == ${quote(threadKey)}`,
+            timeout: timeout ?? "365d",
+          });
+
+          offered = pokedStateOf(poke?.data);
+
+          return poke !== null;
+        };
 
         // The grant a start carries, checked: a start that claims a starter
         // but has no valid grant fails for good, so limits, report routes and
-        // lends only come from a signed grant. What a sub-agent inherited is
-        // kept on its thread, so a later run that a plain message starts has
-        // the same limits.
-        //
-        // A run the thread's forward started reads both from the entry that
-        // woke it, which is the event as it was sent: the forward is the
-        // thread's envelope and carries neither.
-        const origin = wakingEvent(event);
-        const wokenBy = forwardedStart && origin !== event ? origin : undefined;
-        const startGrant = startGrantOf(client, origin, data.thread);
-        const passed = startGrant?.limits;
-        // What the start event lends, with its signature checked before the
-        // thread records anything. Whether the thread may use it is decided
-        // once the record is written.
-        const claim = lendOf(client, origin, data.thread, startGrant);
-        const startWith = async (inStep?: string) => {
-          return {
-            started: await recorder.running(
-              passed,
-              startInflight(found, event) ?? null,
-              inStep,
-              undefined,
-              claim && {
-                parentRun: claim.parentRun,
-                tools: lentToolNames(claim.machines),
-              },
-            ),
-            previousRun: (await readLastRun(store, ref, inStep)) ?? null,
-          };
-        };
+        // lends only come from a signed grant.
+        const startGrant = startGrantOf(client, origin, threadKey);
 
-        // The record and how the run before this one ended, read and written
-        // BETWEEN steps rather than inside one.
-        //
-        // This is not a style choice. A write to the thread is an event, so it
-        // is a step of its own, and a step cannot be issued inside another
-        // step's callback - the run would wait on itself. Writing from inside
-        // a `step.run` would also mean the write is applied to this run's own
-        // view only in the request where that callback actually ran: a replay
-        // skips a memoized callback, and the run would then read a view
-        // missing its own writes. Between steps, each write is its own
-        // memoized step and the view is rebuilt in the same order on every
-        // replay.
-        // The trigger behind the entry that woke a forward-started run. The
-        // forward names the thread and not how the thread was placed, so
-        // whether the event had nothing at its thread path is worked out
-        // again from the event.
-        const placedBy =
-          found ??
-          (wokenBy &&
-            triggers.find((trigger) => {
-              return trigger.event === wokenBy.name;
-            }));
-        const fresh =
-          data.fresh ??
-          (wokenBy !== undefined &&
-            placedBy !== undefined &&
-            placedBy.thread.key(origin as unknown as ThreadTriggerEvent) ===
-              undefined);
-
-        if (fresh) {
-          // Through the client's own logger, not the handler's: the handler's
-          // is quiet while a run replays, and this line is reached after the
-          // run's first step, so on the first request it has not run yet and
-          // on every later one the handler's logger would swallow it. Once per
-          // run and process, like the inbox's own drop warnings.
+        if (
+          found &&
+          found.thread.key(origin as unknown as ThreadTriggerEvent) ===
+            undefined
+        ) {
           traceWarning(
-            freshWarned.has(`${runId}:${data.thread}`)
+            freshWarned.has(`${runId}:${threadKey}`)
               ? undefined
               : client[internalLoggerSymbol],
             "thread.fresh",
-            `${origin.name} has nothing at its thread path${placedBy ? ` (${placedBy.thread.source})` : ""}, so it started a thread of its own.`,
+            `${origin.name} has nothing at its thread path (${found.thread.source}), so it started a thread of its own.`,
           );
-          freshWarned.add(`${runId}:${data.thread}`);
-        }
-
-        const begun = await startWith();
-        const started = begun.started as ThreadRecord;
-        const previousRun = begun.previousRun ?? undefined;
-
-        recorder.observe({
-          usage: started.usage,
-          restarts: started.restarts ?? 0,
-        });
-
-        // Limits apply to the agents this run starts. The usage is the
-        // thread's so far, and each turn adds to it.
-        const instance = getAsyncCtxSync()?.execution?.instance;
-
-        if (!instance) {
-          throw new Error("An agent must run inside an Inngest function");
+          freshWarned.add(`${runId}:${threadKey}`);
         }
 
         if (startGrant) {
           registerGrant(instance, startGrant);
         }
 
+        // Limits apply to the agents this run starts, and count what the
+        // thread's earlier runs used.
+        const usedBefore = before.usage ?? { input: 0, output: 0 };
         const limits = registerLimits(
           instance,
-          // The thread's kept limits.
           narrowLimits(
             config.limits,
-            narrowInherited(started.inherited, passed),
+            narrowInherited(before.inherited, startGrant?.limits),
             {
               appId: client.id,
               ...(discovery && {
@@ -811,231 +792,45 @@ export function createAgentFunction(
               }),
             },
           ),
-          { ...started.usage },
+          { ...usedBefore },
         );
 
-        // What each inbox source's events are checked against, by the name of
-        // the source's event.
-        const sourceSchemas = new Map<string, StandardSchemaV1>();
-
-        // The thread key of each source's events, by the name of the event.
-        const sourceKeys = new Map<
-          string,
-          { source: string; key: (event: unknown) => string | undefined }
-        >();
-
-        const noteSource = (source: InboxSource) => {
-          const expression = source.thread ?? config.thread;
-
-          if (expression) {
-            sourceKeys.set(eventNameOf(source.event), {
-              source: expression,
-              key: compileKey(expression).key,
-            });
-          }
-
-          const schema =
-            typeof source.event === "object" ? source.event.schema : undefined;
-
-          if (schema) {
-            sourceSchemas.set(
-              eventNameOf(source.event),
-              schema as StandardSchemaV1,
-            );
-          }
+        const asMessage = (entry: ThreadEntry) => {
+          return addEventIs({
+            id: entry.id ?? "",
+            name: entry.name,
+            data: entry.data,
+            ts: entry.ts,
+            user: {},
+          }) as unknown as UntypedInboxMessage;
         };
 
-        for (const source of inboxSources) {
-          noteSource(source);
-        }
-
-        // A plain agent (no `invoke()` trigger) that `step.invoke` started with
-        // `{ agent, thread, content }` reads that as the `agent/message` it is.
-        const invokedAsMessage =
-          !found && (event.name as string) === internalEvents.FunctionInvoked;
-        const { from: _told, ...invokedData } = (event.data ?? {}) as Record<
-          string,
-          unknown
-        >;
-
-        // The event that started the run is the inbox's first message, made
-        // from the run's own state: it costs no step. The inbox can receive it
-        // too, when it was sent just before the inbox opened: it is read once.
-        // What the SDK told an invoked agent in `from` is not the caller's
-        // input, except for an `agent/message`, whose `from` is its sender.
-        const told =
-          (event.name as string) === internalEvents.FunctionInvoked &&
-          "from" in ((event.data ?? {}) as object);
-        // A run the thread started carries the batch that woke it: its first
-        // entry is the event that started the run, and the rest lead the inbox.
-        const forwarded =
-          (event.name as string) === threadForward.name
-            ? ((event.data as ThreadForwardData).events ?? [])
-            : undefined;
-        const startMessage =
-          forwarded?.[0] !== undefined
-            ? entryAsMessage(forwarded[0])
-            : (addEventIs({
-                id: event.id ?? "",
-                name: invokedAsMessage ? agentMessageEvent : event.name,
-                data: invokedAsMessage
-                  ? event.data
-                  : told
-                    ? invokedData
-                    : event.data,
-                ts: event.ts ?? 0,
-                user: {},
-              }) as unknown as UntypedInboxMessage);
-
-        // The entries the thread holds that nothing has taken up, then the
-        // rest of the batch that woke this run. Reading them is how a run that
-        // lost a forward catches up: late, not wrong.
-        //
-        // The batch that woke this run is itself untaken in the state the
-        // forward carried - the thread appends, then forwards, and `took` only
-        // comes back later - so its own entries are left out here. They are
-        // handed over in their own order: the first as the event that started
-        // the run, the rest trailing it. Without that, entries two onwards
-        // would lead the inbox and the run would see the batch out of order.
-        const batched = new Set(
-          (forwarded ?? []).map((entry) => {
-            return entry.seq;
-          }),
-        );
-        const pending = threadState.pending();
-
-        // The event that started the run, when the thread holds it as an entry
-        // too, carries that entry's position. It is handed over as the run's
-        // own event rather than as a message leading the inbox, so this is the
-        // only way its position is ever confirmed - and a run whose only entry
-        // is the one that started it would otherwise leave the watermark where
-        // it was, and every later run would be handed that entry again.
-        const startedAt = pending.find((entry) => {
-          return (
-            entry.id !== undefined &&
-            entry.id !== "" &&
-            entry.id === startMessage.id
-          );
-        });
-
-        if (startedAt) {
-          atPosition(startMessage, startedAt.seq);
-        }
-
-        const caughtUp = pending.filter((entry) => {
-          return (
-            !batched.has(entry.seq) &&
-            (entry.id === undefined || entry.id !== startMessage.id)
-          );
-        });
-
-        // The catch-up is SPLIT at the entry that started the run, because the
-        // thread's log is ordered and the run's own event sits in it.
-        //
-        // Everything the thread held before that entry leads the inbox, and
-        // everything it held after it trails - otherwise a message that
-        // arrived while the thread was waking this run would be handed over
-        // BEFORE the message that woke it, and the model would read the
-        // conversation out of order. A catch-up entry is almost always older,
-        // which is why this was not obvious: the newer ones only exist when
-        // something arrived in the window between the thread logging the
-        // waking message and this run obtaining state.
-        const startPosition = startedAt?.seq ?? Number.POSITIVE_INFINITY;
-        const before = caughtUp.filter((entry) => {
-          return entry.seq < startPosition;
-        });
-        const after = caughtUp.filter((entry) => {
-          return entry.seq > startPosition;
-        });
-        const lead = before.map(entryAsMessage);
-
-        // The rest of the batch that woke this run, then anything the thread
-        // held that is newer still: both come after the entry that started it
-        // rather than before.
-        const trail = [...(forwarded ?? []).slice(1), ...after].map(
-          entryAsMessage,
-        );
-
-        // The same event must not become two messages. The thread forwards
-        // what this run is also subscribed to, so whichever arrives second is
-        // dropped without a word.
-        // Each message's ID is noted as it is handed over, so whichever copy
-        // arrives second is dropped. Nothing is noted ahead of time: the event
-        // that started the run goes through the same check, and must pass it.
-        const delivered = new Set<string>();
-        const expand = (raw: UntypedInboxMessage) => {
-          const entries = forwardedEntries(raw);
-
-          if (entries === undefined) {
-            return undefined;
-          }
-
-          // Each entry carries its own position, and the inbox confirms a
-          // position when it hands the message over.
-          return entries.map(entryAsMessage);
-        };
-        const seen = (raw: UntypedInboxMessage) => {
-          if (typeof raw.id !== "string" || raw.id === "") {
-            return false;
-          }
-
-          if (delivered.has(raw.id)) {
-            return true;
-          }
-
-          delivered.add(raw.id);
-
-          return false;
-        };
-
-        // The event the handler gets is that message: exactly the event sent.
+        // The event the handler gets is the entry that woke the run: exactly
+        // the event sent.
+        const startMessage = asMessage(woke);
         const runEvent = resentAs(startMessage);
 
-        // A `start()` of an agent with an `invoke()` trigger sends its input as
-        // a message, so core did not check it against the trigger's schema: the
-        // child does, here, for every caller. A bad input fails the run for
-        // good, so `result()` throws it.
-        if (
-          !found &&
-          (runEvent.name as string) === internalEvents.FunctionInvoked
-        ) {
-          const problem = await schemaProblem(
-            triggers.filter((trigger) => {
-              return trigger.event === internalEvents.FunctionInvoked;
-            }),
-            runEvent,
+        // Core checked the poke, not the event behind it, so the event that
+        // woke the run is checked against its trigger's schema here (and a
+        // typed `start()` against the `invoke()` trigger's). A bad one fails
+        // the run for good.
+        const startProblem = await schemaProblem(
+          triggers.filter((trigger) => {
+            return trigger.event === runEvent.name;
+          }),
+          runEvent,
+        );
+
+        if (startProblem) {
+          throw new NonRetriableError(
+            `${runEvent.name} breaks the schema of its trigger on ${ref}: ${startProblem}`,
           );
-
-          if (problem) {
-            throw new NonRetriableError(
-              `The input breaks the schema of ${ref}: ${problem}`,
-            );
-          }
-        }
-
-        // An event of `triggers` used to start the run itself, so core
-        // checked it against the trigger's schema. It now arrives inside the
-        // thread's forward, which core checks as a forward, so the event that
-        // woke the run is checked here and fails the run the same way.
-        if (forwardedStart) {
-          const problem = await schemaProblem(
-            triggers.filter((trigger) => {
-              return trigger.event === runEvent.name;
-            }),
-            runEvent,
-          );
-
-          if (problem) {
-            throw new NonRetriableError(
-              `${runEvent.name} breaks the schema of its trigger on ${ref}: ${problem}`,
-            );
-          }
         }
 
         // The run's time-varying fields are read once, here, at its start.
         const fields = createRunFields({
           event: runEvent as unknown as AgentBodyContext["event"],
-          thread: { key: data.thread },
+          thread: { key: threadKey },
         });
 
         // The run's skills: shown to the model, and their files placed in the
@@ -1047,32 +842,20 @@ export function createAgentFunction(
           )) ?? [],
         );
 
-        // A lend is signed for its parent run and this thread, and has no
-        // clock: it lasts as long as the parent's run, whose end cancels this
-        // one. The thread's record decides whether this run may use it (the
-        // first run of the start message, or a recovery's resend); any other
-        // message gets none, and its model is told the lent tools are gone.
-        const lent =
-          claim && lendIsOpen(claim, started.lent, runId)
-            ? claim.machines
-            : undefined;
-        const lentEnded =
-          !lent && started.lent ? started.lent.tools : undefined;
-
+        // Parked: the lend record, which said whether this run may use what
+        // its parent lent. No run is lent anything.
         const { opened, closeAll, toolsOnly } = await openRunSandboxes({
           skills: runSkills,
           config,
           client,
           ref,
           context: fields.context,
-          thread: data.thread,
+          thread: threadKey,
           runId,
-          store,
           step,
           logger,
-          defer,
-          cleanup,
-          lent,
+          held: before.sandboxes ?? {},
+          write: writer.sandbox,
         });
 
         const agentScore = createAgentScore(client);
@@ -1094,92 +877,28 @@ export function createAgentFunction(
               undefined
           );
         });
-        // A run never waits in quiet: it reads its inbox and ends.
-        const idle = 0;
-
         bridge.handleOpened = openedByHandle;
 
-        // The starter keeps what each child it started owes in its own thread
-        // state: a report that comes is noted, and a child's `agent/finished`
-        // is given the `missing` that follows from the two. Nothing the
-        // sender wrote in `missing` is believed.
-        const owes = owesRecord(kv.thread, ref);
-        const owesChecked = new WeakSet<object>();
-        const noteOwed = async (raw: UntypedInboxMessage) => {
-          const as = resentAs(raw);
+        // The `agent/message` entries the run read, whose senders wait to hear
+        // how it ended.
+        const awaited: AwaitedMessage[] = [...(resume?.awaited ?? [])];
+        const heldTurns: RememberedTurn[] = [];
+        let turnsCarried = resume?.turns ?? 0;
+        let turnsUsed = 0;
 
-          try {
-            // What a child owes, noted while sandbox code started it.
-            await flushOwes(instance, owes);
-
-            if (isReportMessage(as)) {
-              const child = (as as { from?: { key?: unknown } }).from?.key;
-
-              if (typeof child === "string") {
-                await owes.received(child, as.name);
-              }
-
-              return;
-            }
-
-            if (as.name === agentFinishedEvent && !owesChecked.has(raw)) {
-              owesChecked.add(raw);
-
-              const data = as.data as {
-                from?: { key?: unknown };
-                missing?: string[];
-              };
-              const missing =
-                typeof data.from?.key === "string"
-                  ? await owes.missing(data.from.key)
-                  : undefined;
-
-              if (missing === undefined) {
-                delete data.missing;
-              } else {
-                data.missing = missing;
-              }
-            }
-          } catch (error) {
-            logger.warn(
-              { error: error instanceof Error ? error.message : String(error) },
-              "could not read or write what a started child owes",
-            );
-          }
-        };
-
-        const { inbox } = threadInbox(
-          {
-            inbox: subscription as unknown as Inbox<UntypedInboxMessage>,
-            lead,
-            trail,
-            expand,
-            seen,
-            took: async (messages) => {
-              // The highest position in this batch, confirmed where the batch
-              // was handed over. Fire and forget, like every write, and it
-              // fails in the right direction: a lost confirmation means the
-              // next run is handed those entries again, which is duplication
-              // rather than loss, and the thread's own watermark never goes
-              // backwards.
-              const highest = messages.reduce((top, message) => {
-                return Math.max(top, positionOf(message) ?? 0);
-              }, 0);
-
-              if (highest > 0) {
-                await threadState.took(highest);
-              }
-            },
-          },
-          async function problemOf(raw, started) {
+        // An entry as the handler sees it, or nothing for one that is dropped.
+        const present = async (entry: ThreadEntry) => {
+          const raw = asMessage(entry);
+          const unwrapped = resentAs(raw);
+          const started = entry === woke;
+          const problem = await (async () => {
             // A report is taken only from a thread this thread started: the
             // `from` of an event is whatever its sender wrote, and the key's
             // tag is what proves it. Anything else is dropped.
-            const presented = resentAs(raw as UntypedInboxMessage);
             const senderProblem = reportSenderProblem(
               client,
-              data.thread,
-              presented,
+              threadKey,
+              unwrapped,
             );
 
             if (senderProblem) {
@@ -1191,13 +910,13 @@ export function createAgentFunction(
             // started this one may renew this run's grant.
             if (
               !started &&
-              (presented.name === agentMessageEvent ||
-                presented.name === agentQuestionEvent)
+              (unwrapped.name === agentMessageEvent ||
+                unwrapped.name === agentQuestionEvent)
             ) {
               const grantProblem = messageGrantProblem(
                 client,
-                presented,
-                data.thread,
+                unwrapped,
+                threadKey,
               );
 
               if (grantProblem) {
@@ -1205,100 +924,134 @@ export function createAgentFunction(
               }
 
               const renew = (
-                presented.data as {
-                  from?: { key?: unknown };
-                  "::agents"?: { renew?: unknown };
-                }
+                unwrapped.data as { "::agents"?: { renew?: unknown } }
               )?.["::agents"]?.renew;
 
-              if (renew && startGrant) {
-                const until = renewedUntil(
+              if (
+                renew &&
+                startGrant &&
+                renewedUntil(
                   client,
                   startGrant,
                   renew,
-                  (presented.data as { from?: { key?: unknown } }).from?.key,
-                );
-
-                if (until !== undefined) {
-                  noteRenewal(
-                    instance,
-                    renew as { until: number; sig: string },
-                  );
-                }
+                  (unwrapped.data as { from?: { key?: unknown } }).from?.key,
+                ) !== undefined
+              ) {
+                noteRenewal(instance, renew as { until: number; sig: string });
               }
             }
 
-            await noteOwed(raw as UntypedInboxMessage);
-
-            if (isOwnEvent(raw.name)) {
-              return undefined;
-            }
-
-            // An event of an inbox source with nothing at its thread path
-            // reaches no thread.
-            const keyed = sourceKeys.get(raw.name);
-
-            if (keyed && keyed.key(raw) === undefined) {
-              return `it has nothing at its thread path (${keyed.source}), so it reaches no thread`;
-            }
-
-            // An event of an inbox source is checked against its event type.
-            const sourceSchema = sourceSchemas.get(raw.name);
-
-            if (sourceSchema) {
-              return dataProblem(sourceSchema, raw.data ?? {});
-            }
-
-            if (started) {
+            if (started || ownEvents.includes(raw.name)) {
               return undefined;
             }
 
             return schemaProblem(
-              triggers.filter((t) => {
-                return t.event === raw.name;
+              triggers.filter((trigger) => {
+                return trigger.event === raw.name;
               }),
               raw,
             );
-          },
-          recorder,
-          client[internalLoggerSymbol],
-          runId,
-          startMessage,
-          idle,
-          {
-            open: () => {
-              return openChildren(instance);
-            },
-            settle: (key) => {
-              settleChild(instance, key);
-            },
-            wait: () => {
-              return childWait.ms;
-            },
-          },
-          (from) => {
-            return senderFrom(client, from);
-          },
-          (question, given) => {
-            // Marked first: a question that code answered costs the model no
-            // turn, and the model cannot answer it again.
-            questions.markReplied(question.data.id);
+          })();
 
-            return answerQuestion(client, question, given);
-          },
-          (data) => {
-            questions.receive(data);
-          },
-          // Only the default body reads in the background: a handler of the
-          // agent's own does exactly what it says with the inbox.
-          bodyOrDefault === undefined && config.model
-            ? {
-                sleep: (id, ms) => {
-                  return step.sleep(id, ms);
-                },
-              }
-            : undefined,
-        );
+          if (problem) {
+            if (!dropWarned.has(`${runId}:${entry.seq}`)) {
+              dropWarned.add(`${runId}:${entry.seq}`);
+              client[internalLoggerSymbol].warn(
+                `Dropped ${raw.name} from the inbox: it breaks its schema (${problem}).`,
+              );
+            }
+
+            return undefined;
+          }
+
+          if (raw.name === agentMessageEvent && raw.id?.startsWith("msg:")) {
+            awaited.push({ id: raw.id, seq: entry.seq });
+          }
+
+          const reported = isReportMessage(unwrapped);
+
+          if (reported) {
+            // A typed report narrows with `is()` only when its data fits.
+            const checkedIs = (unwrapped as { is: (types: unknown) => boolean })
+              .is;
+
+            Object.defineProperty(unwrapped, "is", {
+              value: (
+                types: { name: string } | readonly { name: string }[],
+              ) => {
+                return (Array.isArray(types) ? types : [types]).some(
+                  (type: { name: string }) => {
+                    return (
+                      checkedIs([type]) &&
+                      reportDataProblem(type, unwrapped.data) === undefined
+                    );
+                  },
+                );
+              },
+              enumerable: false,
+              configurable: true,
+            });
+          }
+
+          const sender = reported
+            ? (unwrapped as { from?: SenderData }).from
+            : (unwrapped.data as { from?: SenderData } | undefined)?.from;
+
+          if (sender && (reported || ownEvents.includes(unwrapped.name))) {
+            Object.assign(unwrapped, { from: senderFrom(client, sender) });
+          }
+
+          if (
+            unwrapped.name === agentFinishedEvent &&
+            typeof sender?.key === "string" &&
+            finishedOutcomeOf(unwrapped.data) !== "waiting"
+          ) {
+            settleChild(instance, sender.key);
+          }
+
+          if (unwrapped.name === agentAnswer.name) {
+            const re = answerReOf(unwrapped.data);
+
+            if (typeof re === "string") {
+              questions.answer(re);
+            }
+          }
+
+          if (unwrapped.name === agentQuestionEvent) {
+            const question = unwrapped.data as AgentQuestionData;
+
+            questions.receive(question);
+            Object.assign(unwrapped, {
+              reply: (given: string | { outcome: "refused" }) => {
+                // Marked first: a question that code answered costs the model
+                // no turn, and the model cannot answer it again.
+                questions.markReplied(question.id);
+
+                return answerQuestion(
+                  client,
+                  { data: question },
+                  typeof given === "string" ? { text: given } : given,
+                );
+              },
+            });
+          }
+
+          return unwrapped as unknown as AgentMessage;
+        };
+
+        // A run holds the entry that woke it whether or not its body reads
+        // the inbox: a body that never does would otherwise be woken by the
+        // same entry forever, and whoever waits on it would never hear.
+        const taken = () => {
+          return Math.max(tookByBody(), woke.seq, resume ? carriedPast : 0);
+        };
+
+        const { inbox, taken: tookByBody } = pulledInbox({
+          first: unread,
+          read,
+          wait,
+          present,
+        });
 
         // What the run owes: the reports its start event carries, and which of
         // them it has sent.
@@ -1308,7 +1061,14 @@ export function createAgentFunction(
         );
         const reportBook: ReportBook | undefined = reportSpec && {
           spec: reportSpec,
-          sent: new Set(),
+          // A job an earlier run left mid-way has sent these already.
+          sent: new Set(Object.keys(resume?.reports ?? {})),
+          data: new Map(
+            Object.entries(resume?.reports ?? {}).filter(([, data]) => {
+              return data !== null;
+            }),
+          ),
+          note: writer.reportedNote,
           ...(startGrant && {
             proof: (id: string, target: string) => {
               return proofOf(
@@ -1333,24 +1093,78 @@ export function createAgentFunction(
         }
 
         // The loop reads this when it runs, inside the agent, whichever way
-        // the app made it.
+        // the app made it. What it remembers is the thread's: each run of the
+        // loop is sent to the log as one entry, with how far the run has read.
         bridge.wiring = createLoopWiring({
           reports: reportBook,
           config,
-          inbox,
+          inbox: inbox as unknown as Parameters<
+            typeof createLoopWiring
+          >[0]["inbox"],
           limits,
-          recorder,
-          threadKey: thread.key,
           questions,
           ...(startMessage.id && { triggerId: startMessage.id }),
-          agent: ref,
-          // A turn is recorded BETWEEN steps, not inside the model call's own
-          // step. A write to the thread is an event and so a step of its own,
-          // and a write made inside a memoized callback is applied to this
-          // run's view only in the request where that callback ran: a replay
-          // skips it and the run reads a view missing its own writes.
-          recordInStep: false,
+          history: {
+            read: () => {
+              return remembered;
+            },
+            add: async (turn) => {
+              remembered = rememberedWith(remembered, turn);
+
+              // A run that stops mid-job says its last turn with its end.
+              if (bridge.yielded) {
+                heldTurns.push(turn);
+
+                return;
+              }
+
+              await writer.turn(turn);
+            },
+          },
+          ...(config["~oneTurnPerRun"] === true &&
+            bodyOrDefault === undefined && {
+              // Only the job an earlier run left counts its turns: a call
+              // of the loop for a later batch starts its own.
+              turnsBefore: () => {
+                const before = turnsCarried;
+
+                turnsCarried = 0;
+
+                return before;
+              },
+              yieldNow: (turns: number, used: number) => {
+                // An attached child is stopped when the run that started
+                // it ends, so the run stays while one is open.
+                if (turns < 1 || openChildren(instance).length > 0) {
+                  return false;
+                }
+
+                bridge.yielded = true;
+                turnsUsed = used;
+
+                return true;
+              },
+            }),
         });
+
+        // Asks the thread to watch for an event, or to stop. The thread's
+        // loop subscribes, and what matches reaches the log like any arrival.
+        let listens = 0;
+        const listen = async (asked: ThreadListen, remove?: boolean) => {
+          await step.sendEvent(
+            `thread:listen:${listens++}`,
+            threadListen.create({
+              agent: ref,
+              thread: threadKey,
+              listen: asked,
+              ...(remove && { remove }),
+            }),
+          );
+
+          return true;
+        };
+
+        bridge.thread = { listen };
 
         // Who started the thread and who opened this run, for the briefing. A
         // starting agent is read from the signed grant, else from the key a
@@ -1363,7 +1177,7 @@ export function createAgentFunction(
             return from !== undefined;
           });
         const starterAddress =
-          startGrant?.par?.address || starterOfKey(data.thread);
+          startGrant?.par?.address || starterOfKey(threadKey);
         const starter: BriefingParty | undefined = starterAddress
           ? {
               kind: "agent",
@@ -1391,7 +1205,7 @@ export function createAgentFunction(
               };
         const runBriefing: RunBriefingFacts = {
           agent: ref,
-          thread: data.thread,
+          thread: threadKey,
           loop: bodyOrDefault === undefined ? "default" : "handler",
           ...(starter && { starter }),
           ...(opener && { opener }),
@@ -1423,7 +1237,7 @@ export function createAgentFunction(
           config,
           fields,
           skills: runSkills,
-          lentEnded,
+          lentEnded: undefined,
           briefing: runBriefing,
           related: starter !== undefined,
           listenSources,
@@ -1433,173 +1247,158 @@ export function createAgentFunction(
           },
         });
 
-        let result: unknown;
+        return runToItsEnd({
+          runId,
+          instance,
+          writer,
+          taken,
+          endsThread: () => {
+            return endsThread;
+          },
+          yielded: () => {
+            return bridge.yielded
+              ? { woke: woke.seq, turns: heldTurns, used: turnsUsed }
+              : undefined;
+          },
+          questions,
+          reports: reportBook,
+          awaited,
+          closeSandboxes: closeAll,
+          inbox,
+          score: agentScore,
+          logger,
+          body: () => {
+            return body({
+              ...functionContext,
+              logger,
 
-        try {
-          result = await body({
-            ...functionContext,
-            logger,
+              // Slot: event. What started the run, exactly as sent.
+              event: runEvent as unknown as AgentBodyContext["event"],
+              depth: invokeDepthOf(
+                origin as unknown as { data?: Record<string, unknown> },
+              ),
 
-            // Slot: event. What started the run, exactly as sent.
-            event: runEvent as unknown as AgentBodyContext["event"],
-            depth: invokeDepthOf(
-              origin as unknown as { data?: Record<string, unknown> },
-            ),
+              // Slot: thread. The handle to the run's own thread.
+              thread: {
+                key: threadKey,
+                ...{ [handleAddressKey]: { agent: ref, thread: threadKey } },
+                end: () => {
+                  endsThread = true;
+                },
+                report: async (
+                  type: { name: string; schema?: StandardSchemaV1 },
+                  reported: Record<string, unknown>,
+                ) => {
+                  if (!reportBook) {
+                    throw new Error(
+                      "This run was not started with reports, so it has none to send.",
+                    );
+                  }
 
-            // Slot: kv. What the thread keeps for the user's code, which is
-            // sugar over the thread's log: a get is local, a set is one write,
-            // and a write inside a step's callback throws rather than being
-            // durable but invisible to the run that made it.
-            kv: { thread: threadKeysFor(threadState.handle) },
+                  await sendReport(
+                    reportBook,
+                    type.name,
+                    reported,
+                    async (value) => {
+                      const checked =
+                        await type.schema?.["~standard"].validate(value);
 
-            // Slot: thread. The handle to the run's own thread.
-            thread: {
-              key: data.thread,
-              ...{ [handleAddressKey]: { agent: ref, thread: data.thread } },
-              report: async (
-                type: { name: string; schema?: StandardSchemaV1 },
-                reported: Record<string, unknown>,
-              ) => {
-                if (!reportBook) {
-                  throw new Error(
-                    "This run was not started with reports, so it has none to send.",
-                  );
-                }
-
-                await sendReport(
-                  reportBook,
-                  type.name,
-                  reported,
-                  async (value) => {
-                    const checked =
-                      await type.schema?.["~standard"].validate(value);
-
-                    return checked?.issues
-                      ?.map((issue) => {
-                        return issue.message;
-                      })
-                      .join("; ");
-                  },
-                );
-              },
-              listen: async (
-                event: string | { name: string },
-                where?: Record<string, string | number | boolean>,
-              ) => {
-                const name = typeof event === "string" ? event : event.name;
-
-                // the handler is the developer's code, so the agent's
-                // `listen` list does not apply.  the reserved names do.
-                if (reservedListenEvent(name)) {
-                  throw new Error(
-                    `A thread cannot watch "${name}": a name with a \`*\`, and the events of the agent layer (\`agent/\`) and of the platform (\`inngest/\`), are reserved`,
-                  );
-                }
-
-                const filter = listenFilter(where);
-
-                return threadState.listen({
-                  event: name,
-                  ...(filter !== undefined && { if: filter }),
-                });
-              },
-              unlisten: async (
-                event: string | { name: string },
-                where?: Record<string, string | number | boolean>,
-              ) => {
-                const filter = listenFilter(where);
-
-                return threadState.listen(
-                  {
-                    event: typeof event === "string" ? event : event.name,
-                    ...(filter !== undefined && { if: filter }),
-                  },
-                  true,
-                );
-              },
-              message: async (content: Json) => {
-                const execution = getAsyncCtxSync()?.execution;
-
-                if (!execution) {
-                  throw new Error(
-                    "thread.message() must be called inside the run",
-                  );
-                }
-
-                await step.sendEvent(
-                  `thread:${data.thread}:message:${nextCount(execution.instance, "thread.message")}`,
-                  agentMessage.create(
-                    {
-                      agent: ref,
-                      thread: data.thread,
-                      content,
-                      from: senderOf(execution),
+                      return checked?.issues
+                        ?.map((issue) => {
+                          return issue.message;
+                        })
+                        .join("; ");
                     },
-                    { meta: { sessions: threadSessions(data.thread) } },
-                  ),
-                );
+                  );
+                },
+                listen: async (
+                  event: string | { name: string },
+                  where?: Record<string, string | number | boolean>,
+                ) => {
+                  const name = typeof event === "string" ? event : event.name;
+
+                  // the handler is the developer's code, so the agent's
+                  // `listen` list does not apply.  the reserved names do.
+                  if (reservedListenEvent(name)) {
+                    throw new Error(
+                      `A thread cannot watch "${name}": a name with a \`*\`, and the events of the agent layer (\`agent/\`) and of the platform (\`inngest/\`), are reserved`,
+                    );
+                  }
+
+                  const filter = listenFilter(where);
+
+                  return listen({
+                    event: name,
+                    ...(filter !== undefined && { if: filter }),
+                  });
+                },
+                unlisten: async (
+                  event: string | { name: string },
+                  where?: Record<string, string | number | boolean>,
+                ) => {
+                  const filter = listenFilter(where);
+
+                  return listen(
+                    {
+                      event: typeof event === "string" ? event : event.name,
+                      ...(filter !== undefined && { if: filter }),
+                    },
+                    true,
+                  );
+                },
+                message: async (content: Json) => {
+                  const execution = getAsyncCtxSync()?.execution;
+
+                  if (!execution) {
+                    throw new Error(
+                      "thread.message() must be called inside the run",
+                    );
+                  }
+
+                  await step.sendEvent(
+                    `thread:${threadKey}:message:${nextCount(execution.instance, "thread.message")}`,
+                    agentMessage.create(
+                      {
+                        agent: ref,
+                        thread: threadKey,
+                        content,
+                        from: senderOf(execution),
+                      },
+                      { meta: { sessions: threadSessions(threadKey) } },
+                    ),
+                  );
+                },
               },
-            },
 
-            // Slot: sandboxes. The agent's sandboxes and their tools.
-            sandboxes: Object.fromEntries(
-              Object.entries(opened)
-                .filter(([name]) => {
-                  // A machine lent for its tools only is not the code's.
-                  return !toolsOnly.has(name);
-                })
-                .map(([name, lazy]) => {
-                  return [name, agentSandbox(lazy)];
-                }),
-            ) as unknown as AgentBodyContext["sandboxes"],
+              // Slot: sandboxes. The agent's sandboxes and their tools.
+              sandboxes: Object.fromEntries(
+                Object.entries(opened)
+                  .filter(([name]) => {
+                    // A machine lent for its tools only is not the code's.
+                    return !toolsOnly.has(name);
+                  })
+                  .map(([name, lazy]) => {
+                    return [name, agentSandbox(lazy)];
+                  }),
+              ) as unknown as AgentBodyContext["sandboxes"],
 
-            // Slot: inbox. The thread's messages and how the run before this
-            // one ended.
-            inbox,
-            previousRun,
-            get restarts() {
-              return recorder.restarts;
-            },
+              // Slot: inbox. The thread's messages.
+              inbox,
 
-            // Slot: score. The run's own scores.
-            score: agentScore.score,
+              previousRun: before.last,
+              get restarts() {
+                return restarts;
+              },
 
-            // Slot: loop. The agent's own loop: its model, system and tools,
-            // with the model's `inbox_listen` and `inbox_close` among them.
-            loop: handlerLoop,
-          });
+              // Slot: score. The run's own scores.
+              score: agentScore.score,
 
-          // The last thread work is done: end the inbox. The thread-state
-          // copies stay until the sandboxes have closed, since closing them
-          // touches thread state (a second close, from the scope exit, does
-          // nothing).
-          await flushOwes(instance, owes).catch(() => undefined);
-
-          await inbox.close();
-
-          // A score the handler did not await is still written.
-          await agentScore.flush();
-        } catch (error) {
-          await closeAll();
-
-          throw error;
-        }
-
-        const rejected = await closeAll();
-
-        // The body succeeded, so an eager sandbox nothing used that failed to
-        // create is a warning, not a failed run.
-        if (rejected) {
-          logger.warn(
-            `An unused eager sandbox failed to create: ${
-              rejected.reason instanceof Error
-                ? rejected.reason.message
-                : String(rejected.reason)
-            }`,
-          );
-        }
-
-        return result;
+              // Slot: loop. The agent's own loop: its model, system and tools,
+              // with the model's `inbox_listen` and `inbox_close` among them.
+              loop: handlerLoop,
+            });
+          },
+        });
       }
 
       const als = getAsyncCtxSync();
@@ -1623,21 +1422,7 @@ export function createAgentFunction(
 
   return {
     fn,
-    cleanup,
-    finished,
-    ...(() => {
-      // Two functions hold a thread: the supervisor keeps its key and the
-      // holder holds its state. See `threadRun.ts` for why it cannot be one.
-      const thread = createThreadFunctions({
-        client,
-        config,
-        ref,
-        triggers,
-        inboxSources,
-      });
-
-      return { threadRun: thread.supervisor, threadHolder: thread.holder };
-    })(),
+    threadLoop,
     ref,
     card: cardOf(client.id, config.id, fn, {
       card: config.card,

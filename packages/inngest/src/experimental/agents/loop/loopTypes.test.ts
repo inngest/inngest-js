@@ -305,7 +305,7 @@ test("loop: a budget end carries a reason and no other end does", () => {
     agents.agent(
       { id: "loop-3", triggers: [created], model },
       async ({ inbox, loop }) => {
-        const result = await loop(await inbox.drain());
+        const result = await loop((await inbox.take()) ?? []);
 
         if (result.end === "budget") {
           expectTypeOf(result.reason).toBeString();

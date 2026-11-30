@@ -113,7 +113,7 @@ describe("discovery types", () => {
       agents.agent(
         { id: "list-1", triggers: [created], model },
         async ({ inbox, loop }) => {
-          const result = await loop(await inbox.drain());
+          const result = await loop((await inbox.take()) ?? []);
 
           for (const call of result.toolCalls) {
             if (!call.isError && call.name === "list_agents") {
@@ -140,7 +140,7 @@ describe("discovery types", () => {
       agents.agent(
         { id: "describe-1", triggers: [created], model },
         async ({ inbox, loop }) => {
-          const result = await loop(await inbox.drain());
+          const result = await loop((await inbox.take()) ?? []);
 
           for (const call of result.toolCalls) {
             if (!call.isError && call.name === "describe_agent") {

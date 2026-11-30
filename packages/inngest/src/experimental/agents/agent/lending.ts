@@ -21,7 +21,6 @@ import {
   lendableTool,
 } from "../sandboxes/defs.ts";
 import { type Grant, lendDigest } from "./grant.ts";
-import { ledgerDataIsSigned } from "./relations.ts";
 
 /**
  * What a start lends and how long the child lives: the part of the start

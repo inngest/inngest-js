@@ -8,6 +8,7 @@
  */
 
 import type { QuestionRef } from "./answer.ts";
+import { agentAnswer } from "./events.ts";
 
 /**
  * The question and answer messages of a run.
@@ -17,6 +18,7 @@ export class QuestionBook {
   private readonly replied = new Set<string>();
   private readonly asked = new Map<string, string>();
   private readonly closed = new Set<string>();
+  private readonly answered = new Set<string>();
 
   /**
    * Notes a question that reached the inbox.
@@ -61,6 +63,22 @@ export class QuestionBook {
   }
 
   /**
+   * Notes that an answer to a question the model asked reached the inbox.
+   */
+  answer(id: string): void {
+    this.answered.add(id);
+  }
+
+  /**
+   * The questions asked that have no answer yet, by ID.
+   */
+  open(): string[] {
+    return [...this.asked.keys()].filter((id) => {
+      return !this.answered.has(id) && !this.closed.has(id);
+    });
+  }
+
+  /**
    * The text of the questions the model asked, by ID.
    */
   texts(): ReadonlyMap<string, string> {
@@ -72,7 +90,7 @@ export class QuestionBook {
    * once per question; a second one, or a late one, is dropped.
    */
   admit(event: { name: string; data?: unknown }): boolean {
-    if (event.name !== "agent/answer") {
+    if (event.name !== agentAnswer.name) {
       return true;
     }
 

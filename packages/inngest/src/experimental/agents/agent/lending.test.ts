@@ -9,7 +9,6 @@ import {
   parentEndedCancel,
   planLend,
 } from "./lending.ts";
-import { signLedgerData } from "./relations.ts";
 
 describe("lending", () => {
   test("nothing lent is no plan", () => {

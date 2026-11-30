@@ -47,7 +47,7 @@ import { senderOf } from "../agent/sender.ts";
 import { compileExpression, MissingPathError } from "../cel.ts";
 import { checkAgainstSchema } from "../discovery/inputCheck.ts";
 import type { Json, JsonSchema } from "../json.ts";
-import { type Kv, typedKey } from "../kv/kv.ts";
+import { reportWireEvent, reservedEventPrefix } from "../threads/contract.ts";
 import type { SenderData } from "./events.ts";
 import { handleAddressKey } from "./handleAddressKey.ts";
 
@@ -56,7 +56,7 @@ import { handleAddressKey } from "./handleAddressKey.ts";
  * event by its exact name, so every report is sent as this one event, with its
  * type in the data, and the receiver's inbox shows it under the type's own name.
  */
-export const reportWireEvent = "agent/report";
+export { reportWireEvent };
 
 /**
  * Whether a name may not be a report type: an event name of the agent layer or
@@ -66,7 +66,7 @@ export const reservedReportType = (type: string): boolean => {
   return (
     type === "" ||
     type.includes("*") ||
-    type.startsWith("agent/") ||
+    type.startsWith(reservedEventPrefix) ||
     type.startsWith("inngest/")
   );
 };
@@ -471,7 +471,7 @@ export const resolveReports = (
 
     if (reservedReportType(type)) {
       throw new Error(
-        `The report type "${type}" is reserved: a report's event name is not empty, has no "*" and does not start with "agent/" or "inngest/".`,
+        `The report type "${type}" is reserved: a report's event name is not empty, has no "*" and does not start with "${reservedEventPrefix}" or "inngest/".`,
       );
     }
 
@@ -511,11 +511,16 @@ export const resolveReports = (
           });
 
     for (const place of where) {
+      // A function that is not an agent has no thread for a report to go to.
+      // It reads the report from the handle (`report(type)`), where the
+      // run's result carries it.
+      if (!place && targets.length === 0) {
+        continue;
+      }
+
       if (!place) {
         throw new Error(
-          targets.length === 0
-            ? `The report "${type}" has no thread to go to: it was started by a function that is not an agent, so name a thread with \`to\`.`
-            : `The report "${type}" is sent to a handle that is not an agent's thread. Use \`thread\` or \`agent.thread(key)\`.`,
+          `The report "${type}" is sent to a handle that is not an agent's thread. Use \`thread\` or \`agent.thread(key)\`.`,
         );
       }
 
@@ -544,6 +549,11 @@ export interface ReportBook {
   readonly sent: Set<string>;
 
   /**
+   * The data of the last report of each type sent.
+   */
+  readonly data: Map<string, unknown>;
+
+  /**
    * Makes what a report to `target` carries so its receiver can tell the
    * starter granted it: the run's grant and a proof for this event.
    */
@@ -551,167 +561,13 @@ export interface ReportBook {
     id: string,
     target: string,
   ) => { grant: WireGrant; pop: string };
+
+  /**
+   * The event that tells the run's own thread a report of `type` was sent, so
+   * the thread can tell the starter what never came when the run ends.
+   */
+  readonly note?: (type: string) => { name: string; data: unknown };
 }
-
-/**
- * The thread-state key of what an agent's runs on a thread expect of the
- * children they started with `start_agent`. It is the agent's own: two agents
- * may share a thread key. The `__` prefix hides it from `state().keys`.
- * @param agent The agent, as `"appId/functionId"`.
- */
-export const owesKey = (agent: string): string => {
-  return `__owes:${agent}`;
-};
-
-/**
- * What a starter expects of each child it started with owed reports, by the
- * child's thread key: the report types owed, and those that came.
- */
-export type Owes = Record<string, { required: string[]; got: string[] }>;
-
-/**
- * What the starter of children with owed reports keeps in its thread state: it
- * set the owed reports and receives them, so when a child's `agent/finished`
- * arrives it knows which never came. It is a plain set of a record the starter
- * alone writes.
- * @param thread The starter's thread state.
- * @param agent The starter, as `"appId/functionId"`.
- */
-export const owesRecord = (thread: Kv["thread"], agent: string) => {
-  const key = typedKey<Owes>(owesKey(agent));
-  const change = async (edit: (owes: Owes) => boolean) => {
-    const owes = structuredClone((await thread.get(key)) ?? {}) as Owes;
-
-    if (edit(owes)) {
-      await thread.set(key, owes);
-    }
-  };
-
-  return {
-    /**
-     * Notes the report types a child just started owes.
-     */
-    async expect(child: string, required: string[]) {
-      if (required.length === 0) {
-        return;
-      }
-
-      await change((owes) => {
-        owes[child] = { required, got: [] };
-
-        return true;
-      });
-    },
-
-    /**
-     * Notes that a report of `type` came from `child`, if the child owes any.
-     */
-    async received(child: string, type: string) {
-      await change((owes) => {
-        const entry = owes[child];
-
-        if (!entry || entry.got.includes(type)) {
-          return false;
-        }
-
-        entry.got.push(type);
-
-        return true;
-      });
-    },
-
-    /**
-     * What `child` owed and never sent, when it ended, or `undefined` when it
-     * owed nothing. The child is forgotten.
-     */
-    async missing(child: string): Promise<string[] | undefined> {
-      let missing: string[] | undefined;
-
-      await change((owes) => {
-        const entry = owes[child];
-
-        if (!entry) {
-          return false;
-        }
-
-        missing = entry.required.filter((type) => {
-          return !entry.got.includes(type);
-        });
-        delete owes[child];
-
-        return true;
-      });
-
-      return missing;
-    },
-  };
-};
-
-/**
- * What a run noted that a child owes while it was inside a step's callback,
- * where thread state cannot be written. Written once the run is outside a
- * step again, by `flushOwes`.
- */
-const pendingOwes = new WeakMap<
-  object,
-  { child: string; required: string[] }[]
->();
-
-/**
- * Notes what a started child owes. Outside a step it is written at once;
- * inside one (a tool that sandbox code called) it waits in the run until the
- * next `flushOwes`, which the run does before it reads what a child sent and
- * before it ends.
- * @param instance The run's execution instance.
- * @param inStep Whether the caller is inside a step's callback.
- * @param owes The starter's record.
- * @param child The child's thread key.
- * @param required The report types the child owes.
- */
-export const noteOwes = async (
-  instance: object,
-  inStep: boolean,
-  owes: ReturnType<typeof owesRecord>,
-  child: string,
-  required: string[],
-): Promise<void> => {
-  if (required.length === 0) {
-    return;
-  }
-
-  if (inStep) {
-    const list = pendingOwes.get(instance) ?? [];
-
-    list.push({ child, required });
-    pendingOwes.set(instance, list);
-
-    return;
-  }
-
-  await owes.expect(child, required);
-};
-
-/**
- * Writes what `noteOwes` kept while the run was inside a step.
- * @param instance The run's execution instance.
- * @param owes The starter's record.
- */
-export const flushOwes = async (
-  instance: object,
-  owes: ReturnType<typeof owesRecord>,
-): Promise<void> => {
-  const list = pendingOwes.get(instance);
-
-  if (!list || list.length === 0) {
-    return;
-  }
-
-  pendingOwes.delete(instance);
-
-  for (const { child, required } of list) {
-    await owes.expect(child, required);
-  }
-};
 
 /**
  * The reports a start event owes, as a run reads them: the schemas the start
@@ -858,6 +714,7 @@ export const sendReport = async (
   });
 
   book.sent.add(type);
+  book.data.set(type, data);
 
   if (destinations.length === 0) {
     return;
@@ -870,32 +727,35 @@ export const sendReport = async (
 
   await step.sendEvent(
     key === undefined ? `report:${type}:${n}` : `report:${type}`,
-    destinations.map((destination, index) => {
-      // The ID is the event's own, so a proof can be made for it.
-      const id = `report:${execution.ctx.runId}.${n}.${index}`;
+    [
+      ...(book.note ? [book.note(type)] : []),
+      ...destinations.map((destination, index) => {
+        // The ID is the event's own, so a proof can be made for it.
+        const id = `report:${execution.ctx.runId}.${n}.${index}`;
 
-      return event.create(
-        {
-          ...(data as Record<string, unknown>),
-          [routingKey]: {
-            agent: destination.agent,
-            thread: destination.thread,
-            type,
-            from,
-            ...book.proof?.(id, destination.thread),
-          },
-        } as ReportEnvelope,
-        {
-          id,
-          meta: {
-            sessions: {
-              agent_session: destination.thread,
-              agent_thread: destination.thread,
+        return event.create(
+          {
+            ...(data as Record<string, unknown>),
+            [routingKey]: {
+              agent: destination.agent,
+              thread: destination.thread,
+              type,
+              from,
+              ...book.proof?.(id, destination.thread),
+            },
+          } as ReportEnvelope,
+          {
+            id,
+            meta: {
+              sessions: {
+                agent_session: destination.thread,
+                agent_thread: destination.thread,
+              },
             },
           },
-        },
-      );
-    }),
+        );
+      }),
+    ] as Parameters<typeof step.sendEvent>[1],
   );
 };
 

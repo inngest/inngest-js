@@ -23,7 +23,6 @@ import {
   announceOnSync,
   rememberCard,
 } from "../discovery/discovery.ts";
-import type { AgentModel } from "../loop/loop.ts";
 import type { SandboxToolNames } from "../sandboxes/defs.ts";
 import type {
   ThreadCronEvent,
@@ -36,7 +35,6 @@ import type {
 } from "../threads/threadTrigger.ts";
 import { createAgentFunction } from "./agentFunction.ts";
 import { askTimeoutFunction } from "./askTimeout.ts";
-import { agentFinishedFunction } from "./finishedRelay.ts";
 import { parentEndedFunction } from "./lending.ts";
 import { createSharedToolFunction } from "./sharedToolFunction.ts";
 import type {
@@ -44,7 +42,6 @@ import type {
   AgentBodyContext,
   AgentFunction,
   AgentFunctionConfig,
-  InboxSource,
   InboxSourceInput,
   ModelField,
   ModelFieldOf,
@@ -274,12 +271,6 @@ export interface Agents<TClient extends Inngest.Any = Inngest.Any> {
 const announceFunctions = new WeakMap<object, InngestFunction.Any>();
 
 /**
- * The function that reports the end of runs `start_agent` began, one per
- * client.
- */
-const finishedFunctions = new WeakMap<object, InngestFunction.Any>();
-
-/**
  * The function that answers a model's unanswered question `timed_out`, one per
  * client.
  */
@@ -369,8 +360,7 @@ export const createAgents = <TClient extends Inngest.Any>(
         announceFunctions.set(client, announceFunction(client));
       }
 
-      if (!finishedFunctions.has(client)) {
-        finishedFunctions.set(client, agentFinishedFunction(client));
+      if (!askTimeoutFunctions.has(client)) {
         askTimeoutFunctions.set(client, askTimeoutFunction(client));
       }
 
@@ -381,26 +371,18 @@ export const createAgents = <TClient extends Inngest.Any>(
     }) as unknown as Agents<TClient>["agent"],
     functions: () => {
       const functions = made.flatMap((created) => {
-        // The thread run is served beside the agent's own: a user declares one
-        // agent and gets both functions.
-        return [
-          created.fn,
-          created.threadRun,
-          created.threadHolder,
-          created.cleanup,
-          created.finished,
-        ];
+        // The thread's loop is served beside the agent's own function: a user
+        // declares one agent and gets both.
+        return [created.fn, created.threadLoop];
       });
       const announcer = announceFunctions.get(client);
-      const relay = finishedFunctions.get(client);
       const timeout = askTimeoutFunctions.get(client);
 
-      if (made.length > 0 && announcer && relay && timeout) {
+      if (made.length > 0 && announcer && timeout) {
         return [
           ...hosted,
           ...functions,
           announcer,
-          relay,
           timeout,
           parentEndedFunction(client),
         ];
@@ -501,7 +483,6 @@ export type {
   AgentFunctionConfig,
   AgentFunctionInput,
   AgentMessage,
-  AgentThreadKeys,
   AgentTypeDefaults,
   AgentTypes,
   AgentTypesOf,

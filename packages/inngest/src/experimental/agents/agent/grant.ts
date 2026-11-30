@@ -12,6 +12,7 @@
  *     rep=["milestone","billing/triage","billing/triage:01J.0"]   report route
  *     lend=3f9a...                      digest of what is lent
  *     depth=1                           levels of sub-agents still allowed
+ *     idle=3600                         seconds its threads may sit idle
  *     start=[{"effects":"read"}]        an inherited discovery list (agents)
  *     tool=[{"app":"billing"}]          an inherited discovery list (tools)
  *     exp=1762800000                    hard end
@@ -20,8 +21,8 @@
  * thread that holds it; it is left out on the wire and read from the event)
  * and holds `iss`, `iat`, `until`, `par`, `run`, `rep` and `lend`:
  * what the holder may do. Only the last block counts for those. The
- * restriction lines (`depth`, `start`, `tool`, `exp`) count wherever they
- * are: the lowest depth wins, every list must match and the earliest `exp`
+ * restriction lines (`depth`, `idle`, `start`, `tool`, `exp`) count wherever
+ * they are: the lowest depth and idle win, every list must match and the earliest `exp`
  * ends the grant, so a line can only narrow.
  *
  * The chain: each line re-signs over the previous tag. A restriction line
@@ -49,7 +50,11 @@ import hashjs from "hash.js";
 import type { Inngest } from "../../../components/Inngest.ts";
 import { NonRetriableError } from "../../../components/NonRetriableError.ts";
 import type { NormalizedDiscoveryEntry } from "../discovery/match.ts";
-import type { GrantData } from "../inbox/events.ts";
+import {
+  agentMessage,
+  agentQuestion,
+  type GrantData,
+} from "../inbox/events.ts";
 import { type EffectiveLimits, readInheritedLimits } from "./limits.ts";
 import { fullMac, type SigningKeys, secretsOf } from "./relations.ts";
 
@@ -70,7 +75,7 @@ const maxBytes = 8192;
  * Lines that only narrow. They are folded into the chain without the signing
  * key, so a holder can add them.
  */
-const restrictions = new Set(["exp", "depth", "start", "tool"]);
+const restrictions = new Set(["exp", "depth", "idle", "start", "tool"]);
 
 /**
  * A grant as it travels: its lines and the chained signature.
@@ -186,10 +191,19 @@ const seconds = (value: string): number | undefined => {
 };
 
 /**
+ * The seconds an `idle=` line allows, or `undefined` for any other line. A
+ * value that does not read is 0, which closes the limit.
+ */
+export const idleOfLine = (line: string): number | undefined => {
+  return nameOf(line) === "idle" ? (seconds(lineValue(line)) ?? 0) : undefined;
+};
+
+/**
  * Reads the lines of a chain that verified.
  */
 const parse = (lines: string[], sig: string): Grant | undefined => {
   let depth: number | undefined;
+  let idle: number | undefined;
   let exp: number | undefined;
   const agents: unknown[] = [];
   const tools: unknown[] = [];
@@ -205,6 +219,8 @@ const parse = (lines: string[], sig: string): Grant | undefined => {
     if (name === "depth") {
       // A line that does not read closes the limit.
       depth = Math.min(depth ?? Infinity, seconds(value) ?? 0);
+    } else if (name === "idle") {
+      idle = Math.min(idle ?? Infinity, idleOfLine(line) ?? 0);
     } else if (name === "exp") {
       exp = Math.min(exp ?? Infinity, seconds(value) ?? 0);
     } else if (name === "start") {
@@ -261,6 +277,7 @@ const parse = (lines: string[], sig: string): Grant | undefined => {
   const limits = readInheritedLimits({
     limits: {
       ...(depth !== undefined && { depth }),
+      ...(idle !== undefined && { idle }),
       discovery: {
         ...(agents.length > 0 && { agents }),
         ...(tools.length > 0 && { tools }),
@@ -401,7 +418,7 @@ export const mintGrant = (client: SigningKeys, block: GrantBlock): Grant => {
  * original. It needs no key. Any other line is refused: only an app of the
  * environment can add those.
  * @param grant The grant.
- * @param extra The lines: `depth=`, `start=`, `tool=` or `exp=`.
+ * @param extra The lines: `depth=`, `idle=`, `start=`, `tool=` or `exp=`.
  */
 export const attenuate = (grant: Grant, extra: string[]): Grant => {
   for (const line of extra) {
@@ -497,6 +514,10 @@ export const restrictionLines = (
 
   if (wanted.depth !== undefined) {
     lines.push(`depth=${wanted.depth}`);
+  }
+
+  if (wanted.idle !== undefined && wanted.idle !== inherited?.idle) {
+    lines.push(`idle=${wanted.idle}`);
   }
 
   for (const [kind, name] of [
@@ -741,7 +762,7 @@ export const startGrantOf = (
   const inner = event;
 
   // Only a message or a question carries what a start or a message relies on.
-  if (inner?.name !== "agent/message" && inner?.name !== "agent/question") {
+  if (inner?.name !== agentMessage.name && inner?.name !== agentQuestion.name) {
     return undefined;
   }
 
@@ -854,16 +875,27 @@ export const renewalOfExecution = (instance: object): Renewal | undefined => {
  * The keys of the threads an execution started, so it can renew their grants
  * when it messages them even when the key carries no tag.
  */
-const startedKeys = new WeakMap<object, Set<string>>();
+const startedKeys = new WeakMap<object, Map<string, string>>();
 
 /**
  * Notes a thread an execution started.
  */
-export const noteStarted = (instance: object, key: string): void => {
-  const keys = startedKeys.get(instance) ?? new Set();
+export const noteStarted = (
+  instance: object,
+  key: string,
+  address: string, // the agent the thread is of
+): void => {
+  const keys = startedKeys.get(instance) ?? new Map<string, string>();
 
-  keys.add(key);
+  keys.set(key, address);
   startedKeys.set(instance, keys);
+};
+
+/**
+ * The threads an execution started, as key to agent.
+ */
+export const startedBy = (instance: object): Record<string, string> => {
+  return Object.fromEntries(startedKeys.get(instance) ?? []);
 };
 
 /**

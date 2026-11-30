@@ -9,6 +9,8 @@
  * Limits gate calls made through the SDK only. A raw `step.invoke` or
  * `sendEvent` to another agent is not checked.
  */
+
+import ms, { type StringValue } from "ms";
 import type {
   DiscoveryEntry,
   NormalizedDiscoveryEntry,
@@ -31,6 +33,16 @@ export interface AgentLimits {
    * this or one less than its parent's remaining depth, whichever is lower.
    */
   depth?: number;
+
+  /**
+   * EXPERIMENTAL: how long a thread of this agent is kept with nothing
+   * happening on it and no thread it started left, as seconds or a time string
+   * (`"30m"`, `"7d"`). Default 7 days. After it the thread ends: its state
+   * and sandboxes go, and so do the threads it started. The tightest wins: a
+   * sub-agent's threads get this or what the agent that started them has,
+   * whichever is shorter.
+   */
+  idle?: number | string;
 }
 
 /**
@@ -42,6 +54,11 @@ export interface EffectiveLimits {
    * Levels of sub-agents still allowed below. 0 means none.
    */
   depth?: number;
+
+  /**
+   * Seconds a thread may sit idle before it ends, when anything caps it.
+   */
+  idle?: number;
 
   /**
    * One list per agent in the chain that set `discovery.agents` or
@@ -116,6 +133,25 @@ const isRecord = (value: unknown): value is Record<string, unknown> => {
 };
 
 /**
+ * An idle limit in seconds.
+ */
+export const idleSeconds = (
+  idle: AgentLimits["idle"] | undefined,
+): number | undefined => {
+  if (idle === undefined) {
+    return undefined;
+  }
+
+  const read = typeof idle === "number" ? idle * 1000 : ms(idle as StringValue);
+
+  if (typeof read !== "number" || !Number.isFinite(read) || read <= 0) {
+    throw new Error(`limits.idle is not a duration: ${JSON.stringify(idle)}`);
+  }
+
+  return Math.ceil(read / 1000);
+};
+
+/**
  * The smaller of two optional caps.
  */
 const lower = (
@@ -178,8 +214,11 @@ export const narrowLimits = (
       : []),
   ];
 
+  const idle = lower(idleSeconds(own?.idle), inherited?.idle);
+
   return {
     depth: lower(own?.depth, inherited?.depth) ?? defaultDepth,
+    ...(idle !== undefined && { idle }),
     ...((agents.length > 0 || tools.length > 0) && {
       discovery: {
         ...(agents.length > 0 && { agents }),
@@ -235,8 +274,11 @@ export const narrowInherited = (
   const agents = mergeLists(a.discovery?.agents, b.discovery?.agents);
   const tools = mergeLists(a.discovery?.tools, b.discovery?.tools);
 
+  const idle = lower(a.idle, b.idle);
+
   return {
     depth: lower(a.depth, b.depth),
+    ...(idle !== undefined && { idle }),
     ...((agents.length > 0 || tools.length > 0) && {
       discovery: {
         ...(agents.length > 0 && { agents }),
@@ -299,6 +341,7 @@ export const readInheritedLimits = (
 
   return {
     depth: number(raw.depth),
+    ...(raw.idle !== undefined && { idle: number(raw.idle) }),
     ...((agents.length > 0 || tools.length > 0 || closed) && {
       discovery: closed
         ? { agents: [[]], tools: [[]] }
@@ -343,10 +386,11 @@ export const childLimits = (
    */
   state: LimitState,
 ): EffectiveLimits => {
-  const { depth, discovery } = state.limits;
+  const { depth, idle, discovery } = state.limits;
 
   return {
     ...(depth !== undefined && { depth: depth - 1 }),
+    ...(idle !== undefined && { idle }),
     ...(discovery && { discovery }),
   };
 };

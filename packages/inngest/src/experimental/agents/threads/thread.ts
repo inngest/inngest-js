@@ -1,40 +1,41 @@
 /**
  * @module
- * EXPERIMENTAL: thread handles. A thread is one agent conversation with an
- * address: its key. It spans many runs.
+ * EXPERIMENTAL: thread handles, and the pure pieces of a thread's protocol. A
+ * thread is one agent conversation with an address: its key. It spans many
+ * runs.
  *
- * Everything sent to a thread is a plain event (`agent/message`,
- * so messages show up in the
- * event stream, can be inspected and shared like any other event, and start a
- * run when none is live: the agent function has a singleton
- * per thread, so a message sent while a run is live is skipped as a trigger and
- * reaches the run through its subscription instead.
+ * Everything sent to a thread is a plain event (`agent/message`, ...), so
+ * messages show up in the event stream and can be inspected like any other
+ * event. The thread's loop appends each one to its log and pokes the agent
+ * (see `threadLoop.ts`).
  */
 
-import type { InngestApi } from "../../../api/api.ts";
 import { getAsyncCtxSync } from "../../../components/execution/als.ts";
 import type { Inngest } from "../../../components/Inngest.ts";
 import { step } from "../../../components/InngestStepTools.ts";
-import { inboxOpenedPromise } from "../../../components/inbox/Inbox.ts";
+import {
+  inboxOpenedPromise,
+  type UntypedInboxMessage,
+} from "../../../components/inbox/Inbox.ts";
+import { addEventIs } from "../../../components/triggers/triggers.ts";
+import { internalEvents } from "../../../helpers/consts.ts";
 import { nextCount } from "../agent/executionCounter.ts";
 import {
   hasStarted,
   renewalFor,
   unattachedGrantSeconds,
 } from "../agent/grant.ts";
-import type { LentRecord } from "../agent/lending.ts";
-import type { EffectiveLimits } from "../agent/limits.ts";
-import type { LastRun } from "../agent/recovery.ts";
 import { relationOf } from "../agent/relations.ts";
 import {
+  AgentReportMissingError,
   AgentStoppedError,
   AgentTimeoutError,
   noop,
+  type ReportDataOf,
   type ResultOptions,
 } from "../agent/runResults.ts";
 import { senderOf } from "../agent/sender.ts";
-import type { StepWithSubscribe } from "../agent/types.ts";
-import { parseWithAsync } from "../agent/validate.ts";
+import type { InboxSource, StepWithSubscribe } from "../agent/types.ts";
 import {
   type AgentAnswerData,
   type AgentMessageData,
@@ -46,8 +47,15 @@ import {
   agentQuestion,
 } from "../inbox/events.ts";
 import { handleAddressKey } from "../inbox/handleAddressKey.ts";
+import {
+  reportWireEvent,
+  reservedReportType,
+  routingKey,
+  routingOf,
+  withoutRouting,
+} from "../inbox/reports.ts";
 import type { Json } from "../json.ts";
-import { type KvScopeInstance, kv } from "../kv/kv.ts";
+import { reservedEventPrefix, threadEnd, threadStop } from "./contract.ts";
 
 /**
  * The name of the event `thread.message()` sends.
@@ -82,126 +90,6 @@ export type TriggerEvent<TName extends string = string, TData = unknown> = {
 export type ThreadStatus = "running" | "waiting" | "idle";
 
 /**
- * What the agent function keeps in the thread KV (key `__state:<agent>`, see
- * `threadRecordKey`) for the thread state. Keys starting with `__` are hidden
- * from `keys`.
- */
-export interface ThreadRecord {
-  status: ThreadStatus;
-  turn: number;
-  summary?: string;
-  usage: { input: number; output: number; usd?: number };
-
-  /**
-   * The limits the agent that started this thread passed down, narrowed over
-   * every start. Every later run of the thread applies them, so a sub-agent
-   * woken by a plain message stays inside them.
-   */
-  inherited?: EffectiveLimits;
-
-  /**
-   * The run that wrote the record last, so a finished run never overwrites
-   * the record of a newer one.
-   */
-  runId?: string;
-
-  /**
-   * The latest status changes with the time of each (milliseconds since the
-   * epoch), so a message can be placed against what the thread was doing when
-   * it arrived, not when it is looked at.
-   */
-  transitions?: { status: ThreadStatus; at: number }[];
-
-  /**
-   * The message the run is answering, from its delivery until the run waits
-   * for the next one. A failed run resends it.
-   */
-  inflight?: Inflight;
-
-  /**
-   * The model call (run and step) whose turn the record last took in, so a
-   * retried step does not count its usage twice.
-   */
-  turnStep?: string;
-
-  /**
-   * The IDs of the `agent/message` events the run took after the one that
-   * started it, so the finished function can tell each sender how the run
-   * ended. Only the run named in `run` counts.
-   */
-  folded?: { run: string; ids: string[] };
-
-  /**
-   * The lend the first run took: the parent run that lent, the names of the
-   * tools lent and the run that took it. Kept so a copy of the start message
-   * cannot take the lend again and a later message can be told the tools are
-   * gone.
-   */
-  lent?: LentRecord;
-
-  /**
-   * The process (boot) that wrote the record last.
-   */
-  host?: string;
-
-  /**
-   * How many times the run has continued in another process since it began.
-   */
-  restarts?: number;
-}
-
-/**
- * The message a turn answers, as a failed run resends it: the text of an
- * `agent/message`, or any other event as it came.
- */
-export type Inflight =
-  | {
-      content: Json;
-      event?: undefined;
-
-      /**
-       * The message's ID, whose sender waits for its result, and who sent it.
-       */
-      id?: string;
-      from?: unknown;
-    }
-  | { event: { id?: string; name: string; data: unknown }; text?: undefined };
-
-/**
- * The thread KV key of an agent's run record. Run records belong to an agent
- * (its address, `"appId/functionId"`) as well as a thread key, because two
- * agents may share a thread key: each keeps its own record, while the keys your
- * code sets in `kv.thread` stay shared by the key.
- * @param agent The agent, as `"appId/functionId"`.
- */
-export const threadRecordKey = (agent: string): string => {
-  return `__state:${agent}`;
-};
-
-/**
- * The thread KV key of how the agent's last run on the thread ended. It is a
- * key of its own, not a field of the record, because the record is rewritten
- * whole by whichever run writes it last.
- * @param agent The agent, as `"appId/functionId"`.
- */
-export const lastRunRecordKey = (agent: string): string => {
-  return `__lastRun:${agent}`;
-};
-
-/**
- * The thread KV key of the agent's remembered history.
- * @param agent The agent, as `"appId/functionId"`.
- */
-export const historyRecordKey = (agent: string): string => {
-  return `__history:${agent}`;
-};
-
-/**
- * The longest `summary` kept.
- */
-export const summaryLength = 500;
-
-/**
  * Options of `ask()`.
  */
 export interface AskOptions {
@@ -217,13 +105,29 @@ export interface AskOptions {
  */
 export interface RunHandle<TOutput = unknown> {
   /**
-   * Waits for the output of the run that took the message: the live run it
+   * Waits for the run that took the message and gives its output: the last
+   * text it produced, or what its handler returned. For a typed answer, ask
+   * for a report and wait with `report(type)`. The run is the live run it
    * folded into (which, for a trigger-started run, ends after its `idle`), or
    * a new run it started on an idle thread. It throws when the run failed or
    * was stopped. With a `timeout` it throws an `AgentTimeoutError` when the run
    * is not done in time, and the run keeps going. It works whenever it is called.
    */
   result(options?: ResultOptions): Promise<TOutput>;
+
+  /**
+   * EXPERIMENTAL: waits for the run to end and gives the data of the report
+   * of `type` it sent, typed by the event type's schema (the last one, when
+   * it sent several). It throws an `AgentReportMissingError` when the run
+   * ended without sending one, and as `result()` does when the run failed,
+   * was stopped or is not done in time. Use it, not `result()`, when you act
+   * on what comes back: `result()` is only the last text the run produced.
+   * The agent must have been started with the report (`reports`).
+   */
+  report<TEvent extends { readonly name: string; readonly schema?: unknown }>(
+    type: TEvent,
+    options?: ResultOptions,
+  ): Promise<ReportDataOf<TEvent>>;
 }
 
 /**
@@ -260,14 +164,20 @@ export interface ThreadHandle<TOutput = unknown> {
   ask(question: string, options?: AskOptions): Promise<string | null>;
 
   /**
-   * Stops the thread by cancelling its live run by its run ID through the
-   * Inngest API, so it needs the API reachable from where you call it (the
-   * signing key, or the Dev Server), and works for any thread key. A thread
-   * with no live run has nothing to stop, and the call does nothing. A KV
-   * store that is not configured throws. It reads the thread's record, so
-   * with the ledger KV store it works inside a function only.
+   * Stops the thread's live run by sending the event that cancels it, and
+   * works for any thread key. The thread and its history are kept. A thread
+   * with no live run has nothing to stop, and the call does nothing.
    */
   stop(): Promise<void>;
+
+  /**
+   * EXPERIMENTAL: ends the thread for good. Its live run is stopped, its
+   * sandboxes are destroyed, the threads it started end with it, and its
+   * history and state are deleted. A later message to a thread `start()`
+   * made fails; a key of your own choosing starts a new, empty thread. A
+   * thread nobody dismisses ends when it has been idle for `limits.idle`.
+   */
+  dismiss(): Promise<void>;
 }
 
 /**
@@ -276,15 +186,6 @@ export interface ThreadHandle<TOutput = unknown> {
  */
 export function threadSessions(key: string): Record<string, string> {
   return { agent_session: key, agent_thread: key };
-}
-
-/**
- * The thread KV scope of a client, readable outside a function.
- * @param client Inngest client.
- * @param key Thread key.
- */
-export function threadKv(client: Inngest.Any, key: string): KvScopeInstance {
-  return kv.with(client).scope("thread", key);
 }
 
 /**
@@ -372,10 +273,13 @@ export function sendMessage<TOutput = unknown>(
   const opened = inboxOpenedPromise(answers);
   const sent = step.sendEvent(`${id}:send`, event);
   const ready = Promise.all([opened, sent]);
-  const handle: RunHandle<TOutput> = {
-    async result(options) {
-      await ready;
+  // How the run ended, once it is known: `result()` and `report()` read the
+  // one answer.
+  let ended: AgentMessageResultData | undefined;
+  const completed = async (options?: ResultOptions) => {
+    await ready;
 
+    if (!ended) {
       const got =
         options?.timeout === undefined
           ? await answers.next()
@@ -385,17 +289,34 @@ export function sendMessage<TOutput = unknown>(
         throw new AgentTimeoutError(`${agent} (thread ${key})`);
       }
 
-      const data = got.data as AgentMessageResultData;
+      ended = got.data as AgentMessageResultData;
+    }
 
-      if (data.status === "failed") {
-        throw new Error(data.error);
+    if (ended.status === "failed") {
+      throw new Error(ended.error);
+    }
+
+    if (ended.status === "stopped") {
+      throw new AgentStoppedError(agent, ended.run_id);
+    }
+
+    return ended;
+  };
+  const handle: RunHandle<TOutput> = {
+    async result(options) {
+      return (await completed(options)).output as TOutput;
+    },
+    async report(type, options) {
+      const reports = (await completed(options)).reports ?? {};
+
+      if (!Object.hasOwn(reports, type.name)) {
+        throw new AgentReportMissingError(
+          `${agent} (thread ${key})`,
+          type.name,
+        );
       }
 
-      if (data.status === "stopped") {
-        throw new AgentStoppedError(agent, data.run_id);
-      }
-
-      return data.output as TOutput;
+      return reports[type.name] as never;
     },
   };
   // The call is done when the message is sent: the open and the send are both
@@ -408,7 +329,10 @@ export function sendMessage<TOutput = unknown>(
 
   called.catch(noop);
 
-  return Object.assign(called, { result: handle.result });
+  return Object.assign(called, {
+    result: handle.result,
+    report: handle.report,
+  });
 }
 
 /**
@@ -471,27 +395,35 @@ export function threadHandle<TOutput = unknown>(
       return data?.outcome === "answered" ? data.text : null;
     },
     async stop() {
-      // The live run is the one the thread record names. A thread with no
-      // record, or whose record says no run is live, has nothing to cancel.
-      const record = (await threadKv(client, key).get(
-        threadRecordKey(agent),
-      )) as ThreadRecord | undefined;
+      // The run that is live on the thread is cancelled by this event, and
+      // its thread tells whoever waits on it. With no live run it does nothing.
+      const stop = threadStop.create({ agent, thread: key });
+      const execution = stepContext();
 
-      if (
-        !record?.runId ||
-        (record.status !== "running" && record.status !== "waiting")
-      ) {
-        return;
+      if (execution) {
+        await step.sendEvent(
+          `thread:${key}:stop:${nextCount(execution.instance, "thread.stop")}`,
+          stop,
+        );
+      } else {
+        await client.send(stop);
       }
+    },
+    async dismiss() {
+      const end = threadEnd.create({
+        agent,
+        thread: key,
+        reason: "dismissed",
+      });
+      const execution = stepContext();
 
-      const res = await (
-        client as unknown as { inngestApi: InngestApi }
-      ).inngestApi.cancelRun(record.runId);
-
-      // The record said the run was live: a run that has just ended is a 404,
-      // and it is stopped.
-      if (!res.ok && res.error?.status !== 404) {
-        throw new Error(res.error?.error ?? "Could not cancel the run.");
+      if (execution) {
+        await step.sendEvent(
+          `thread:${key}:dismiss:${nextCount(execution.instance, "thread.dismiss")}`,
+          end,
+        );
+      } else {
+        await client.send(end);
       }
     },
   };
@@ -500,4 +432,203 @@ export function threadHandle<TOutput = unknown>(
   return Object.assign(handle, {
     [handleAddressKey]: { agent, thread: key },
   });
+}
+
+/**
+ * The first entry each run read, by the event the run was started with. A run
+ * starts on a poke, which carries the thread's key and nothing else.
+ */
+const woken = new WeakMap<
+  object,
+  { id?: string; name: string; data: unknown }
+>();
+
+/**
+ * Notes the first entry a run read, so `wakingEvent` can answer for its poke.
+ */
+export const noteWakingEvent = (
+  poke: object,
+  first: { id?: string; name: string; data: unknown },
+): void => {
+  woken.set(poke, first);
+};
+
+/**
+ * EXPERIMENTAL: the event an agent run was woken by, as it was sent: the first
+ * entry the run read from its thread. Who sent it, what it grants and what it
+ * asks for are all there. Any event that is not a poke is itself.
+ */
+export const wakingEvent = <
+  T extends { id?: string; name?: string; data?: unknown },
+>(
+  event: T,
+): T | { id?: string; name: string; data: unknown } => {
+  return woken.get(event) ?? event;
+};
+
+/**
+ * A subscription a thread holds because the agent asked for it while it ran.
+ */
+export interface ThreadListen {
+  event: string;
+
+  /**
+   * A CEL filter, already resolved against the thread.
+   */
+  if?: string;
+
+  /**
+   * The part of `if` the model wrote, which a drop is found by.
+   */
+  where?: string;
+
+  /**
+   * What the model (or handler) asked for, as it asked, for the record.
+   */
+  asked?: string;
+}
+
+/**
+ * Whether a thread must not subscribe to an event name. The thread's loop
+ * applies an `agent/` event by its name alone, and a name with a `*` matches
+ * no event.
+ */
+export const reservedListenEvent = (name: string): boolean => {
+  return (
+    name === "" ||
+    name.includes("*") ||
+    name.startsWith(reservedEventPrefix) ||
+    name.startsWith("inngest/")
+  );
+};
+
+/**
+ * The events the agent layer sends to a thread.
+ */
+export const ownEvents: string[] = [
+  agentMessageEvent,
+  agentQuestionEvent,
+  agentAnswerEvent,
+  agentFinishedEvent,
+  reportWireEvent,
+];
+
+/**
+ * A message as the agent sees it. The event stays as it came. It has `is()`.
+ * @param message The message as it was saved.
+ */
+export const resentAs = (message: UntypedInboxMessage): UntypedInboxMessage => {
+  const as = { ...message };
+  // A report is sent with its routing around it; the message is the report's
+  // own data under its type's name, with the sender beside it as `from` and
+  // what it relies on in `report`.
+  if (as.name === reportWireEvent) {
+    const routing = routingOf(as.data);
+
+    if (
+      typeof routing?.type === "string" &&
+      !reservedReportType(routing.type)
+    ) {
+      return addEventIs({
+        ...as,
+        name: routing.type,
+        data: withoutRouting(as.data),
+        ...(routing.from !== undefined && { from: routing.from }),
+        report: {
+          ...(routing.grant !== undefined && { grant: routing.grant }),
+          ...(routing.pop !== undefined && { pop: routing.pop }),
+        },
+      } as UntypedInboxMessage);
+    }
+
+    return addEventIs(as);
+  }
+
+  const data = as.data as
+    | { content?: unknown; from?: { typed?: boolean } }
+    | undefined;
+
+  // The message `start()` sends to an agent with an `invoke()` trigger carries
+  // the typed input as its content; the run's event has the trigger's shape.
+  if (as.name === agentMessageEvent && data?.from?.typed === true) {
+    return addEventIs({
+      ...as,
+      name: internalEvents.FunctionInvoked,
+      data: data.content,
+    } as UntypedInboxMessage);
+  }
+
+  return addEventIs(as);
+};
+
+/**
+ * An event as the subscription saves it.
+ */
+export interface RawEvent {
+  id?: string;
+  name: string;
+  data: unknown;
+  stream?: number;
+}
+
+export function quote(value: string) {
+  return JSON.stringify(value);
+}
+
+/**
+ * The path in a CEL expression to the routing fields of an own event: the
+ * data itself, or for a report the reserved key, which only a bracket reaches.
+ * @param name The event's name.
+ * @param root `event` or `async`.
+ */
+const routingPath = (name: string, root: "event" | "async"): string => {
+  return name === reportWireEvent
+    ? `${root}.data[${quote(routingKey)}]`
+    : `${root}.data`;
+};
+
+/**
+ * The condition under which an own event starts a run of an agent: it is for
+ * that agent, and not `quiet`.
+ * @param name The event's name.
+ * @param ref The agent, as `"appId/functionId"`.
+ */
+export const ownTriggerFilter = (name: string, ref: string): string => {
+  const path = routingPath(name, "event");
+
+  return name === reportWireEvent
+    ? `${path}.agent == ${quote(ref)}`
+    : `${path}.agent == ${quote(ref)} && ${path}.quiet != true`;
+};
+
+/**
+ * The condition under which an own event belongs to one thread's inbox.
+ * @param name The event's name.
+ * @param ref The agent, as `"appId/functionId"`.
+ * @param thread The thread's key.
+ */
+export const ownInboxFilter = (
+  name: string,
+  ref: string,
+  thread: string,
+): string => {
+  const path = routingPath(name, "async");
+
+  return `${path}.agent == ${quote(ref)} && ${path}.thread == ${quote(thread)}`;
+};
+
+/**
+ * The CEL for the thread an own event names, over `event`.
+ * @param name The event's name.
+ */
+export const ownThreadPath = (name: string): string => {
+  return `${routingPath(name, "event")}.thread`;
+};
+
+/**
+ * The name of an event source.
+ * @param source A name or an event type.
+ */
+export function eventNameOf(source: InboxSource["event"]): string {
+  return typeof source === "string" ? source : source.name;
 }

@@ -34,7 +34,7 @@ import type { Context } from "../../../types.ts";
 import { limitStateOf } from "../agent/limits.ts";
 import { cardsAreSigned, signCards } from "../agent/relations.ts";
 import type { Json, JsonSchema } from "../json.ts";
-import { wakingEvent } from "../threads/wakingEvent.ts";
+import { wakingEvent } from "../threads/thread.ts";
 import type { AgentCardTool } from "./cardTools.ts";
 import { type AppFunctions, readAppFunctions } from "./functions.ts";
 import {

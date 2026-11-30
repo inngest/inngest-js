@@ -36,7 +36,7 @@ describe("inbox", () => {
           expectTypeOf(timed).toEqualTypeOf<
             InboxMessage<typeof inbox> | null | undefined
           >();
-          expectTypeOf(await inbox.drain()).toBeArray();
+          expectTypeOf((await inbox.take()) ?? []).toBeArray();
           expectTypeOf(inbox).not.toHaveProperty("listen");
           expectTypeOf(inbox).not.toHaveProperty("of");
         },

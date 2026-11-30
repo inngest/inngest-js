@@ -34,9 +34,16 @@ import type { IsAny } from "../../../helpers/types.ts";
 import { type BriefingParts, briefingText } from "../agent/briefing.ts";
 import { nextCount } from "../agent/executionCounter.ts";
 import { taggedKeyAddress } from "../agent/relations.ts";
+import { noticeWording } from "../agent/threadWording.ts";
 import type { Json } from "../json.ts";
-import { kv } from "../kv/kv.ts";
-import { historyRecordKey } from "../threads/thread.ts";
+import {
+  agentAnswer,
+  agentFinished,
+  agentMessage,
+  agentQuestion,
+  groupJoinedEntry,
+  threadEndedEntry,
+} from "../threads/contract.ts";
 import {
   type AgentCompaction,
   type AgentCompactionOptions,
@@ -93,10 +100,12 @@ const maxOwedReminders = 2;
 
 const whoOf = (from: Sender | undefined): string => {
   if (from?.kind === "function") {
-    return `function ${from.id ?? "unknown"}`;
+    return noticeWording.functionSender(
+      from.id ?? noticeWording.unknownFunction,
+    );
   }
 
-  return from?.address ?? "an agent";
+  return from?.address ?? noticeWording.unknownSender;
 };
 
 const textOfJson = (value: unknown): string => {
@@ -115,9 +124,11 @@ const textOfJson = (value: unknown): string => {
  *   for its starter's.
  * - `agent/question`: the question, its id, who asked, and a pointer to the
  *   `reply` tool.
- * - `agent/finished`: which agent and thread finished, the outcome, then the
- *   output or the error, and the owed reports it never sent when the app has
+ * - `agent/finished`: which agent and thread finished, the outcome (or that
+ *   it has not finished and what it waits for), then the output or the error, and the owed reports it never sent when the app has
  *   no KV store.
+ * - `agent/thread.ended`: which agent and thread ended without being
+ *   dismissed, and why.
  * - `agent/group.joined`: who joined the group and the thread key to reach it
  *   with.
  * - a report (an event of the type the starter asked for, such as
@@ -142,9 +153,11 @@ export const formatEvent = (
   const from = (report ? (event as { from?: unknown }).from : data.from) as
     | Sender
     | undefined;
-  const where = from?.key === undefined ? "" : ` (thread ${from.key})`;
+  const where =
+    from?.key === undefined ? "" : noticeWording.senderThread(from.key);
+  const who = `${whoOf(from)}${where}`;
 
-  if (event.name === "agent/message") {
+  if (event.name === agentMessage.name) {
     const content = data.content;
 
     if (content === undefined) {
@@ -152,7 +165,7 @@ export const formatEvent = (
     }
 
     if (from) {
-      return `Message from ${whoOf(from)}${where}: ${textOfJson(content)}`;
+      return noticeWording.message(who, textOfJson(content));
     }
 
     // An agent that another agent started works for it, so a message from
@@ -160,63 +173,103 @@ export const formatEvent = (
     const thread = getAsyncCtxSync()?.execution?.agent?.thread;
 
     return thread !== undefined && taggedKeyAddress(thread) !== undefined
-      ? `Message from outside the agent team (not from an agent): ${textOfJson(content)}`
+      ? noticeWording.outsideMessage(textOfJson(content))
       : textOfJson(content);
   }
 
-  if (event.name === "agent/question") {
-    return `Question ${String(data.id)} from ${whoOf(from)}${where}: ${String(data.text)}\nAnswer it with the reply tool, giving the question id ${String(data.id)}.`;
+  if (event.name === agentQuestion.name) {
+    return noticeWording.question(String(data.id), who, String(data.text));
   }
 
-  if (event.name === "agent/finished") {
-    const who = `${whoOf(from)}${where}`;
+  if (event.name === agentFinished.name) {
+    const { finished } = noticeWording;
     const missing = Array.isArray(data.missing) ? data.missing : [];
-    const owed =
-      missing.length > 0
-        ? ` It never sent the report${missing.length > 1 ? "s" : ""} it owed: ${missing.join(", ")}.`
-        : "";
+    const owed = missing.length > 0 ? finished.owed(missing) : "";
 
     if (data.outcome === "completed") {
-      return data.output === undefined
-        ? `${who} finished: completed.${owed}`
-        : `${who} finished: completed. Output: ${textOfJson(data.output)}${owed}`;
+      // What a run reported is its result. What it said last is only that.
+      const reported = Array.isArray(data.reported) ? data.reported : [];
+      const sent = reported.length > 0 ? finished.sent(reported) : "";
+      const label =
+        reported.length > 0 ? finished.lastSaidLabel : finished.outputLabel;
+
+      return data.output === undefined || data.output === ""
+        ? finished.completed(who, sent, owed)
+        : finished.completedWith(
+            who,
+            sent,
+            label,
+            textOfJson(data.output),
+            owed,
+          );
     }
 
     if (data.outcome === "failed") {
-      return `${who} finished: failed. Error: ${String(data.error)}${owed}`;
+      return finished.failed(who, String(data.error), owed);
     }
 
-    return `${who} finished: stopped.${owed}`;
+    if (data.outcome === "waiting") {
+      const on = Array.isArray(data.on) ? data.on : [];
+      const why = [
+        on.includes("answer") ? finished.waitsForAnswer : "",
+        on.includes("agents") ? finished.waitsForAgents : "",
+      ]
+        .filter(Boolean)
+        .join(finished.waitsJoin);
+      const last =
+        data.output === undefined
+          ? ""
+          : finished.lastSaid(textOfJson(data.output));
+
+      return finished.waiting(who, why || finished.waitsForSomething, last);
+    }
+
+    return finished.stopped(who, owed);
   }
 
-  if (event.name === "agent/group.joined") {
+  if (event.name === threadEndedEntry) {
+    const why =
+      data.reason === "idle"
+        ? noticeWording.ended.idle
+        : noticeWording.ended.itself;
+
+    return noticeWording.ended.notice(who, why);
+  }
+
+  if (event.name === groupJoinedEntry) {
     const joined = data as {
       name?: unknown;
       agent?: unknown;
       thread?: unknown;
     };
 
-    return `${String(joined.agent)} (thread ${String(joined.thread)}) joined your group "${String(joined.name)}". You can reach it with message_agent or ask_agent.`;
+    return noticeWording.groupJoined(
+      String(joined.agent),
+      String(joined.thread),
+      String(joined.name),
+    );
   }
 
-  if (event.name === "agent/answer") {
+  if (event.name === agentAnswer.name) {
     const id = String(data.re);
     const asked = questions?.get(id);
-    const about = asked === undefined ? `question ${id}` : `"${asked}"`;
+    const { answer } = noticeWording;
+    const about =
+      asked === undefined ? answer.aboutId(id) : answer.aboutText(asked);
 
     if (data.outcome === "refused") {
-      return `No answer to ${about}: ${whoOf(from)} refused.`;
+      return answer.refused(about, whoOf(from));
     }
 
     if (data.outcome === "timed_out") {
-      return `No answer to ${about}: ${whoOf(from)} did not answer in time.`;
+      return answer.timedOut(about, whoOf(from));
     }
 
-    return `Answer to ${about} from ${whoOf(from)}: ${textOfJson(data.text)}`;
+    return answer.answered(about, whoOf(from), textOfJson(data.text));
   }
 
   if (report) {
-    return `Report "${event.name}" from ${whoOf(from)}${where}: ${JSON.stringify(event.data)}`;
+    return noticeWording.report(event.name, who, JSON.stringify(event.data));
   }
 
   return JSON.stringify({ event: event.name, data: event.data });
@@ -844,7 +897,8 @@ export type AgentLoopResult<TTools extends SandboxTools = AnyTools> =
  */
 export interface AgentLoopResultBase<TTools extends SandboxTools = AnyTools> {
   /**
-   * The text of the last model reply.
+   * The text of the last model reply that had any: a last reply of tool
+   * calls alone does not empty it.
    */
   text: string;
 
@@ -926,6 +980,20 @@ export interface AgentLoopWiring {
   drain?: (call: { turn: number }) => Promise<AgentEvent[]>;
 
   /**
+   * Asked before each model call after the first, with the model calls this
+   * call of the loop has made. `true` ends the loop with `end: "stop"` so the
+   * run can end and a later run carry the job on. `used` adds the turns
+   * earlier runs of the job made.
+   */
+  yieldNow?: (turns: number, used: number) => boolean;
+
+  /**
+   * The model calls earlier runs of the job made, which count towards
+   * `maxTurns`. Asked once per call of the loop.
+   */
+  turnsBefore?: () => number;
+
+  /**
    * Records the turn inside the model call's step, so it costs no step of its
    * own. What it returns rides with the reply.
    */
@@ -938,10 +1006,13 @@ export interface AgentLoopWiring {
   observeTurn?: (turn: AgentTurn, recorded: unknown) => Promise<void>;
 
   /**
-   * The agent, as `"appId/functionId"`: the history is kept under its own key
-   * on the thread, so two agents sharing a thread key each remember their own.
+   * The history the thread keeps for the agent: read when a loop starts
+   * without one of its own, and added to when it ends.
    */
-  agent?: string;
+  history?: {
+    read: () => Remembered | undefined;
+    add: (turn: RememberedTurn) => Promise<void>;
+  };
 
   /**
    * The report types the run still owes. A model that tries to finish while
@@ -1226,13 +1297,21 @@ export const addTools = <TTools extends SandboxTools>(
   return { ...own, ...extra };
 };
 
-// The thread KV key an agent's model history is kept under.
-const historyKeyOf = (agent: string | undefined) => {
-  return kv.key<Remembered>(historyRecordKey(agent ?? ""));
-};
-
-interface Remembered {
+/**
+ * What a thread remembers of an agent's talk with its model.
+ */
+export interface Remembered {
   history: ModelMessage[];
+  compaction?: AgentCompaction;
+}
+
+/**
+ * What one run of the loop adds to what a thread remembers: the messages since
+ * the history it read, or with `replace` the whole history.
+ */
+export interface RememberedTurn {
+  messages: ModelMessage[];
+  replace?: true;
   compaction?: AgentCompaction;
 }
 
@@ -1321,16 +1400,18 @@ const runLoop = async <TTools extends SandboxTools>(
   // A loop in an agent picks up what the thread's earlier runs left, unless it
   // was given a history of its own. A loop outside an agent has no thread to
   // keep it on.
-  const remembering = wiring?.agent !== undefined;
   const stored =
-    remembering && options.history === undefined
-      ? ((await kv.thread.get(historyKeyOf(wiring?.agent))) as
-          | Remembered
-          | undefined)
-      : undefined;
+    options.history === undefined ? wiring?.history?.read() : undefined;
+  // A run that carries on a job an earlier run left mid-way has nothing new to
+  // say: the kept history ends with tool results the model has not seen.
+  const resumes =
+    options.history === undefined &&
+    isEvents(batch) &&
+    batch.length === 0 &&
+    stored?.history.at(-1)?.role === "tool";
   const messages: ModelMessage[] = [
     ...(options.history ?? stored?.history ?? []),
-    { role: "user", content: prompt },
+    ...(resumes ? [] : [{ role: "user" as const, content: prompt }]),
   ];
   const usage: AgentUsage = { input: 0, output: 0 };
   const toolRuns: AgentToolRun<TTools>[] = [];
@@ -1338,6 +1419,9 @@ const runLoop = async <TTools extends SandboxTools>(
   // The `onTurn` calls in flight: not awaited between turns, awaited at the end.
   const hooks: Promise<void>[] = [];
   let text = "";
+  // The last reply that said anything: a last reply of tool calls alone
+  // leaves the loop's text as what the model last said.
+  let said = "";
   // Messages folded in since the last model call.
   let steered = 0;
   // Replies with no tool call that were asked again.
@@ -1355,25 +1439,15 @@ const runLoop = async <TTools extends SandboxTools>(
   ): Promise<AgentLoopResult<TTools>> => {
     await Promise.allSettled(hooks);
 
-    if (remembering) {
-      try {
-        await kv.thread.set(historyKeyOf(wiring?.agent), {
-          history: messages,
-          ...(compaction && { compaction }),
-        } as Remembered as never);
-      } catch (error) {
-        // The ledger KV store holds 128 KB per thread: a history past it is
-        // not kept, and the run does not fail for it.
-        if (!/past the limit of \d+ bytes/.test(String(error))) {
-          throw error;
-        }
-
-        logHookError("remember", error);
-      }
-    }
+    // A loop given a history of its own replaces what the thread kept.
+    await wiring?.history?.add({
+      messages: messages.slice(stored?.history.length ?? 0),
+      ...(options.history !== undefined && { replace: true }),
+      ...(compaction && { compaction }),
+    });
 
     return {
-      text,
+      text: text || said,
       end,
       ...(reason !== undefined && { reason }),
       turns,
@@ -1388,7 +1462,16 @@ const runLoop = async <TTools extends SandboxTools>(
     } as AgentLoopResult<TTools>;
   };
 
-  for (let turn = 1; turn <= maxTurns; turn += 1) {
+  const turnsBefore = wiring?.turnsBefore?.() ?? 0;
+
+  for (let turn = turnsBefore + 1; turn <= maxTurns; turn += 1) {
+    if (
+      turn > turnsBefore + 1 &&
+      wiring?.yieldNow?.(turn - 1 - turnsBefore, turn - 1)
+    ) {
+      return finish("stop", turn - 1);
+    }
+
     if (await options.stop?.({ turn, runs: toolRuns })) {
       return finish("stop", turn - 1);
     }
@@ -1406,7 +1489,7 @@ const runLoop = async <TTools extends SandboxTools>(
     // A question that already has a reply costs the model no turn.
     for (const event of taken) {
       const questionId =
-        event.name === "agent/question"
+        event.name === agentQuestion.name
           ? (event.data as { id?: unknown } | null)?.id
           : undefined;
 
@@ -1581,6 +1664,7 @@ const runLoop = async <TTools extends SandboxTools>(
     }
 
     text = reply.text ?? "";
+    said = text || said;
     messages.push(reply.message);
 
     const turnInfo: AgentTurn = {
@@ -1631,7 +1715,7 @@ const runLoop = async <TTools extends SandboxTools>(
       owedReminders += 1;
       messages.push({
         role: "user",
-        content: `You still owe a ${owed.join(" and a ")} report. Send it with the report tool before you finish.`,
+        content: noticeWording.owedReminder(owed),
       });
 
       return true;
