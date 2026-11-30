@@ -11,15 +11,13 @@
  *     rep=["milestone","billing/triage","billing/triage:01J.0"]   report route
  *     depth=1                           levels of sub-agents still allowed
  *     idle=3600                         seconds its threads may sit idle
- *     start=[{"effects":"read"}]        an inherited discovery list (agents)
- *     tool=[{"app":"billing"}]          an inherited discovery list (tools)
  *     exp=1762800000                    hard end
  *
  * A grant is one or more blocks. A block begins at its `sub=` line (the
  * thread that holds it; it is left out on the wire and read from the event)
  * and holds `iss`, `iat`, `until`, `par` and `rep`: what the holder may do. Only the last block counts for those. The
- * restriction lines (`depth`, `idle`, `start`, `tool`, `exp`) count wherever
- * they are: the lowest depth and idle win, every list must match and the earliest `exp`
+ * restriction lines (`depth`, `idle`, `exp`) count wherever
+ * they are: the lowest depth and idle win and the earliest `exp`
  * ends the grant, so a line can only narrow.
  *
  * The chain: each line re-signs over the previous tag. A restriction line
@@ -45,7 +43,6 @@
 
 import type { Inngest } from "../../../components/Inngest.ts";
 import { NonRetriableError } from "../../../components/NonRetriableError.ts";
-import type { NormalizedDiscoveryEntry } from "../discovery/match.ts";
 import {
   agentMessage,
   agentQuestion,
@@ -69,7 +66,7 @@ const maxBytes = 8192;
  * Lines that only narrow. They are folded into the chain without the signing
  * key, so a holder can add them.
  */
-const restrictions = new Set(["exp", "depth", "idle", "start", "tool"]);
+const restrictions = new Set(["exp", "depth", "idle"]);
 
 /**
  * A grant as it travels: its lines and the chained signature.
@@ -117,7 +114,7 @@ export interface Grant {
   exp?: number;
 
   /**
-   * What the chain restricts: depth and the inherited discovery lists.
+   * What the chain restricts: depth and idle.
    */
   limits: EffectiveLimits;
 
@@ -194,8 +191,6 @@ const parse = (lines: string[], sig: string): Grant | undefined => {
   let depth: number | undefined;
   let idle: number | undefined;
   let exp: number | undefined;
-  const agents: unknown[] = [];
-  const tools: unknown[] = [];
   let block: Pick<
     Grant,
     "sub" | "iss" | "iat" | "until" | "par" | "rep"
@@ -212,10 +207,6 @@ const parse = (lines: string[], sig: string): Grant | undefined => {
       idle = Math.min(idle ?? Infinity, idleOfLine(line) ?? 0);
     } else if (name === "exp") {
       exp = Math.min(exp ?? Infinity, seconds(value) ?? 0);
-    } else if (name === "start") {
-      agents.push(json(value) ?? null);
-    } else if (name === "tool") {
-      tools.push(json(value) ?? null);
     } else if (name === "sub") {
       block = { sub: value, rep: [] };
     } else if (block) {
@@ -263,10 +254,6 @@ const parse = (lines: string[], sig: string): Grant | undefined => {
     limits: {
       ...(depth !== undefined && { depth }),
       ...(idle !== undefined && { idle }),
-      discovery: {
-        ...(agents.length > 0 && { agents }),
-        ...(tools.length > 0 && { tools }),
-      },
     },
   }) as EffectiveLimits;
 
@@ -352,7 +339,7 @@ export interface GrantBlock {
   thread: string;
 
   /**
-   * Restriction lines to add before the block: `depth=`, `start=`, `tool=`.
+   * Restriction lines to add before the block: `depth=`, `idle=`.
    */
   restrict?: string[];
 
@@ -403,7 +390,7 @@ export const mintGrant = (client: SigningKeys, block: GrantBlock): Grant => {
  * original. It needs no key. Any other line is refused: only an app of the
  * environment can add those.
  * @param grant The grant.
- * @param extra The lines: `depth=`, `idle=`, `start=`, `tool=` or `exp=`.
+ * @param extra The lines: `depth=`, `idle=` or `exp=`.
  */
 export const attenuate = (grant: Grant, extra: string[]): Grant => {
   for (const line of extra) {
@@ -439,23 +426,8 @@ export const parentLine = (address: string, key: string): string => {
 };
 
 /**
- * The key of a discovery list, so a list the chain already has is not added
- * again.
- */
-export const listKey = (list: readonly NormalizedDiscoveryEntry[]): string => {
-  return JSON.stringify(
-    list
-      .map((entry) => {
-        return JSON.stringify(entry);
-      })
-      .sort(),
-  );
-};
-
-/**
  * The restriction lines that bring `inherited` (what the grant already says)
- * to `wanted`: the depth and the discovery lists that the grant does not
- * hold yet.
+ * to `wanted`: the depth and the idle time.
  * @param wanted What the holder's children are to inherit.
  * @param inherited The limits of the starter's own grant.
  */
@@ -471,24 +443,6 @@ export const restrictionLines = (
 
   if (wanted.idle !== undefined && wanted.idle !== inherited?.idle) {
     lines.push(`idle=${wanted.idle}`);
-  }
-
-  for (const [kind, name] of [
-    ["agents", "start"],
-    ["tools", "tool"],
-  ] as const) {
-    const held = new Set(
-      (inherited?.discovery?.[kind] ?? []).map((list) => {
-        return listKey(list);
-      }),
-    );
-
-    for (const list of wanted.discovery?.[kind] ?? []) {
-      if (!held.has(listKey(list))) {
-        held.add(listKey(list));
-        lines.push(`${name}=${JSON.stringify(list)}`);
-      }
-    }
   }
 
   return lines;

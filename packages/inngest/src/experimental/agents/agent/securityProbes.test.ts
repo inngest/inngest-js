@@ -194,7 +194,7 @@ describe("grants", () => {
   const make = (extra: string[] = []) => {
     return mintGrant(appA, {
       thread: child,
-      restrict: ["depth=1", 'start=[{"effects":"read"}]'],
+      restrict: ["depth=1"],
       lines: [
         "iss=a",
         `iat=${at}`,
@@ -241,7 +241,6 @@ describe("grants", () => {
     const got = startGrantOf(appA, startOf(), child);
 
     expect(got?.limits.depth).toBe(1);
-    expect(got?.limits.discovery?.agents).toEqual([[{ effects: "read" }]]);
     expect(got?.par).toEqual({ address: "a/boss", key: boss });
     expect(got?.rep).toHaveLength(2);
   });
@@ -322,10 +321,6 @@ describe("grants", () => {
     expect(attenuate(grant, ["depth=0"]).limits.depth).toBe(0);
     // A larger depth added later does not raise it: the lowest wins.
     expect(attenuate(grant, ["depth=5"]).limits.depth).toBe(1);
-    // A further list only adds a condition.
-    expect(
-      attenuate(grant, ['start=[{"app":"a"}]']).limits.discovery?.agents,
-    ).toHaveLength(2);
     // A line that grants cannot be added without the signing key.
     expect(() =>
       attenuate(grant, [

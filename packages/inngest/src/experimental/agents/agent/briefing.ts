@@ -1,9 +1,9 @@
 /**
  * @module
  * EXPERIMENTAL: the briefing, the text the SDK adds to the system prompt of
- * the loops it builds, after the agent's own `system`. It states facts about
- * how the runtime works (protocol), never how the agent should behave
- * (policy). It has two sections:
+ * the loops it builds, after the agent's own `system`. It states how the
+ * runtime works and when to use the tools the SDK gives, so an agent's own
+ * `system` only has to say what the agent is for. It has two sections:
  *
  * - `<inngest-runtime v="1">`: how turns work. It depends only on the kind of
  *   loop and the tools the model has, so it is the same, byte for byte, for
@@ -31,7 +31,7 @@ import { isTurnEnder } from "../loop/endsTurn.ts";
  * The version of the briefing's wording, shown on its runtime tag so a trace
  * says which text a run saw. Any change of wording is a new version.
  */
-export const briefingVersion = 1;
+export const briefingVersion = 2;
 
 /**
  * EXPERIMENTAL: someone who starts a thread or sends the message that opens a
@@ -184,6 +184,18 @@ const runtimeLines = (facts: BriefingFacts): string[] => {
       : [
           `You are an agent running on Inngest. You work in turns. ${turnEnd} You are then idle until a message arrives, which reaches you as the next user message.`,
         ];
+
+  if (has(facts, "list_agents") && has(facts, "start_agent")) {
+    lines.push(
+      "You work alongside other agents, and you can't see them until you look: `list_agents` shows the ones you can start and what each does. When work needs something you don't know or don't do yourself, or your instructions involve someone else's work (a review, a lookup, an estimate), look there before you answer, guess or say you can't, and hand that part over with `start_agent`. Give each agent everything it needs in its input: it sees nothing of your conversation. Start parts that don't depend on each other in the same turn.",
+    );
+  }
+
+  if (has(facts, "start_agent") && facts.loop !== "handler") {
+    lines.push(
+      "A message can reach you while agents you started are still working. Answer it in that turn with what you have; don't hold the answer until the agents finish.",
+    );
+  }
 
   if (has(facts, "start_agent") || has(facts, "message_agent")) {
     lines.push(

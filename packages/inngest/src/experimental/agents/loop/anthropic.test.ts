@@ -835,7 +835,7 @@ describe("anthropic call checks", () => {
 
 describe("anthropic briefing", () => {
   const briefing = {
-    runtime: '<inngest-runtime v="1">\nTurns.\n</inngest-runtime>',
+    runtime: '<inngest-runtime v="2">\nTurns.\n</inngest-runtime>',
     situation: "<inngest-situation>\nThis run.\n</inngest-situation>",
   };
 

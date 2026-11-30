@@ -1123,23 +1123,16 @@ export const discoverCards = async (
 
 /**
  * Whether the caller's `discovery.agents` filter lets it find a card: the
- * lists that the chain of starting agents passed down (every one must match),
- * and the agent's own list or the default.
+ * agent's own list or the default, whoever started it.
  */
 export const allowsAgent = (
   card: AnnouncedCard,
   options: DiscoveryToolSetOptions = {},
 ): boolean => {
   const { appId } = callerOf();
-  const instance = getAsyncCtxSync()?.execution?.instance;
-  const state = instance ? limitStateOf(instance, undefined) : undefined;
-  const chain = state?.limits.discovery?.agents ?? [];
   const own = discoveryOptionsOf(options.discovery)?.agents;
-  const lists = [...chain, own ?? defaultDiscovery];
 
-  return lists.every((list) => {
-    return matchesDiscovery(card, list, { appId });
-  });
+  return matchesDiscovery(card, own ?? defaultDiscovery, { appId });
 };
 
 /**

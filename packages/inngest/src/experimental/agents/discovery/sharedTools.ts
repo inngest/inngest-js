@@ -37,7 +37,7 @@ const idOfAddress = (address: string): string => {
 
 /**
  * Whether a run of an agent of `appId` may read the cards of other apps: the
- * agent's own list can name one. The inherited lists only narrow it.
+ * agent's own list can name one.
  */
 const reachesOtherApps = (
   entries: NonNullable<Extract<AgentDiscovery, object>["tools"]>,
@@ -110,11 +110,7 @@ export const sharedToolsFor = async (
 
   const appId = client.id;
   const own = on.tools ?? defaultDiscovery;
-  const instance = getAsyncCtxSync()?.execution?.instance;
-  const chain =
-    (instance ? limitStateOf(instance, undefined) : undefined)?.limits.discovery
-      ?.tools ?? [];
-  const lists = [...chain, own];
+  const lists = [own];
   const mine = cardsOf(appId).filter((card) => {
     return card.kind === "tool";
   });

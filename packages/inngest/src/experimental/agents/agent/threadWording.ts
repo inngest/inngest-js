@@ -20,12 +20,12 @@ const plural = (items: readonly unknown[]): string => {
 export const toolWording = {
   start_agent: {
     description: {
-      does: "Starts another agent on a new thread to work on its own. It returns the new thread's key at once and does not wait: the agent's reports, questions and final result reach you later as messages.",
-      use: "to hand off work that another agent does (`describe_agent` shows the input it takes). Ask for `reports` when you need particular facts back, or updates while it works: its final result is only the last thing it said, and a report is data of the type you named. A report you ask for is required unless you set `required: false`",
+      does: "Starts another agent on a new thread to work on its own. It returns the new thread's key at once and does not wait: the agent's questions and final result reach you later as messages.",
+      use: "to hand off work that another agent does (`describe_agent` shows the input it takes). Say in the input what you need back: its final result, the last thing it says, reaches you on its own",
       avoid:
         "to wait for an agent: end your turn instead, and its result reaches you as a message",
       context:
-        "Agents you start run on their own. Their reports, questions and final results reach you as messages, so you never need to ask them for status: to wait for them, end your turn. A report needs no answer. An agent that has finished is kept, with what it did, so you can message it to continue. When you will not need it again, end it with `dismiss_agent`; one you leave is deleted after it has sat unused for a while.",
+        "Agents you start run on their own. Their questions and final results reach you as messages, so you never need to ask them for status: to wait for them, end your turn. An agent that has finished is kept, with what it did, so you can message it to continue. When you will not need it again, end it with `dismiss_agent`; one you leave is deleted after it has sat unused for a while.",
     },
 
     /**
@@ -41,12 +41,6 @@ export const toolWording = {
       address: "The agent's address, `app/agent`.",
       input:
         "What to give the agent: the input its card describes, or the text or JSON to send it as a message.",
-      reports:
-        'Typed reports the agent should send back to you. Each arrives in your inbox as a `Report "<type>"` message. A type name does not start with `agent/` or `inngest/`.',
-      reportType: "The report's type name, such as `milestone`.",
-      reportSchema: "A JSON Schema of the report's data.",
-      reportRequired:
-        "Whether the agent must send this report before it finishes. Default true; set false for a report it may skip.",
     },
   },
 
@@ -122,7 +116,7 @@ export const toolWording = {
       does: "Ends your turn on purpose. You are woken when the next message arrives.",
       use: "when you have nothing to do until a message arrives, such as while agents you started are working",
       avoid:
-        "to end a turn by calling some other tool: a reply without a tool call also ends your turn",
+        "when a message you have just read wants an answer: answer it in text, which also ends your turn. `wait` says nothing to anyone, so whoever wrote hears nothing",
     },
 
     /**
@@ -212,10 +206,6 @@ export const refusalWording = {
    */
   inputMismatch: (problem: string, address: string, takes: string): string => {
     return `${problem}. "${address}" takes ${takes}. Nothing was started.`;
-  },
-  reportsNeedAgent: "Only an agent can ask for reports",
-  reservedReportType: (type: string, prefix: string): string => {
-    return `The report type "${type}" is reserved: a type name is not empty, has no "*" and does not start with "${prefix}" or "inngest/".`;
   },
   agentsOnly: (tool: string): string => {
     return `${tool} can only be used by an agent`;

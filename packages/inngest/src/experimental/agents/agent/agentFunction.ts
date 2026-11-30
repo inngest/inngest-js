@@ -325,14 +325,24 @@ const createHandlerLoop = async (options: {
     listenSources.length > 0
       ? createListenTools(listenSources, fields.context)
       : undefined;
+  const teamTools = agentToolsFor(config.discovery, related);
+  // In the SDK's own handler `wait` is for an agent with something to wait
+  // for: agents it started, an answer it asked for, an event it watches. An
+  // agent with none of those would only use it to stay silent.
+  const waits =
+    briefing.loop !== "default" ||
+    watching !== undefined ||
+    "start_agent" in teamTools ||
+    "ask_agent" in teamTools;
   const own = {
-    ...agentToolsFor(config.discovery, related),
+    ...teamTools,
     ...addedTools,
     ...(skills.length > 0 && createSkillTools(skills)),
     // Ends the turn on purpose. A tool of the agent's own named `wait` wins.
-    ...(!(tools && Object.hasOwn(tools, "wait")) && {
-      wait: briefing.loop === "default" ? waitTool : handlerWaitTool,
-    }),
+    ...(waits &&
+      !(tools && Object.hasOwn(tools, "wait")) && {
+        wait: briefing.loop === "default" ? waitTool : handlerWaitTool,
+      }),
     // asks the thread to watch for an event.  only an agent with a `listen`
     // list gets these, and the list decides what the model may watch.  a tool
     // of the agent's own with the same name is used instead.
@@ -761,13 +771,6 @@ export function createAgentFunction(
           narrowLimits(
             config.limits,
             narrowInherited(before.inherited, startGrant?.limits),
-            {
-              appId: client.id,
-              ...(discovery && {
-                agents: discovery.agents,
-                tools: discovery.tools,
-              }),
-            },
           ),
           { ...usedBefore },
         );

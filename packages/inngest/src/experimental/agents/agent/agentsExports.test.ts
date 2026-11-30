@@ -71,6 +71,7 @@ test("the tool sets a model gets by default can be named from the entry", () => 
     | "message_agent"
     | "ask_agent"
     | "stop_agent"
+    | "dismiss_agent"
     | "reply"
   >();
   expectTypeOf<keyof DiscoveryToolSet>().toEqualTypeOf<

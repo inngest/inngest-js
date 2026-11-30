@@ -9,7 +9,6 @@ import {
   checkInvoke,
   childLimits,
   type LimitState,
-  narrowInherited,
   narrowLimits,
   readInheritedLimits,
 } from "./limits.ts";
@@ -48,24 +47,6 @@ describe("narrowLimits", () => {
     ).toEqual({ depth: 2 });
   });
 
-  test("discovery keeps every list of the chain, with self resolved", () => {
-    const narrowed = narrowLimits(
-      undefined,
-      { discovery: { agents: [["a/x"]] } },
-      { appId: "b", agents: [{ app: "self" }, { address: "c/y" }] },
-    );
-
-    expect(narrowed.discovery).toEqual({
-      agents: [["a/x"], [{ app: "b" }, "c/y"]],
-    });
-  });
-
-  test("an agent that sets no discovery list adds none to the chain", () => {
-    expect(narrowLimits(undefined, undefined, { appId: "b" }).discovery).toBe(
-      undefined,
-    );
-  });
-
   test("depth takes the lowest of the chain and the agent's own", () => {
     expect(narrowLimits({ depth: 9 }, { depth: 0 }).depth).toBe(0);
     expect(narrowLimits({ depth: 0 }, { depth: 4 }).depth).toBe(0);
@@ -77,16 +58,8 @@ describe("readInheritedLimits", () => {
   test("closes anything malformed rather than widening it", () => {
     expect(readInheritedLimits(undefined)).toBeUndefined();
     expect(readInheritedLimits({ limits: "x" })).toEqual({ depth: 0 });
-    expect(
-      readInheritedLimits({
-        limits: {
-          depth: "2",
-          discovery: { agents: [["a/x", 3, { tags: [1] }, { app: "b" }], "b"] },
-        },
-      }),
-    ).toEqual({
+    expect(readInheritedLimits({ limits: { depth: "2" } })).toEqual({
       depth: 0,
-      discovery: { agents: [["a/x", { app: "b" }], []] },
     });
   });
 });
@@ -100,27 +73,6 @@ describe("checkInvoke", () => {
     expect(error).toBeInstanceOf(AgentLimitError);
     expect(error.limit).toBe("depth");
     expect(error.message).toContain("app/leaf was not started");
-  });
-});
-
-describe("hardening", () => {
-  test("a present but malformed container closes the limit", () => {
-    expect(
-      readInheritedLimits({ limits: { discovery: { agents: "x" } } }),
-    ).toEqual({
-      discovery: { agents: [[]] },
-    });
-    expect(readInheritedLimits({ limits: { discovery: 1 } })).toEqual({
-      discovery: { agents: [[]], tools: [[]] },
-    });
-  });
-
-  test("starting a thread again with the same limits adds no duplicate list", () => {
-    const limits = { discovery: { agents: [["a/x", { app: "b" }]] } };
-
-    expect(narrowInherited(limits, limits)?.discovery?.agents).toEqual([
-      ["a/x", { app: "b" }],
-    ]);
   });
 });
 

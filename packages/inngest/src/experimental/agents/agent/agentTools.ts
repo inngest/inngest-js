@@ -112,27 +112,9 @@ const executionOf = () => {
   return execution;
 };
 
-const reportsInput = z
-  .array(
-    z.object({
-      type: z.string().describe(toolWording.start_agent.input.reportType),
-      schema: z
-        .any()
-        .optional()
-        .describe(toolWording.start_agent.input.reportSchema),
-      required: z
-        .boolean()
-        .optional()
-        .describe(toolWording.start_agent.input.reportRequired),
-    }),
-  )
-  .optional()
-  .describe(toolWording.start_agent.input.reports);
-
 const startInput = z.object({
   address: z.string().describe(toolWording.start_agent.input.address),
   input: z.any().optional().describe(toolWording.start_agent.input.input),
-  reports: reportsInput,
 });
 
 const stopInput = z.object({
@@ -140,15 +122,7 @@ const stopInput = z.object({
 });
 
 const startAgent = (options: AgentToolSetOptions) => {
-  return async ({
-    address,
-    input,
-    reports,
-  }: {
-    address: string;
-    input?: Json;
-    reports?: { type: string; schema?: JsonSchema; required?: boolean }[];
-  }) => {
+  return async ({ address, input }: { address: string; input?: Json }) => {
     const execution = executionOf();
     const client = clientOf();
     const card = await findCard(address, options, "start");
@@ -182,40 +156,6 @@ const startAgent = (options: AgentToolSetOptions) => {
       throw new Error(status.reason);
     }
 
-    // The model's reports go back to the model: the starter's own thread.
-    let resolved: ReportSpec | undefined;
-
-    if (reports && reports.length > 0) {
-      const self = senderOf(execution);
-
-      if (self.kind !== "agent") {
-        throw new Error(refusalWording.reportsNeedAgent);
-      }
-
-      resolved = Object.fromEntries(
-        reports.map((report) => {
-          if (reservedReportType(report.type)) {
-            throw new Error(
-              refusalWording.reservedReportType(
-                report.type,
-                reservedEventPrefix,
-              ),
-            );
-          }
-
-          return [
-            report.type,
-            {
-              ...(report.schema && { schema: report.schema }),
-              // A report the model asks for is owed unless it says otherwise.
-              ...(report.required !== false && { required: true as const }),
-              to: [{ agent: self.address, thread: self.key }],
-            },
-          ];
-        }),
-      );
-    }
-
     const slash = address.indexOf("/");
     const started = await startThread(
       {
@@ -224,7 +164,6 @@ const startAgent = (options: AgentToolSetOptions) => {
         address,
         typed: card.input !== undefined,
         via: "start_agent",
-        ...(resolved && { resolved }),
       },
       card.input ? prepared : (prepared ?? ""),
     );
