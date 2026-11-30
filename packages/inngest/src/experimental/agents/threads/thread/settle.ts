@@ -117,7 +117,10 @@ export const settled = (
       );
     })
     .filter(awaitsResult);
-  const notices = told.map(({ seq, from }) => {
+  // A run that ended to wait gives its starter nothing to act on, so the
+  // starter hears nothing until the job ends.
+  const heard = outcome.outcome === "waiting" ? [] : told;
+  const notices = heard.map(({ seq, from }) => {
     return {
       id: `finished-${run}-${seq}`,
       name: agentFinished.name,
@@ -132,13 +135,8 @@ export const settled = (
         ...outcome,
         ...(reported.length > 0 && { reported: [...new Set(reported)] }),
 
-        // What the run owed its starter and never sent. A run that waits
-        // has not had its last chance to send it.
-        ...(outcome.outcome !== "waiting" && missingOf(from.reports, reported)),
-
-        // A run that ended to wait gives its starter nothing to act on: the
-        // starter reads this when it next runs, and it starts no run.
-        ...(outcome.outcome === "waiting" && { quiet: true }),
+        // What the run owed its starter and never sent.
+        ...missingOf(from.reports, reported),
       },
     };
   });

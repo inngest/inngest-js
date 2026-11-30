@@ -44,7 +44,6 @@ import type { ThreadListen } from "./thread.ts";
 // defined in `inbox/events.ts` and only named here.
 export {
   agentAnswer,
-  agentAskTimeout,
   agentFinished,
   agentMessage,
   agentMessageResult,

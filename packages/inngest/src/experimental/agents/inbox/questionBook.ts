@@ -3,7 +3,7 @@
  * EXPERIMENTAL: what one run of a model agent knows about questions. It keeps
  * the questions the agent received (so the `reply` tool can answer one by its
  * id), the ones it answered (so the loop spends no turn on a question that
- * already has a reply), and the ones it asked with `ask_agent` (so an answer
+ * already has a reply), and the ones it asked (so an answer
  * is shown next to its question, and a second answer to one is dropped).
  */
 
@@ -56,7 +56,7 @@ export class QuestionBook {
   }
 
   /**
-   * Notes a question the model asked with `ask_agent`.
+   * Notes a question the model asked.
    */
   ask(id: string, text: string): void {
     this.asked.set(id, text);

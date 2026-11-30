@@ -1,6 +1,6 @@
 /**
  * @module
- * EXPERIMENTAL: who a model's `message_agent`, `ask_agent` and `stop_agent` may
+ * EXPERIMENTAL: who a model's `message_agent` and `stop_agent` may
  * reach, decided from thread keys alone, with no stored state.
  *
  * A thread that `start()` or `start_agent` opens gets a key that carries a tag

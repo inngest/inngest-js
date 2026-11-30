@@ -242,11 +242,9 @@ export interface AgentFunctionConfig<
 
   /**
    * Discovery for the agent's model. Off unless set: `true` gives the model
-   * `list_agents`, `describe_agent`, `start_agent`, `message_agent`,
-   * `ask_agent` and `stop_agent`, and the shared tools `discovery.tools`
-   * allows. Without it, a run another agent started still gets
-   * `message_agent`, `ask_agent` and `stop_agent` for the threads related to
-   * it. The agent's own card is published either way.
+   * `list_agents`, `start_agent`, `message_agent` and `stop_agent`, and the
+   * shared tools `discovery.tools` allows. The agent's own card is published
+   * either way.
    * `{ prepare }` fills part of the input of a call to another agent from the
    * host, in the run. `{ agents, tools }` filter what the model can see and
    * may start; agents it starts never see more than it was allowed. Both

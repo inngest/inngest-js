@@ -100,8 +100,7 @@ export const agentMessage = eventType("agent/message", {
 });
 
 /**
- * The data of `agent/question`: a question a waiting `ask()` or a model's
- * `ask_agent` sent. The sender is `data.from` when it is set.
+ * The data of `agent/question`: a question a waiting `ask()` sent. The sender is `data.from` when it is set.
  */
 export type AgentQuestionData = AgentRouting & {
   from?: SenderData;
@@ -232,28 +231,4 @@ export type MessageOutcome =
  */
 export const agentMessageResult = eventType("agent/message.result", {
   schema: staticSchema<AgentMessageResultData>(),
-});
-
-/**
- * The data of `agent/ask.timeout`: a question a model asked with `ask_agent`,
- * and the thread to tell when nobody answers it in time.
- */
-export type AgentAskTimeoutData = AgentRouting & {
-  /**
-   * The question's ID.
-   */
-  id: string;
-
-  /**
-   * How long to wait for the answer, such as `"1h"`.
-   */
-  timeout: string;
-};
-
-/**
- * Starts the clock on a question a model asked. Internal: the function that
- * handles it sends the `timed_out` answer.
- */
-export const agentAskTimeout = eventType("agent/ask.timeout", {
-  schema: staticSchema<AgentAskTimeoutData>(),
 });

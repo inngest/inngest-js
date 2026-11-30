@@ -27,7 +27,6 @@ describe("discovery types", () => {
       description?: string;
       input?: JsonSchema;
       skills?: { name: string; description: string }[];
-      capabilities: string[];
       tags?: string[];
       source?: { file: string; line: number; column?: number };
       tools?: {
@@ -135,38 +134,11 @@ describe("discovery types", () => {
     });
   });
 
-  test("discovery: describe_agent takes an address and gives the whole card", () => {
-    typesOnly(() => {
-      agents.agent(
-        { id: "describe-1", triggers: [created], model },
-        async ({ inbox, loop }) => {
-          const result = await loop((await inbox.take()) ?? []);
-
-          for (const call of result.toolCalls) {
-            if (!call.isError && call.name === "describe_agent") {
-              expectTypeOf(call.call.input).toEqualTypeOf<{
-                address: string;
-              }>();
-              expectTypeOf(call.output).toEqualTypeOf<AgentCard>();
-            }
-          }
-
-          return null;
-        },
-      );
-    });
-  });
-
-  test("discovery: a summary is a part of a card, with capabilities instead of tags", () => {
+  test("discovery: a summary is a part of a card, with its input and without tags", () => {
     expectTypeOf<AgentSummary>().toEqualTypeOf<
       Pick<
         AgentCard,
-        | "address"
-        | "description"
-        | "capabilities"
-        | "skills"
-        | "effects"
-        | "paused"
+        "address" | "description" | "input" | "skills" | "effects" | "paused"
       >
     >();
     expectTypeOf<AgentSummary>().not.toHaveProperty("tags");

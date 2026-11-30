@@ -34,7 +34,6 @@ import type {
   ThreadTriggerListEvent,
 } from "../threads/threadTrigger.ts";
 import { createAgentFunction } from "./agentFunction.ts";
-import { askTimeoutFunction } from "./askTimeout.ts";
 import { createSharedToolFunction } from "./sharedToolFunction.ts";
 import type {
   AgentBody,
@@ -270,12 +269,6 @@ export interface Agents<TClient extends Inngest.Any = Inngest.Any> {
 const announceFunctions = new WeakMap<object, InngestFunction.Any>();
 
 /**
- * The function that answers a model's unanswered question `timed_out`, one per
- * client.
- */
-const askTimeoutFunctions = new WeakMap<object, InngestFunction.Any>();
-
-/**
  * Options of `createAgents`.
  */
 export interface CreateAgentsOptions {
@@ -359,10 +352,6 @@ export const createAgents = <TClient extends Inngest.Any>(
         announceFunctions.set(client, announceFunction(client));
       }
 
-      if (!askTimeoutFunctions.has(client)) {
-        askTimeoutFunctions.set(client, askTimeoutFunction(client));
-      }
-
       return created;
     }) as unknown as Agents<TClient>["agent"],
     functions: () => {
@@ -372,11 +361,6 @@ export const createAgents = <TClient extends Inngest.Any>(
         return [created.fn, created.threadLoop];
       });
       const announcer = announceFunctions.get(client);
-      const timeout = askTimeoutFunctions.get(client);
-
-      if (made.length > 0 && announcer && timeout) {
-        return [...hosted, ...functions, announcer, timeout];
-      }
 
       return announcer && hosted.length > 0
         ? [...hosted, ...functions, announcer]

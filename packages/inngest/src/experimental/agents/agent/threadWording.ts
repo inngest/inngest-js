@@ -21,11 +21,11 @@ export const toolWording = {
   start_agent: {
     description: {
       does: "Starts another agent on a new thread to work on its own. It returns the new thread's key at once and does not wait: the agent's questions and final result reach you later as messages.",
-      use: "to hand off work that another agent does (`describe_agent` shows the input it takes). Say in the input what you need back: its final result, the last thing it says, reaches you on its own",
+      use: "to hand off work that another agent does (`list_agents` shows the input it takes). Say in the input what you need back: its final result, the last thing it says, reaches you on its own",
       avoid:
         "to wait for an agent: end your turn instead, and its result reaches you as a message",
       context:
-        "Agents you start run on their own. Their questions and final results reach you as messages, so you never need to ask them for status: to wait for them, end your turn. An agent that has finished is kept, with what it did, so you can message it to continue. When you will not need it again, end it with `dismiss_agent`; one you leave is deleted after it has sat unused for a while.",
+        "Agents you start run on their own. Their questions and final results reach you as messages, so you never need to ask them for status: to wait for them, end your turn. An agent that has finished is kept, with what it did, so you can message it to continue. When you will not need it again, end it with `stop_agent`; one you leave is deleted after it has sat unused for a while.",
     },
 
     /**
@@ -33,7 +33,7 @@ export const toolWording = {
      */
     codeDescription: {
       does: "Starts another agent on a new thread and returns at once with the thread's key. It does not wait.",
-      use: "to hand off work that another agent does; `describe_agent` shows the input it takes",
+      use: "to hand off work that another agent does; `list_agents` shows the input it takes",
       avoid:
         "to get the agent's result in this script: it reaches you later as a message, after the script has ended",
     },
@@ -46,23 +46,10 @@ export const toolWording = {
 
   stop_agent: {
     description: {
-      does: "Stops the run of an agent you started, or the agent that started you, by its thread key. You get the agent's outcome as a message. The agent and what it has done are kept, and a message starts it again.",
-      use: "when what it is doing right now is no longer needed",
-      avoid:
-        "to end your own turn or to wait: for that, end your turn or call `wait`. To be rid of an agent you started for good, use `dismiss_agent`",
-    },
-    codeDescription: {
-      does: "Stops the run of an agent this code started, by its thread key.",
-      use: "when its work is no longer needed",
-    },
-  },
-
-  dismiss_agent: {
-    description: {
       does: "Ends an agent you started for good, by its thread key: its run is stopped, and its history, its sandboxes and every agent it started are deleted. It can't be messaged again.",
       use: "once you have everything you need from it and will not message it again",
       avoid:
-        "while you may still want to ask it something or have it continue: an agent you leave alone is kept, and cleaned up later on its own",
+        "while you may still want to ask it something or have it continue: an agent you leave alone is kept, and cleaned up later on its own. Not to end your own turn: for that, end your turn or call `wait`",
     },
     codeDescription: {
       does: "Ends an agent this code started for good, by its thread key: its run is stopped, and its history, its sandboxes and every agent it started are deleted.",
@@ -72,26 +59,15 @@ export const toolWording = {
 
   message_agent: {
     description: {
-      does: "Sends a message to an agent you started, or the agent that started you, by its thread key. It returns at once; any answer comes later as a message.",
+      does: "Sends a message to an agent you started, by its thread key. It returns at once; any answer comes later as a message.",
       use: "to give new information or change what you asked for",
       avoid:
         "to ask for status, to acknowledge a report, or to send your own final result: results and reports arrive on their own, and your final result goes to whoever started you when you finish",
       context:
-        "With `ask_agent`, `stop_agent` and `dismiss_agent`, it reaches only the thread that started you and threads you started, by their thread keys. No other thread can be reached.",
+        "With `stop_agent`, it reaches only threads you started, by their thread keys. No other thread can be reached.",
     },
     input: {
       content: "The text or JSON to send. The agent reads it as a message.",
-    },
-  },
-
-  ask_agent: {
-    description: {
-      does: "Asks an agent you started, or the agent that started you, a question that needs an answer. It returns the question's ID at once. The answer arrives later as a message that names the ID, or a message saying there was none within an hour.",
-      use: "when you can't go on without the answer",
-      avoid: "when no answer is needed: use `message_agent` for that",
-    },
-    input: {
-      question: "The question.",
     },
   },
 
@@ -212,10 +188,10 @@ export const refusalWording = {
   },
 
   /**
-   * The thread is neither the caller's starter nor one it started.
+   * The thread is not one the caller started.
    */
   unreachable: (thread: string, tool: string): string => {
-    return `You can't reach thread "${thread}" with ${tool}. You can reach the thread that started you and threads you started with start_agent, by the thread key start_agent gave you.`;
+    return `You can't reach thread "${thread}" with ${tool}. You can reach only threads you started with start_agent, by the thread key start_agent gave you.`;
   },
 
   /**
@@ -223,9 +199,6 @@ export const refusalWording = {
    */
   ended: (tool: string, thread: string): string => {
     return `${tool} did nothing: thread "${thread}" has ended (it was dismissed, or nothing happened on it for too long) and was deleted. Start a new agent with start_agent if you need one.`;
-  },
-  notDismissable: (thread: string): string => {
-    return `You can't dismiss thread "${thread}". You can dismiss only threads you started with start_agent, by the thread key start_agent gave you.`;
   },
   notAThreadKey: (thread: string): string => {
     return `"${thread}" is not a thread key start_agent returned, so no agent can be reached through it.`;
@@ -329,7 +302,7 @@ export const noticeWording = {
     },
   },
   groupJoined: (agent: string, thread: string, name: string): string => {
-    return `${agent} (thread ${thread}) joined your group "${name}". You can reach it with message_agent or ask_agent.`;
+    return `${agent} (thread ${thread}) joined your group "${name}". You can reach it with message_agent.`;
   },
 
   answer: {

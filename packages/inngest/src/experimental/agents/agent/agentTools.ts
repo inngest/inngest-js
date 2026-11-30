@@ -7,10 +7,11 @@
  * another agent.
  *
  * - `start_agent({ address, input? })`: starts an agent on a new thread.
- * - `stop_agent({ thread })`: stops the run of a thread the model started.
- * - `dismiss_agent({ thread })`: ends a thread the model started for good.
+ * - `message_agent({ thread, content })`: sends a message to a thread the model
+ *   started.
+ * - `stop_agent({ thread })`: ends a thread the model started for good.
  *
- * Sandbox code gets the same three. What an agent it started sends back
+ * Sandbox code gets `start_agent` and `stop_agent`. What an agent it started sends back
  * reaches the model as a message, as for one the model started.
  */
 
@@ -37,26 +38,15 @@ import {
 import { startability } from "../discovery/functions.ts";
 import { checkAgainstSchema } from "../discovery/inputCheck.ts";
 import { answerQuestion } from "../inbox/answer.ts";
-import { agentAskTimeout, agentQuestion } from "../inbox/events.ts";
 import { type ReportSpec, reservedReportType } from "../inbox/reports.ts";
 import type { Json, JsonSchema } from "../json.ts";
 import { endsTurn } from "../loop/endsTurn.ts";
 import { reservedEventPrefix } from "../threads/contract.ts";
-import {
-  sendMessage,
-  threadHandle,
-  threadSessions,
-} from "../threads/thread.ts";
+import { sendMessage, threadHandle } from "../threads/thread.ts";
 import { threadExists } from "../threads/threadLoop.ts";
 import { trackChild } from "./children.ts";
 import { nextCount } from "./executionCounter.ts";
-import {
-  type Grant,
-  grantOfExecution,
-  hasStarted,
-  proofOf,
-  renewalOfExecution,
-} from "./grant.ts";
+import { hasStarted } from "./grant.ts";
 import {
   type CompiledListenSource,
   listenFilter,
@@ -65,7 +55,6 @@ import {
 } from "./listenSources.ts";
 import { agentOfKey, relationOf } from "./relations.ts";
 import type { RunFieldContext } from "./runField.ts";
-import { senderOf } from "./sender.ts";
 import { startThread } from "./startThread.ts";
 import { refusalWording, resultWording, toolWording } from "./threadWording.ts";
 
@@ -80,9 +69,7 @@ export interface AgentToolSetOptions extends DiscoveryToolSetOptions {}
 type AgentActionToolSet = {
   start_agent: AgentTool<{ address: string; input?: Json }, { thread: string }>;
   message_agent: AgentTool<{ thread: string; content: Json }, { ok: true }>;
-  ask_agent: AgentTool<{ thread: string; question: string }, { id: string }>;
   stop_agent: AgentTool<{ thread: string }, { ok: true }>;
-  dismiss_agent: AgentTool<{ thread: string }, { ok: true }>;
   reply: AgentTool<{ to: string; text: string }, { ok: true }>;
 };
 
@@ -125,7 +112,7 @@ const startAgent = (options: AgentToolSetOptions) => {
   return async ({ address, input }: { address: string; input?: Json }) => {
     const execution = executionOf();
     const client = clientOf();
-    const card = await findCard(address, options, "start");
+    const card = await findCard(address, options);
     const prepared = card.input
       ? await prepareInput(options.discovery, {
           card: publicCardOf(card),
@@ -175,36 +162,20 @@ const startAgent = (options: AgentToolSetOptions) => {
 };
 
 /**
- * Refuses a thread the calling agent may not reach: only its parent (the
- * thread that started it) and its children (threads it started, in any run).
- * The relation is read from the thread keys alone.
+ * Refuses a thread the calling agent may not reach: only its children
+ * (threads it started, in any run). The relation is read from the thread keys
+ * alone.
  */
-const checkReach = (
-  tool: string,
-  thread: string,
-): { address?: string; grant?: Grant } => {
-  const execution = executionOf();
-  const self = execution.agent;
+const checkReach = (tool: string, thread: string): void => {
+  const self = executionOf().agent;
 
   if (!self?.ref) {
     throw new Error(refusalWording.agentsOnly(tool));
   }
 
-  const reach = relationOf(clientOf(), self.thread, thread);
-
-  if (reach !== undefined) {
-    return { address: reach.address };
+  if (relationOf(clientOf(), self.thread, thread)?.relation !== "child") {
+    throw new Error(refusalWording.unreachable(thread, tool));
   }
-
-  // A thread started with a key of its own has no tag, but the grant its
-  // start carried names its starter, so the run that start created can reach it.
-  const grant = grantOfExecution(execution.instance);
-
-  if (grant?.par && grant.par.key === thread && grant.sub === self.thread) {
-    return { address: grant.par.address, grant };
-  }
-
-  throw new Error(refusalWording.unreachable(thread, tool));
 };
 
 /**
@@ -238,28 +209,7 @@ const checkThere = async (tool: string, thread: string) => {
 };
 
 const stopAgent = async ({ thread }: { thread: string }) => {
-  // The thread's run record is the target agent's own, whose address starts
-  // the key.
   checkReach("stop_agent", thread);
-
-  await threadHandle(
-    clientOf(),
-    agentOfKey(thread) ?? executionOf().agent?.ref ?? "",
-    thread,
-  ).stop();
-
-  return { ok: true as const };
-};
-
-const dismissAgent = async ({ thread }: { thread: string }) => {
-  const self = executionOf().agent;
-
-  if (
-    !self?.ref ||
-    relationOf(clientOf(), self.thread, thread)?.relation !== "child"
-  ) {
-    throw new Error(refusalWording.notDismissable(thread));
-  }
 
   await threadHandle(clientOf(), agentOfKey(thread) ?? "", thread).dismiss();
 
@@ -269,11 +219,6 @@ const dismissAgent = async ({ thread }: { thread: string }) => {
 const messageInput = z.object({
   thread: z.string().describe(toolWording.threadKey),
   content: z.any().describe(toolWording.message_agent.input.content),
-});
-
-const askInput = z.object({
-  thread: z.string().describe(toolWording.threadKey),
-  question: z.string().describe(toolWording.ask_agent.input.question),
 });
 
 const replyInput = z.object({
@@ -303,88 +248,14 @@ const messageAgent = async ({
   thread: string;
   content: Json;
 }) => {
-  // A parent's address comes from the key that names it; any other thread's
-  // agent leads its key.
-  const reach = checkReach("message_agent", thread);
+  checkReach("message_agent", thread);
 
   await checkThere("message_agent", thread);
-  const address = reach.address ?? addressOfThread(thread);
-  const { grant } = reach;
-
-  // A message that relies on the grant carries it with a proof made for this
-  // message, so a copy of the grant cannot be used for another.
-  await sendMessage(clientOf(), address, thread, content, {
+  await sendMessage(clientOf(), addressOfThread(thread), thread, content, {
     unread: true,
-    ...(grant && {
-      agents: (id: string) => {
-        return proofOf(
-          clientOf(),
-          grant,
-          id,
-          thread,
-          renewalOfExecution(executionOf().instance),
-        );
-      },
-    }),
   });
 
   return { ok: true as const };
-};
-
-const askAgent = async ({
-  thread,
-  question,
-}: {
-  thread: string;
-  question: string;
-}) => {
-  const reach = checkReach("ask_agent", thread);
-
-  await checkThere("ask_agent", thread);
-  const agent = reach.address ?? addressOfThread(thread);
-  const execution = executionOf();
-  const self = execution.agent;
-
-  if (!self?.ref) {
-    throw new Error(refusalWording.agentsOnly("ask_agent"));
-  }
-
-  const n = nextCount(execution.instance, "ask");
-  const id = `ask:${execution.ctx.runId}.${n}`;
-
-  execution.agentBridge?.questions?.ask(id, question);
-
-  // The question and the clock on it go out together. Nothing waits: the
-  // answer, or `timed_out`, arrives as an `agent/answer` message.
-  await step.sendEvent(`${id}:send`, [
-    agentQuestion.create(
-      {
-        agent,
-        thread,
-        id,
-        text: question,
-        from: senderOf(execution),
-        ...(reach.grant && {
-          "::agents": proofOf(
-            clientOf(),
-            reach.grant,
-            id,
-            thread,
-            renewalOfExecution(execution.instance),
-          ),
-        }),
-      },
-      { meta: { sessions: threadSessions(thread) }, id },
-    ),
-    agentAskTimeout.create({
-      id,
-      agent: self.ref,
-      thread: self.thread,
-      timeout: "1h",
-    }),
-  ]);
-
-  return { id };
 };
 
 const replyTo = async ({ to, text }: { to: string; text: string }) => {
@@ -405,7 +276,7 @@ const okOutput = z.object({ ok: z.literal(true) });
 const threadOutput = z.object({ thread: z.string() });
 
 /**
- * `start_agent` and `stop_agent` for a model.
+ * `start_agent`, `message_agent` and `stop_agent` for a model.
  *
  * - `start_agent({ address, input? })`: checks the agent can be started (not
  *   paused, archived or gone) and that `input` fits the card's `input`, then
@@ -413,9 +284,10 @@ const threadOutput = z.object({ thread: z.string() });
  *   agent without an `invoke()` trigger takes `input` as the content of an
  *   `agent/message`. When the run ends, the model gets an `agent/finished`
  *   message.
- * - `stop_agent({ thread })`: cancels the run of a thread started with
- *   `start_agent`; the model then gets an `agent/finished` message with
- *   outcome `stopped`.
+ * - `message_agent({ thread, content })`: sends a message to a thread started
+ *   with `start_agent`.
+ * - `stop_agent({ thread })`: ends a thread started with `start_agent` for
+ *   good.
  */
 export const agentToolSet = (
   options: AgentToolSetOptions = {},
@@ -431,17 +303,16 @@ export const agentToolSet = (
       output: threadOutput,
       run: startAgent(options),
     }),
-    ...relativeTools,
+    ...childTools,
     reply: replyTool,
   };
 };
 
 /**
- * `message_agent`, `ask_agent`, `stop_agent` and `dismiss_agent`: the tools
- * that reach the threads related to the caller's (its starter and its
- * children). `dismiss_agent` reaches only its children.
+ * `message_agent` and `stop_agent`: the tools that reach the threads the caller
+ * started.
  */
-const relativeTools = {
+const childTools = {
   message_agent: tool({
     id: "message_agent",
     description: toolWording.message_agent.description,
@@ -450,14 +321,6 @@ const relativeTools = {
     output: okOutput,
     run: messageAgent,
   }),
-  ask_agent: tool({
-    id: "ask_agent",
-    description: toolWording.ask_agent.description,
-    group: true,
-    input: askInput,
-    output: z.object({ id: z.string() }),
-    run: askAgent,
-  }),
   stop_agent: tool({
     id: "stop_agent",
     description: toolWording.stop_agent.description,
@@ -465,14 +328,6 @@ const relativeTools = {
     input: stopInput,
     output: okOutput,
     run: stopAgent,
-  }),
-  dismiss_agent: tool({
-    id: "dismiss_agent",
-    description: toolWording.dismiss_agent.description,
-    group: true,
-    input: stopInput,
-    output: okOutput,
-    run: dismissAgent,
   }),
 };
 
@@ -546,21 +401,16 @@ export const handlerWaitTool = makeWait(
 
 /**
  * The agent tools a model agent starts a run with. Discovery is opt-in: a
- * `discovery` of `true` or options gives `list_agents`, `describe_agent`,
- * `start_agent`, `message_agent`, `ask_agent` and `stop_agent`. Without it,
- * a run another agent started still gets
- * `message_agent`, `ask_agent` and `stop_agent`, which reach only its
- * relatives. `reply` is not here: the loop adds it once a question arrives.
+ * `discovery` of `true` or options gives `list_agents`, `start_agent`,
+ * `message_agent` and `stop_agent`; without it there are none. `reply` is not
+ * here: the loop adds it once a question arrives.
  * @param discovery The definition's `discovery`.
- * @param related Whether the thread has relatives to reach (a starting
- * agent).
  */
 export const agentToolsFor = (
   discovery: AgentDiscovery | undefined,
-  related = false,
 ): Record<string, AgentTool> => {
   if (!discoveryOptionsOf(discovery)) {
-    return related ? { ...relativeTools } : {};
+    return {};
   }
 
   const { reply: _reply, ...actions } = agentToolSet({ discovery });
@@ -569,13 +419,13 @@ export const agentToolsFor = (
 };
 
 /**
- * The tools sandbox code gets: `start_agent`, `stop_agent` and
- * `dismiss_agent` as for a model. None waits: what an agent the code started
- * sends back reaches the model as a message.
+ * The tools sandbox code gets: `start_agent` and `stop_agent` as for a model.
+ * None waits: what an agent the code started sends back reaches the model as
+ * a message.
  */
 export const sandboxAgentTools = (
   options: AgentToolSetOptions = {},
-): Record<"start_agent" | "stop_agent" | "dismiss_agent", SandboxTool> => {
+): Record<"start_agent" | "stop_agent", SandboxTool> => {
   return {
     start_agent: tool.group({
       description: toolWording.start_agent.codeDescription,
@@ -589,22 +439,14 @@ export const sandboxAgentTools = (
       output: okOutput,
       run: stopAgent,
     }),
-    dismiss_agent: tool.group({
-      description: toolWording.dismiss_agent.codeDescription,
-      input: stopInput,
-      output: okOutput,
-      run: dismissAgent,
-    }),
   };
 };
 
 /**
  * The agent tools sandbox code gets in a `runCode` the agent lists, with no
- * setup: `list_agents`, `describe_agent`, `start_agent`, `message_agent`,
- * `stop_agent` and `dismiss_agent`. They follow the agent's
- * `discovery` as the model's do, and `false` gives none. `ask_agent` and
- * `reply` are the model's alone: their answers arrive as messages, and code
- * has no inbox. A run that owes reports also gives code `report`, whatever
+ * setup: `list_agents`, `start_agent`, `message_agent` and `stop_agent`.
+ * They follow the agent's `discovery` as the model's do, and `false` gives
+ * none. `reply` is the model's alone: code has no inbox. A run that owes reports also gives code `report`, whatever
  * its `discovery` (see `codeReportTool`).
  */
 export const codeAgentTools = (

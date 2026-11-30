@@ -242,12 +242,6 @@ const createHandlerLoop = async (options: {
   briefing: RunBriefingFacts;
 
   /**
-   * Whether the thread has relatives its model can reach without discovery:
-   * an agent started it.
-   */
-  related: boolean;
-
-  /**
    * the agent's `listen` list, checked when the agent was defined.
    */
   listenSources: readonly CompiledListenSource[];
@@ -260,7 +254,6 @@ const createHandlerLoop = async (options: {
     addedTools,
     skills,
     briefing,
-    related,
     listenSources,
   } = options;
 
@@ -325,15 +318,14 @@ const createHandlerLoop = async (options: {
     listenSources.length > 0
       ? createListenTools(listenSources, fields.context)
       : undefined;
-  const teamTools = agentToolsFor(config.discovery, related);
+  const teamTools = agentToolsFor(config.discovery);
   // In the SDK's own handler `wait` is for an agent with something to wait
   // for: agents it started, an answer it asked for, an event it watches. An
   // agent with none of those would only use it to stay silent.
   const waits =
     briefing.loop !== "default" ||
     watching !== undefined ||
-    "start_agent" in teamTools ||
-    "ask_agent" in teamTools;
+    "start_agent" in teamTools;
   const own = {
     ...teamTools,
     ...addedTools,
@@ -1231,7 +1223,6 @@ export function createAgentFunction(
           fields,
           skills: runSkills,
           briefing: runBriefing,
-          related: starter !== undefined,
           listenSources,
           addedTools: {
             ...sandboxTools(opened),
@@ -1416,7 +1407,6 @@ export function createAgentFunction(
       description: config.description,
       ...(source && { source }),
       tools: cardToolsOf(config),
-      logger: client[internalLoggerSymbol],
       skills: definedSkills.map((skill) => {
         return { name: skill.name, description: skill.description };
       }),
