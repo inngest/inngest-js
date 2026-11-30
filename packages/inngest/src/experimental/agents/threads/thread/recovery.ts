@@ -95,7 +95,7 @@ export const runFinished = (
 /**
  * How long a run is thought live with no word of its ending.
  */
-export const liveGiveUpMs = 5 * 60 * 1000;
+export const liveGiveUp = { ms: 5 * 60 * 1000 };
 
 /**
  * Offers what is unread to a run. A poke is skipped by the agent when a run
@@ -123,7 +123,7 @@ export const offered = (
     // never arrived would hold the thread for good, so past a while the
     // thread pokes again: a run that is live drops the poke.
     if (input.kind === "wake") {
-      return now - state.live < liveGiveUpMs
+      return now - state.live < liveGiveUp.ms
         ? only(state)
         : { state: { ...state, live: now }, effects: [{ kind: "poke" }] };
     }
