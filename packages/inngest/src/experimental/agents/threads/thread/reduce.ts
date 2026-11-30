@@ -36,7 +36,7 @@ import {
 } from "./log.ts";
 import { offered, runFinished } from "./recovery.ts";
 import { reportsNoted, runEnded } from "./settle.ts";
-import { listened, watched } from "./sources.ts";
+import { expired, listened, watched } from "./sources.ts";
 
 /**
  * One thing a run told its thread.
@@ -105,6 +105,9 @@ const applied = (
     case "listen":
       return listened(state, input.data);
 
+    case "expired":
+      return only(expired(state, input.id));
+
     case "runFinished":
       return runFinished(self, state, input.run, input.finished, now);
 
@@ -164,7 +167,7 @@ export const reduce = (
   let step = applied(self, state, input, now);
 
   step = then(step, (held) => {
-    return watched(self, held, now);
+    return watched(self, held);
   });
 
   step = then(step, (held) => {

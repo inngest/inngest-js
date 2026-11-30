@@ -159,6 +159,7 @@ export const touched = (
   switch (input.kind) {
     case "wake":
     case "gone":
+    case "expired":
     case "childrenFound":
       return state;
 

@@ -140,6 +140,7 @@ export const guard = (
     case "gone":
     case "append":
     case "listen":
+    case "expired":
     case "runFinished":
       return state.early?.length
         ? { state, effects: [] }

@@ -9,10 +9,6 @@ import type { ThreadListenData, ThreadState } from "../contract.ts";
 import type { ThreadListen } from "../thread.ts";
 import type { Reduced, ThreadEffect, ThreadSelf } from "./effects.ts";
 
-// A subscription lasts a year at most, and nothing says when it lapses, so a
-// thread subscribes to its sources again well before then.
-const rewatchAfterMs = 30 * 24 * 60 * 60 * 1000;
-
 /**
  * The subscription ID of a listen: the same event and filter give the same ID,
  * so a second listen replaces the first and a drop finds it. A listen the
@@ -44,11 +40,7 @@ const subscribed = (id: string, listen: ThreadListen): ThreadEffect => {
  * watches them from its first arrival, and a source event reaches only a
  * thread that exists, so it never makes one.
  */
-export const watched = (
-  self: ThreadSelf,
-  state: ThreadState,
-  now: number,
-): Reduced => {
+export const watched = (self: ThreadSelf, state: ThreadState): Reduced => {
   if (!self.sources || !state.first) {
     return { state, effects: [] };
   }
@@ -59,24 +51,28 @@ export const watched = (
     }),
   );
   const held = state.sources ?? [];
-  const lapsing =
-    wanted.size > 0 && now - (state.watched ?? 0) > rewatchAfterMs;
 
   return {
-    state: {
-      ...state,
-      ...(lapsing && { watched: now }),
-      sources: [...wanted.keys()],
-    },
+    state: { ...state, sources: [...wanted.keys()] },
     effects: [
       ...held.flatMap((id): ThreadEffect[] => {
         return wanted.has(id) ? [] : [{ kind: "unsubscribe", id }];
       }),
       ...[...wanted].flatMap(([id, source]) => {
-        return lapsing || !held.includes(id) ? [subscribed(id, source)] : [];
+        return held.includes(id) ? [] : [subscribed(id, source)];
       }),
     ],
   };
+};
+
+/**
+ * Forgets a subscription that ran out, so that the next sync subscribes to it
+ * again if the agent still wants it. A listen is not held, so it is just gone.
+ */
+export const expired = (state: ThreadState, id: string): ThreadState => {
+  return state.sources?.includes(id)
+    ? { ...state, sources: state.sources.filter((held) => held !== id) }
+    : state;
 };
 
 /**

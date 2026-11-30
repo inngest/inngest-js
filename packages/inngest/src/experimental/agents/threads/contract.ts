@@ -441,6 +441,12 @@ export type ThreadInput =
   | { kind: "listen"; data: ThreadListenData }
 
   /**
+   * A subscription's time ran out and the executor removed it. `id` is the
+   * subscription ID.
+   */
+  | { kind: "expired"; id: string }
+
+  /**
    * The executor's word on how one of the agent's runs ended.
    */
   | { kind: "runFinished"; run: string; finished: Finished }
@@ -703,12 +709,6 @@ export type ThreadState = {
    * arrives, and refused when the hold runs out.
    */
   early?: { id?: string; name: string; data?: unknown; ts: number }[];
-
-  /**
-   * When the thread last subscribed to the agent's inbox sources. Set with
-   * `sources`.
-   */
-  watched?: number;
 
   /**
    * The runs that said they completed, most recent last, 20 at most. A run

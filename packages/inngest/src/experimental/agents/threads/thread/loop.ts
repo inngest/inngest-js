@@ -192,6 +192,9 @@ export const createThreadLoop = (
                 : [],
             };
 
+          case "expired":
+            return { kind: "expired", id: input.id ?? "" };
+
           case "wake":
             return { kind: "wake" };
 
