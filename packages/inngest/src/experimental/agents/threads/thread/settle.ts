@@ -132,7 +132,25 @@ export const settled = (
       },
     };
   });
-  const { reported: _reported, owed: _owed, live: _live, ...kept } = state;
+  const { reported: _reported, owed: _owed, live: _live, ...rest } = state;
+
+  // A machine the run still held when it ended is the thread's again: it is
+  // left running, and paused like any other once nothing uses it.
+  const kept = {
+    ...rest,
+    ...(rest.sandboxes && {
+      sandboxes: Object.fromEntries(
+        Object.entries(rest.sandboxes).map(([name, { held, ...record }]) => {
+          return [
+            name,
+            held === undefined || record.paused !== undefined
+              ? record
+              : { ...record, paused: held, warm: true, warmAt: now },
+          ];
+        }),
+      ),
+    }),
+  };
 
   return {
     state: {

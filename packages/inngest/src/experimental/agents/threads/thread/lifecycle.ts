@@ -104,9 +104,9 @@ export const endThread = (
     state,
     effects: [
       ...Object.entries(state.sandboxes ?? {}).flatMap(([name, record]) => {
-        return record.paused
-          ? [{ kind: "destroySandbox", name, id: record.paused } as const]
-          : [];
+        const id = record.paused ?? record.held;
+
+        return id ? [{ kind: "destroySandbox", name, id } as const] : [];
       }),
       {
         kind: "send",

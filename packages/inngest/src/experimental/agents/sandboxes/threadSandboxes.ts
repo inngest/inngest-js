@@ -114,6 +114,12 @@ export interface ThreadSandboxOwner {
   ): Promise<string | undefined>;
 
   /**
+   * Records that this run has the sandbox `id` open as `name`, so one a run
+   * dies holding is not lost.
+   */
+  holds?(name: string, id: string): Promise<void>;
+
+  /**
    * Pauses a sandbox of this run for the thread's next run and records it.
    * Returns `false` when it could not (the sandbox is still running), so the
    * caller saves and destroys it instead.
@@ -244,6 +250,12 @@ export type ThreadSandboxRecord = {
    * When the thread heard the machine was left running.
    */
   warmAt?: number;
+
+  /**
+   * The machine a run has open. A run that ends without setting it aside
+   * leaves this, and the thread takes the machine back.
+   */
+  held?: string;
   snapshot?: string;
   shell?: ShellPlace;
 };
@@ -365,6 +377,7 @@ export const loopSandboxOwner = (options: {
           paused: null,
           warm: null,
           warmAt: null,
+          held: paused,
         });
       }
 
@@ -377,7 +390,11 @@ export const loopSandboxOwner = (options: {
     pause: async (name, sandbox, epoch = 0) => {
       const suffix = epoch > 0 ? `:g${epoch}` : "";
 
-      await write(`pause${suffix}`, name, { paused: sandbox.id, warm: true });
+      await write(`pause${suffix}`, name, {
+        paused: sandbox.id,
+        warm: true,
+        held: null,
+      });
 
       return true;
     },
@@ -388,7 +405,18 @@ export const loopSandboxOwner = (options: {
       return undefined;
     },
 
-    release: async () => {},
+    holds: async (name, id) => {
+      if (records[name]?.held !== id) {
+        await write(`hold:${id}`, name, { held: id });
+      }
+    },
+
+    // The machine was saved and destroyed: the run holds nothing.
+    release: async (name) => {
+      if (records[name]?.held !== undefined) {
+        await write(`release:${records[name]?.held}`, name, { held: null });
+      }
+    },
 
     loadShell: async (name) => {
       return records[name]?.shell;

@@ -977,6 +977,7 @@ const lazySandbox = (
           // here pauses it again.
           await owner?.ready(name);
           arm(sandbox);
+          await owner?.holds?.(name, sandbox.id);
 
           return sandbox;
         }
@@ -1006,6 +1007,7 @@ const lazySandbox = (
 
       existed = true;
       arm(sandbox);
+      await owner?.holds?.(name, sandbox.id);
 
       return sandbox;
     };
