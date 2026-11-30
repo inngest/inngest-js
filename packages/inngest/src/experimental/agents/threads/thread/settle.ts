@@ -235,7 +235,9 @@ export const runEnded = (
     now,
   );
   const { awaiting, open: _open, ...kept } = step.state;
-  const open = end.idle ? step.state.open : end.open;
+  const open = end.idle
+    ? step.state.open
+    : end.open && { ...end.open, since: now };
 
   return {
     state: {

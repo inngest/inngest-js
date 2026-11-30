@@ -375,6 +375,7 @@ const messageAgent = async ({
   // A message that relies on the grant carries it with a proof made for this
   // message, so a copy of the grant cannot be used for another.
   await sendMessage(clientOf(), address, thread, content, {
+    unread: true,
     ...(grant && {
       agents: (id: string) => {
         return proofOf(

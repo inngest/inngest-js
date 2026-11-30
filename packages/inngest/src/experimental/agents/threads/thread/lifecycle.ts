@@ -13,6 +13,7 @@ import {
   threadEnd,
   threadEndedEntry,
   threadGone,
+  threadLapsedEntry,
   threadStop,
 } from "../contract.ts";
 import {
@@ -268,6 +269,35 @@ export const childrenFound = (
 };
 
 /**
+ * How long a thread holds what its runs left open with nothing arriving.
+ */
+export const openGiveUp = { ms: 24 * 60 * 60 * 1000 };
+
+/**
+ * Gives up on what the runs left open once it has stayed open too long, so a
+ * result that never comes cannot hold whoever waits for good: an entry says
+ * which agents never answered, and the run it starts has nothing open.
+ */
+export const lapsed = (state: ThreadState, now: number): ThreadState => {
+  const { open, ...kept } = state;
+
+  if (
+    open?.since === undefined ||
+    state.live !== undefined ||
+    state.awaiting !== undefined ||
+    open.since + openGiveUp.ms > now
+  ) {
+    return state;
+  }
+
+  return appended(kept, {
+    name: threadLapsedEntry,
+    data: { agents: open.agents ?? [] },
+    ts: now,
+  });
+};
+
+/**
  * How long until the thread next has something to do with nothing arriving,
  * in milliseconds: the soonest thing it waits for. This is the one place the
  * thread's timer is worked out, and a thread that goes on always has one.
@@ -286,7 +316,14 @@ export const wakeAfter = (
         })
       : [];
 
-  return Math.min(restAfter(self, state, now), ...warm);
+  const open =
+    state.open?.since === undefined ||
+    state.live !== undefined ||
+    state.awaiting !== undefined
+      ? []
+      : [Math.max(state.open.since + openGiveUp.ms - now, 1000)];
+
+  return Math.min(restAfter(self, state, now), ...warm, ...open);
 };
 
 const restAfter = (

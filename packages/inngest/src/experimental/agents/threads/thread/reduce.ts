@@ -22,6 +22,7 @@ import {
   childrenStarted,
   cooled,
   endThread,
+  lapsed,
   rested,
   touched,
   wakeAfter,
@@ -173,6 +174,10 @@ export const reduce = (
 
   step = then(step, (held) => {
     return only(touched(held, input, now));
+  });
+
+  step = then(step, (held) => {
+    return only(lapsed(held, now));
   });
 
   step = then(step, (held) => {

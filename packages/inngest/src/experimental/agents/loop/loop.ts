@@ -43,6 +43,7 @@ import {
   agentQuestion,
   groupJoinedEntry,
   threadEndedEntry,
+  threadLapsedEntry,
 } from "../threads/contract.ts";
 import {
   type AgentCompaction,
@@ -225,6 +226,12 @@ export const formatEvent = (
     }
 
     return finished.stopped(who, owed);
+  }
+
+  if (event.name === threadLapsedEntry) {
+    return noticeWording.lapsed(
+      Array.isArray(data.agents) ? data.agents.map(String) : [],
+    );
   }
 
   if (event.name === threadEndedEntry) {

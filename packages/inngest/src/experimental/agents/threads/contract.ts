@@ -69,6 +69,13 @@ export const reportWireEvent = "agent/report";
 export const threadTurnEntry = "agent/turn";
 
 /**
+ * The entry a thread appends when what its runs left open has stayed open
+ * too long: the next run answers with what it has. Its data is `{ agents }`,
+ * the keys of the threads whose results never came.
+ */
+export const threadLapsedEntry = "agent/thread.lapsed";
+
+/**
  * What a thread hears, as a quiet entry, when a thread it started ended
  * without being dismissed by it.
  */
@@ -146,6 +153,12 @@ export type ThreadListenData = AgentRouting & {
 export type ThreadOpen = {
   agents?: string[];
   questions?: Record<string, string>;
+
+  /**
+   * When the thread was last told of them, in milliseconds. Set by the
+   * thread.
+   */
+  since?: number;
 };
 
 export type ThreadAppendEnd = {

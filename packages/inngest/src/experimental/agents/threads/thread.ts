@@ -220,8 +220,8 @@ export function sendMessage<TOutput = unknown>(
     agents?: (id: string) => object;
 
     /**
-     * Set when the result comes back to the sender's thread and nothing
-     * reads it here: no inbox is opened for it.
+     * Set when nothing reads the result here: no inbox is opened for it,
+     * and the ID says the sender does not wait, so none is sent.
      */
     unread?: true;
   } = {},
@@ -236,7 +236,7 @@ export function sendMessage<TOutput = unknown>(
   }
 
   const n = nextCount(execution.instance, "message");
-  const id = `msg:${execution.ctx.runId}.${n}`;
+  const id = `${extra.unread ? "sent" : "msg"}:${execution.ctx.runId}.${n}`;
   // A message from the thread that started a child keeps the
   // child's grant alive for another 7 days.
   const self = execution.agent;

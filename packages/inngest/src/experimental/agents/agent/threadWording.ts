@@ -326,6 +326,11 @@ export const noticeWording = {
     },
   },
 
+  lapsed: (agents: string[]): string => {
+    return agents.length > 0
+      ? `These agents are still running, so their results are not in yet: ${agents.join(", ")}. Answer with what you have and say which agents are still running.`
+      : "A question you asked has had no answer for too long. Answer with what you have and say what you did not hear back.";
+  },
   ended: {
     idle: "nothing happened on it for too long",
     itself: "it ended itself",
