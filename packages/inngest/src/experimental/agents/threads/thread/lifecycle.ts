@@ -30,6 +30,50 @@ import { appended, hasUnread } from "./log.ts";
  */
 export const defaultIdleMs = 7 * 24 * 60 * 60 * 1000;
 
+/**
+ * How long a sandbox a run left running is kept so, with nothing using it.
+ */
+export const sandboxWarm = { ms: 5 * 60 * 1000 };
+
+/**
+ * Pauses the sandboxes runs left running that nothing has used for a while.
+ * Not while a run is live: it may be using one.
+ */
+export const cooled = (state: ThreadState, now: number): Reduced => {
+  if (state.live !== undefined || state.awaiting !== undefined) {
+    return only(state);
+  }
+
+  const cold = Object.entries(state.sandboxes ?? {}).filter(([, record]) => {
+    return (
+      record.warm === true &&
+      record.paused !== undefined &&
+      (record.warmAt ?? 0) + sandboxWarm.ms <= now
+    );
+  });
+
+  if (cold.length === 0) {
+    return only(state);
+  }
+
+  return {
+    state: {
+      ...state,
+      sandboxes: {
+        ...state.sandboxes,
+        ...Object.fromEntries(
+          cold.map(([name, { warm: _warm, warmAt: _warmAt, ...kept }]) => {
+            return [name, kept];
+          }),
+        ),
+      },
+    },
+    effects: cold.map(([name, record]) => {
+      return { kind: "pauseSandbox", name, id: record.paused as string };
+    }),
+  };
+};
+
 // How long a poke is given to move `taken` before the thread pokes again.
 const repokeAfterMs = 30_000;
 
@@ -229,6 +273,23 @@ export const childrenFound = (
  * thread's timer is worked out, and a thread that goes on always has one.
  */
 export const wakeAfter = (
+  self: ThreadSelf,
+  state: ThreadState,
+  now: number,
+): number => {
+  const warm =
+    state.live === undefined && state.awaiting === undefined
+      ? Object.values(state.sandboxes ?? {}).flatMap((record) => {
+          return record.warm === true
+            ? [Math.max((record.warmAt ?? 0) + sandboxWarm.ms - now, 1000)]
+            : [];
+        })
+      : [];
+
+  return Math.min(restAfter(self, state, now), ...warm);
+};
+
+const restAfter = (
   self: ThreadSelf,
   state: ThreadState,
   now: number,

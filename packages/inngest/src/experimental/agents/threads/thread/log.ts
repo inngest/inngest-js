@@ -135,14 +135,19 @@ export const used = (
 export const sandboxesChanged = (
   state: ThreadState,
   changes: Record<string, ThreadSandboxChange>,
+  now: number,
 ): ThreadState => {
   return Object.entries(changes).reduce((held, [name, change]) => {
     const record = Object.fromEntries(
-      Object.entries({ ...held.sandboxes?.[name], ...change }).filter(
-        ([, value]) => {
-          return value !== null;
-        },
-      ),
+      Object.entries({
+        ...held.sandboxes?.[name],
+        ...change,
+
+        // A machine left running is paused a while after the thread heard.
+        ...(change.warm === true && { warmAt: now }),
+      }).filter(([, value]) => {
+        return value !== null;
+      }),
     );
 
     return { ...held, sandboxes: { ...held.sandboxes, [name]: record } };

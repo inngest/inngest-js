@@ -20,6 +20,7 @@ import {
   childGone,
   childrenFound,
   childrenStarted,
+  cooled,
   endThread,
   rested,
   touched,
@@ -58,7 +59,7 @@ const written = (
       return only(turned(state, message.entries, now));
 
     case "sandboxes":
-      return only(sandboxesChanged(state, message.changes));
+      return only(sandboxesChanged(state, message.changes, now));
 
     case "reported":
       return only(reportsNoted(state, message.run, message.types));
@@ -178,6 +179,10 @@ export const reduce = (
     return hasUnread(held)
       ? offered(held, input, now)
       : rested(self, held, now);
+  });
+
+  step = then(step, (held) => {
+    return cooled(held, now);
   });
 
   return timed(self, step, now);

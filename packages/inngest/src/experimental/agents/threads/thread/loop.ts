@@ -285,6 +285,25 @@ export const createThreadLoop = (
               break;
             }
 
+            case "pauseSandbox": {
+              // A machine that will not pause is left as it is: the record
+              // still names it, and a run resumes one that is running.
+              await step.run(stepIds.pauseSandbox(effect.name), async () => {
+                try {
+                  const found = await client.sandboxes.get(effect.id);
+
+                  if (found?.status === "RUNNING") {
+                    await found.pause();
+                  }
+                } catch {
+                  return false;
+                }
+
+                return true;
+              });
+              break;
+            }
+
             case "findChildren": {
               const children = Object.entries(effect.children);
               const alive = await step.run(stepIds.idleChildren, async () => {

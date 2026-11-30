@@ -233,6 +233,17 @@ export interface ThreadSandboxOwner {
  */
 export type ThreadSandboxRecord = {
   paused?: string;
+
+  /**
+   * The run that last used the machine left it running. The thread pauses it
+   * once nothing has used it for a while.
+   */
+  warm?: boolean;
+
+  /**
+   * When the thread heard the machine was left running.
+   */
+  warmAt?: number;
   snapshot?: string;
   shell?: ShellPlace;
 };
@@ -350,43 +361,25 @@ export const loopSandboxOwner = (options: {
       const paused = records[name]?.paused;
 
       if (paused) {
-        await write("take", name, { paused: null });
+        await write("take", name, {
+          paused: null,
+          warm: null,
+          warmAt: null,
+        });
       }
 
       return paused;
     },
 
+    // The run does not pause the machine: it leaves it running and hands it
+    // to the thread, which pauses it once nothing has used it for a while. A
+    // run that comes sooner finds it running and resumes nothing.
     pause: async (name, sandbox, epoch = 0) => {
       const suffix = epoch > 0 ? `:g${epoch}` : "";
-      const held = records[name]?.paused;
 
-      try {
-        // The record comes first: one that points at a sandbox the pause then
-        // failed to stop is harmless (it is resumed as it runs), while a
-        // paused sandbox nothing records would be lost.
-        await write(`pause${suffix}`, name, { paused: sandbox.id });
+      await write(`pause${suffix}`, name, { paused: sandbox.id, warm: true });
 
-        try {
-          await sandbox.pause(`${name}:thread:pause${suffix}`);
-        } catch (error) {
-          await write(`pause${suffix}:undo`, name, { paused: held ?? null });
-
-          throw error;
-        }
-
-        return true;
-      } catch (error) {
-        if (!(error instanceof StepError)) {
-          throw error;
-        }
-
-        options.warn?.(
-          { ref, thread, sandbox: name, error: String(error) },
-          "Pausing the thread's sandbox failed; it is saved and destroyed instead",
-        );
-
-        return false;
-      }
+      return true;
     },
 
     // Nothing cleans up after a run that ends without closing its sandbox:

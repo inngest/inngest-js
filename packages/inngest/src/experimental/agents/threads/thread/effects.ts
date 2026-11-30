@@ -53,6 +53,9 @@ export const stepIds = {
   endSandbox: (name: string): string => {
     return `end:sandbox:${name}`;
   },
+  pauseSandbox: (name: string): string => {
+    return `pause:sandbox:${name}`;
+  },
 } as const;
 
 /**
@@ -88,6 +91,11 @@ export type ThreadEffect =
    * Destroys the paused sandbox `id`, which the thread kept as `name`.
    */
   | { kind: "destroySandbox"; name: string; id: string }
+
+  /**
+   * Pauses the sandbox `id`, which a run left running as `name`.
+   */
+  | { kind: "pauseSandbox"; name: string; id: string }
 
   /**
    * Asks which of these threads, as key to agent, are still there. The
