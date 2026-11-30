@@ -318,13 +318,6 @@ export enum StepOpCode {
    * end, subscribe, and unsubscribe calls from the handler.
    */
   LoopReturn = "LoopReturn",
-
-  /**
-   * reads the inbox of a loop subscription.  the executor saves up to `max`
-   * events from the head of the inbox as the output of the op and calls the
-   * run again.
-   */
-  LoopInboxRead = "LoopInboxRead",
 }
 
 /**

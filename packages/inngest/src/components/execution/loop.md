@@ -60,7 +60,7 @@ The options are the options of `inngest.createFunction` with these differences.
 | Field    | Content                                                                                 |
 | -------- | --------------------------------------------------------------------------------------- |
 | `state`  | The state of the instance.  Change it in place.                                         |
-| `input`  | `kind` (`event`, `tick`, `wake`, `subscription`), `id`, `key`, and `version`.           |
+| `input`  | `kind` (`event`, `tick`, `wake`, `subscription`, `expired`), `id`, `key`, and `version`.           |
 | `event`  | The trigger event, or `inngest/loop.tick`, `inngest/loop.wake`, or `inngest/loop.inbox`. |
 | `loop`   | `wake`, `end`, and for a loop `subscribe`, `inbox`, and `unsubscribe`.                  |
 | `step`   | The step tools without `sleep`, `sleepUntil`, `waitForEvent`, and `waitForSignal`.      |
@@ -131,10 +131,16 @@ Response.  A run ends with one `LoopReturn` opcode in a 206.  `version` is the r
 } }]
 ```
 
-Inbox read.  A `LoopInboxRead` opcode in a 206, on its own or with other steps, and never next to the `LoopReturn`.  `opts.id` is the subscription id, and `opts.max` is left out to take everything.  The op id is the hash of `loop.inbox:<subscription id>:<n>`, where `n` counts the reads of that subscription in the run.  The server saves the events as the step's `data`, an empty array for an empty inbox, and calls the SDK again.
+Inbox read.  A read is not a step.  The request's `loop.inboxes` maps each inbox id to `{ "count": n }`, the unread events the inbox gives this run, fixed at the run's first request.  An inbox with no count reads empty without a network call.  The first read of an inbox in a request calls `GET /v2/execution/runs/{runId}/loop/inboxes/{inboxId}` with the usual API auth, and the SDK keeps the answer for the rest of the request and hands the events out in order.
 
 ```json
-[{ "op": "LoopInboxRead", "id": "<hash>", "name": "loop.inbox:messages:1", "opts": { "id": "messages", "max": 10 } }]
+{ "data": [{ "id": "01J...", "event": { "name": "msg", "data": {} } }] }
+```
+
+The ids of the events the handler took go back in the `LoopReturn` as `read`, by inbox id.  The server removes them when the state commits.
+
+```json
+"read": { "messages": ["01J..."] }
 ```
 
 Subscription run.  The run's event is `inngest/loop.inbox`, and the `loop` block has `input.kind` `"subscription"` with the subscription id.
@@ -149,7 +155,7 @@ Subscription run.  The run's event is `inngest/loop.inbox`, and the `loop` block
 
 - `createFnArg` adds `state`, `input`, and `loop` to the context.
 - The step handler rejects the opcodes in `loopRejectedOps`.
-- `createFnArg` gives the `LoopRun` its inbox reader, the internal `~loopInboxRead` step tool.  A read is an async step: the response reports the op, and the next request has its events in `steps`.
+- The `LoopRun` gets the run id and an inbox fetcher that calls `InngestApi.getLoopInbox`.
 - The `function-resolved` handler returns `steps-found` with one `LoopReturn` in place of a plain 200.  The server fails a loop run that ends without one.
 - The server does not accept a `LoopReturn` in a checkpoint.  With checkpointing, the steps that are not checkpointed yet go in the same response, before the `LoopReturn`.  The server saves them and then commits the state.
 - Every other response is the same as for a normal function.  A step result, a planned step, or an error has no `LoopReturn`, and the server calls the SDK again or retries.
@@ -157,7 +163,8 @@ Subscription run.  The run's event is `inngest/loop.inbox`, and the `loop` block
 
 ## Limits
 
-- Subscriptions need a server with `LoopInboxRead`.  An older server fails a run whose `LoopReturn` has `subscribe` or `unsubscribe`.
+- Subscriptions need a server with the inbox API.  A `ttl` is at least a minute, and a run with a shorter or too long one fails without retry.  Subscribing again with the same event and `if` keeps the first expiry.
+- When a subscription's `ttl` passes, the server removes it and starts a run with `input.kind` `"expired"` and `input.id` the subscription id.
 - A queued subscription run is not cancelled when an earlier run already took its event.  It runs, reads `null`, and ends.
 - The inbox types (`LoopInbox`, `LoopInboxMessage`) are not exported from `inngest/experimental` yet.
 - `defer()` is skipped with a logged error.  The server accepts only step outputs next to a `LoopReturn`.
