@@ -1104,7 +1104,7 @@ export function createAgentFunction(
               await writer.turn(turn);
             },
           },
-          ...(config["~turnsPerRun"] !== undefined &&
+          ...(config["~wholeJobPerRun"] !== true &&
             bodyOrDefault === undefined && {
               // Only the job an earlier run left counts its turns: a call
               // of the loop for a later batch starts its own.
@@ -1118,10 +1118,7 @@ export function createAgentFunction(
               yieldNow: (turns: number, used: number) => {
                 // An attached child is stopped when the run that started
                 // it ends, so the run stays while one is open.
-                if (
-                  turns < (config["~turnsPerRun"] as number) ||
-                  openChildren(instance).length > 0
-                ) {
+                if (turns < 1 || openChildren(instance).length > 0) {
                   return false;
                 }
 

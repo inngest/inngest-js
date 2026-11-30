@@ -223,11 +223,12 @@ export interface AgentFunctionConfig<
   id: string;
 
   /**
-   * EXPERIMENTAL: the most model calls one run makes of a job before it ends
-   * and a later run carries the job on. Only an agent with no handler of its
-   * own. Unset: a run carries a job to its end.
+   * EXPERIMENTAL, for tests: a run carries a job to its end. By default a run
+   * of an agent with no handler of its own makes one model call of a job and
+   * a later run carries the job on, so what arrives mid-job is read between
+   * model calls.
    */
-  "~turnsPerRun"?: number;
+  "~wholeJobPerRun"?: boolean;
 
   /**
    * What the agent publishes about itself for discovery: `description`,
