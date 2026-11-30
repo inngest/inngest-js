@@ -117,7 +117,11 @@ import {
   threadHandle,
   threadSessions,
 } from "../threads/thread.ts";
-import { pulledInbox, unreadOf } from "../threads/threadLoop.ts";
+import {
+  pulledInbox,
+  pullThreadPast,
+  unreadOf,
+} from "../threads/threadLoop.ts";
 import {
   schemaProblem,
   type ThreadTriggerEvent,
@@ -499,6 +503,7 @@ export function createAgentFunction(
         // A read pulls the thread's log and cuts it past what this run has
         // pulled. The cut is a step, so a replay sees the same entries.
         let pulled = 0;
+        let version: number | undefined;
         let reads = 0;
         let remembered: Remembered | undefined;
         let before: ThreadBefore = {};
@@ -518,18 +523,27 @@ export function createAgentFunction(
           const first = reads === 0;
           const from = pulled;
           // The thread's state comes with the poke that started the run, or
-          // with the one that ended a wait: nothing is read from outside.
-          const state = offered;
+          // with the one that ended a wait. Between those the run reads it,
+          // so what arrives mid-job is seen before the next model call.
+          const given = offered;
+          const have = version;
 
           offered = undefined;
 
           const cut = (await step.run(`thread:read:${reads++}`, async () => {
+            const pulledNow = given
+              ? undefined
+              : await pullThreadPast(client, config.id, threadKey, have);
+            const state = given ?? pulledNow?.state;
+            const at = pulledNow?.version ?? have;
+
             // Nothing was committed since the last read.
             if (!state) {
               return {
                 past: from,
                 entries: [],
                 process: processId,
+                ...(at !== undefined && { version: at }),
               };
             }
 
@@ -560,6 +574,7 @@ export function createAgentFunction(
 
             return {
               past: carry ? Math.max(past, carry.seq) : past,
+              ...(at !== undefined && { version: at }),
               entries: unreadNow.filter((entry) => {
                 return entry.name !== threadContinueEntry;
               }),
@@ -614,6 +629,7 @@ export function createAgentFunction(
             past: number;
             entries: ThreadEntry[];
             process: string;
+            version?: number;
             remembered?: Remembered;
             before?: ThreadBefore;
             resume?: NonNullable<typeof resume>;
@@ -633,6 +649,7 @@ export function createAgentFunction(
           }
 
           lastProcess = cut.process;
+          version = cut.version ?? version;
 
           pulled = Math.max(
             cut.past,
@@ -1104,7 +1121,7 @@ export function createAgentFunction(
               await writer.turn(turn);
             },
           },
-          ...(config["~wholeJobPerRun"] !== true &&
+          ...(config["~oneTurnPerRun"] === true &&
             bodyOrDefault === undefined && {
               // Only the job an earlier run left counts its turns: a call
               // of the loop for a later batch starts its own.

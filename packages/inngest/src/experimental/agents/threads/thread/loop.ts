@@ -81,13 +81,16 @@ export const threadExists = async (
   agent: string, // the agent's address, `"appId/functionId"`
   thread: string, // the thread's key
 ): Promise<boolean> => {
-  // EXPERIMENTAL: nothing reads a loop's state from outside it, so a thread
-  // is taken to be there until it says it has gone.
-  void client;
-  void agent;
-  void thread;
+  const slash = agent.indexOf("/");
+  const result = await committed(
+    client,
+    agent.slice(0, slash),
+    agent.slice(slash + 1),
+    thread,
+  );
 
-  return true;
+  // A thread that cannot be read is kept: its starter must not end over it.
+  return !result.ok || result.state?.first !== undefined;
 };
 
 /**
