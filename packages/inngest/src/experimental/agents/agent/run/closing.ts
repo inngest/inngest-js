@@ -12,6 +12,7 @@ import { agentMessageResult, type WaitingOn } from "../../inbox/events.ts";
 import type { QuestionBook } from "../../inbox/questionBook.ts";
 import type { ReportBook } from "../../inbox/reports.ts";
 import type { Json } from "../../json.ts";
+import type { RememberedTurn } from "../../loop/loop.ts";
 import { openChildren } from "../children.ts";
 import type { ThreadWriter } from "./threadWriter.ts";
 
@@ -44,6 +45,12 @@ export const runToItsEnd = async (run: {
    * Whether the body ended its own thread.
    */
   endsThread: () => boolean;
+
+  /**
+   * EXPERIMENTAL: the `seq` of the entry that started the job, when the body
+   * stopped mid-job for a later run to carry on.
+   */
+  yielded?: () => { woke: number; turns: RememberedTurn[] } | undefined;
 
   questions: QuestionBook;
   reports: ReportBook | undefined;
@@ -78,6 +85,20 @@ export const runToItsEnd = async (run: {
     const closed = await writer.holdingSandboxes(run.closeSandboxes);
 
     rejected = closed.result;
+
+    const yieldedFrom = run.yielded?.();
+
+    if (yieldedFrom !== undefined) {
+      await writer.end({
+        kind: "yielded",
+        ...yieldedFrom,
+        sandboxes: closed.changes,
+      });
+      await run.inbox.close();
+      await run.score.flush();
+
+      return undefined;
+    }
 
     // What the run leaves open: its starter hears that it waits.
     const waiting: WaitingOn[] = [

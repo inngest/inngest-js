@@ -97,6 +97,7 @@ import {
   pokedThreadOf,
   type ThreadEntry,
   type ThreadState,
+  threadContinueEntry,
   threadListen,
   threadPoke,
   threadTurnEntry,
@@ -506,6 +507,10 @@ export function createAgentFunction(
         let before: ThreadBefore = {};
         let restarts = 0;
         let lastProcess: string | undefined;
+        let resume:
+          | { woke: ThreadEntry; awaited: AwaitedMessage[] }
+          | undefined;
+        let carriedPast = 0;
         const read = async (): Promise<ThreadEntry[]> => {
           const first = reads === 0;
           const from = pulled;
@@ -529,12 +534,49 @@ export function createAgentFunction(
             }
 
             const past = first ? state.taken : from;
+            const unreadNow = unreadOf(state, past);
+
+            // A run that stopped mid-job left an entry for this one to carry
+            // the job on: the run is the job's, woken by what started it.
+            const carry = unreadNow
+              .filter((entry) => {
+                return entry.name === threadContinueEntry;
+              })
+              .at(-1);
+            const carriedFrom = (carry?.data as { woke?: number } | undefined)
+              ?.woke;
+            const jobStart =
+              first && carriedFrom !== undefined
+                ? state.log.find((entry) => {
+                    return entry.seq === carriedFrom;
+                  })
+                : undefined;
 
             return {
-              past,
+              past: carry ? Math.max(past, carry.seq) : past,
               version: read.version,
-              entries: unreadOf(state, past),
+              entries: unreadNow.filter((entry) => {
+                return entry.name !== threadContinueEntry;
+              }),
               process: processId,
+              ...(jobStart && {
+                resume: {
+                  woke: jobStart,
+                  awaited: state.log
+                    .filter((entry) => {
+                      return (
+                        !entry.own &&
+                        entry.seq > (state.settled ?? 0) &&
+                        entry.seq <= past &&
+                        entry.name === agentMessageEvent &&
+                        entry.id?.startsWith("msg:")
+                      );
+                    })
+                    .map((entry) => {
+                      return { id: entry.id as string, seq: entry.seq };
+                    }),
+                },
+              }),
               ...(first && {
                 remembered: rememberedIn(state.log),
                 before: {
@@ -568,11 +610,14 @@ export function createAgentFunction(
             version?: number;
             remembered?: Remembered;
             before?: ThreadBefore;
+            resume?: { woke: ThreadEntry; awaited: AwaitedMessage[] };
           };
 
           if (first) {
             remembered = cut.remembered;
             before = cut.before ?? {};
+            resume = cut.resume;
+            carriedPast = cut.past;
           }
 
           // Each read is a step that names the process it ran in, so a replay
@@ -622,7 +667,9 @@ export function createAgentFunction(
         // The first read hands over everything unread, oldest first. A poke
         // that finds nothing (another run read it) ends the run.
         const unread = await read();
-        const [woke] = unread;
+        const woke = resume?.woke ?? unread[0];
+
+        bridge.resuming = resume !== undefined;
 
         if (!woke) {
           await writer.end({ kind: "nothingToRead" });
@@ -810,7 +857,8 @@ export function createAgentFunction(
 
         // The `agent/message` entries the run read, whose senders wait to hear
         // how it ended.
-        const awaited: AwaitedMessage[] = [];
+        const awaited: AwaitedMessage[] = [...(resume?.awaited ?? [])];
+        const heldTurns: RememberedTurn[] = [];
 
         // An entry as the handler sees it, or nothing for one that is dropped.
         const present = async (entry: ThreadEntry) => {
@@ -969,7 +1017,7 @@ export function createAgentFunction(
         // the inbox: a body that never does would otherwise be woken by the
         // same entry forever, and whoever waits on it would never hear.
         const taken = () => {
-          return Math.max(tookByBody(), woke.seq);
+          return Math.max(tookByBody(), woke.seq, resume ? carriedPast : 0);
         };
 
         const { inbox, taken: tookByBody } = pulledInbox({
@@ -1032,9 +1080,28 @@ export function createAgentFunction(
             add: async (turn) => {
               remembered = rememberedWith(remembered, turn);
 
+              // A run that stops mid-job says its last turn with its end.
+              if (bridge.yielded) {
+                heldTurns.push(turn);
+
+                return;
+              }
+
               await writer.turn(turn);
             },
           },
+          ...(config["~turnsPerRun"] !== undefined &&
+            bodyOrDefault === undefined && {
+              yieldNow: (turns: number) => {
+                if (turns < (config["~turnsPerRun"] as number)) {
+                  return false;
+                }
+
+                bridge.yielded = true;
+
+                return true;
+              },
+            }),
         });
 
         // Asks the thread to watch for an event, or to stop. The thread's
@@ -1144,6 +1211,11 @@ export function createAgentFunction(
           taken,
           endsThread: () => {
             return endsThread;
+          },
+          yielded: () => {
+            return bridge.yielded
+              ? { woke: woke.seq, turns: heldTurns }
+              : undefined;
           },
           questions,
           reports: reportBook,

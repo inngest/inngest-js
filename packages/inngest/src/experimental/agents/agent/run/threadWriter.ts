@@ -72,6 +72,22 @@ export type RunEnding =
   | { kind: "nothingToRead" }
 
   /**
+   * EXPERIMENTAL: the run stopped mid-job for a later run to carry on. `woke`
+   * is the `seq` of the entry that started the job.
+   */
+  | {
+      kind: "yielded";
+      woke: number;
+      sandboxes: SandboxChanges;
+
+      /**
+       * The run's last turns, sent with its end: appends are not ordered, and
+       * the next run must find them in the log.
+       */
+      turns: RememberedTurn[];
+    }
+
+  /**
    * The run's body returned.
    */
   | {
@@ -288,6 +304,29 @@ export const createThreadWriter = (options: {
         await send(
           "thread:end",
           eventOf({ end: { kind: "end", run: runId, idle: true } }),
+        );
+
+        return;
+      }
+
+      if (ending.kind === "yielded") {
+        await send(
+          "thread:end",
+          eventOf({
+            ...sinceLastSaid(),
+            ...(Object.keys(ending.sandboxes).length > 0 && {
+              sandboxes: { kind: "sandboxes", changes: ending.sandboxes },
+            }),
+            ...(ending.turns.length > 0 && {
+              turns: {
+                kind: "turns",
+                entries: ending.turns.map((turn) => {
+                  return { name: threadTurnEntry, data: turn };
+                }),
+              },
+            }),
+            end: { kind: "end", run: runId, yield: { woke: ending.woke } },
+          }),
         );
 
         return;

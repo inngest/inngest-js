@@ -223,6 +223,13 @@ export interface AgentFunctionConfig<
   id: string;
 
   /**
+   * EXPERIMENTAL: the most model calls one run makes of a job before it ends
+   * and a later run carries the job on. Only an agent with no handler of its
+   * own. Unset: a run carries a job to its end.
+   */
+  "~turnsPerRun"?: number;
+
+  /**
    * What the agent publishes about itself for discovery: `description`,
    * `tags`, `share` (`"private"` by default, only agents of its own app; `"team"`, the
    * whole environment), `owner`, `effects` (`"read"`, `"write"` or

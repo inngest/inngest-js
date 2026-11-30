@@ -13,8 +13,10 @@ import {
   type ThreadAppendEnd,
   type ThreadOutcome,
   type ThreadState,
+  threadContinueEntry,
 } from "../contract.ts";
 import { type Reduced, stepIds, type ThreadSelf } from "./effects.ts";
+import { appended } from "./log.ts";
 
 const endedKept = 20;
 
@@ -166,6 +168,25 @@ export const runEnded = (
   end: ThreadAppendEnd,
   now: number,
 ): Reduced => {
+  // A run that stopped mid-job is not settled: the job is still held, and an
+  // entry for the next run to carry it on is unread.
+  if (end.yield) {
+    const { awaiting: waited, ...held } = state;
+
+    return {
+      state: appended(
+        {
+          ...held,
+          ...(waited !== undefined &&
+            waited !== end.run && { awaiting: waited }),
+          ended: [...(state.ended ?? []), end.run].slice(-endedKept),
+        },
+        { name: threadContinueEntry, data: end.yield, ts: now },
+      ),
+      effects: [],
+    };
+  }
+
   const step = settled(
     self,
     state,

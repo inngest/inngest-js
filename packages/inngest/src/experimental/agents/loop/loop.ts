@@ -980,6 +980,13 @@ export interface AgentLoopWiring {
   drain?: (call: { turn: number }) => Promise<AgentEvent[]>;
 
   /**
+   * Asked before each model call after the first, with the model calls this
+   * call of the loop has made. `true` ends the loop with `end: "stop"` so the
+   * run can end and a later run carry the job on.
+   */
+  yieldNow?: (turns: number) => boolean;
+
+  /**
    * Records the turn inside the model call's step, so it costs no step of its
    * own. What it returns rides with the reply.
    */
@@ -1388,9 +1395,16 @@ const runLoop = async <TTools extends SandboxTools>(
   // keep it on.
   const stored =
     options.history === undefined ? wiring?.history?.read() : undefined;
+  // A run that carries on a job an earlier run left mid-way has nothing new to
+  // say: the kept history ends with tool results the model has not seen.
+  const resumes =
+    options.history === undefined &&
+    isEvents(batch) &&
+    batch.length === 0 &&
+    stored?.history.at(-1)?.role === "tool";
   const messages: ModelMessage[] = [
     ...(options.history ?? stored?.history ?? []),
-    { role: "user", content: prompt },
+    ...(resumes ? [] : [{ role: "user" as const, content: prompt }]),
   ];
   const usage: AgentUsage = { input: 0, output: 0 };
   const toolRuns: AgentToolRun<TTools>[] = [];
@@ -1442,6 +1456,10 @@ const runLoop = async <TTools extends SandboxTools>(
   };
 
   for (let turn = 1; turn <= maxTurns; turn += 1) {
+    if (turn > 1 && wiring?.yieldNow?.(turn - 1)) {
+      return finish("stop", turn - 1);
+    }
+
     if (await options.stop?.({ turn, runs: toolRuns })) {
       return finish("stop", turn - 1);
     }

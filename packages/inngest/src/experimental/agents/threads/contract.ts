@@ -76,6 +76,13 @@ export const threadTurnEntry = "agent/turn";
 export const threadEndedEntry = "agent/thread.ended";
 
 /**
+ * EXPERIMENTAL: the entry a thread appends when a run stopped mid-job, so the
+ * next run carries the job on. Its data is `{ woke }`: the `seq` of the entry
+ * that started the job.
+ */
+export const threadContinueEntry = "agent/thread.continue";
+
+/**
  * What an agent hears when another joins a group it is in.
  */
 export const groupJoinedEntry = "agent/group.joined";
@@ -159,6 +166,13 @@ export type ThreadAppendEnd = {
    * run.
    */
   idle?: boolean;
+
+  /**
+   * EXPERIMENTAL: set by a run that stopped mid-job for a later run to carry
+   * on. `woke` is the `seq` of the entry that started the job. Nothing is
+   * settled and nobody is told.
+   */
+  yield?: { woke: number };
 };
 
 /**

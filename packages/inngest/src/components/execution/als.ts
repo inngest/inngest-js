@@ -38,6 +38,17 @@ export interface AgentBridge {
   handleOpened?: boolean;
 
   /**
+   * EXPERIMENTAL: the run carries on a job an earlier run of its thread left
+   * mid-way.
+   */
+  resuming?: boolean;
+
+  /**
+   * EXPERIMENTAL: the run stopped mid-job for a later run to carry on.
+   */
+  yielded?: boolean;
+
+  /**
    * The typed reports the run was started with and the types it has sent.
    */
   reports?: ReportBook;

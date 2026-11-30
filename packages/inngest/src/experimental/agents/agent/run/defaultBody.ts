@@ -19,11 +19,28 @@ export const defaultModelBody: AgentBody<{ model: AgentModel }> = async ({
   loop,
 }) => {
   let answer: unknown;
+  const bridge = getAsyncCtxSync()?.execution?.agentBridge;
 
-  for await (const batch of inbox.batches({ timeout: 0 })) {
-    const result = await loop(batch);
+  // A job an earlier run left mid-way is carried on before anything new is
+  // read. The loop folds in what arrived meanwhile.
+  if (bridge?.resuming) {
+    answer = (await loop([])).text || answer;
+  }
 
-    answer = result.text || answer;
+  if (!bridge?.yielded) {
+    for await (const batch of inbox.batches({ timeout: 0 })) {
+      const result = await loop(batch);
+
+      answer = result.text || answer;
+
+      if (bridge?.yielded) {
+        break;
+      }
+    }
+  }
+
+  if (bridge?.yielded) {
+    return answer;
   }
 
   // A run opened through a handle waits for the children it started and
