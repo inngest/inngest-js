@@ -2,7 +2,7 @@ import type { QuestionBook } from "../../experimental/agents/inbox/questionBook.
 import type { ReportBook } from "../../experimental/agents/inbox/reports.ts";
 import type { AgentLoopWiring } from "../../experimental/agents/loop/loop.ts";
 import type { AgentScoreFn } from "../../experimental/agents/loop/scores.ts";
-import type { ThreadClient } from "../../experimental/agents/threads/threadClient.ts";
+import type { ThreadListen } from "../../experimental/agents/threads/thread.ts";
 import type { Context, StepOptions, StepSpan } from "../../types.ts";
 import type { Inngest } from "../Inngest.ts";
 import type { Stream } from "../StreamTools.ts";
@@ -38,6 +38,17 @@ export interface AgentBridge {
   handleOpened?: boolean;
 
   /**
+   * EXPERIMENTAL: the run carries on a job an earlier run of its thread left
+   * mid-way.
+   */
+  resuming?: boolean;
+
+  /**
+   * EXPERIMENTAL: the run stopped mid-job for a later run to carry on.
+   */
+  yielded?: boolean;
+
+  /**
    * The typed reports the run was started with and the types it has sent.
    */
   reports?: ReportBook;
@@ -51,11 +62,12 @@ export interface AgentBridge {
   codeTools?: SandboxTools;
 
   /**
-   * The run's view of its thread: the state it obtained when it started, and
-   * the two things it can ask the thread for - a write, and a subscription.
+   * Asks the run's thread to watch for an event, or with `remove` to stop.
    * The model's `listen` and `unlisten` tools reach the thread through it.
    */
-  thread?: ThreadClient;
+  thread?: {
+    listen: (listen: ThreadListen, remove?: boolean) => Promise<boolean>;
+  };
 }
 
 export interface AsyncContext {

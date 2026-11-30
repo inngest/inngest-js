@@ -164,6 +164,10 @@ export const parseFnData = (
                 kind: z.string(),
                 id: z.string().optional(),
               }),
+              inboxes: z
+                .record(z.object({ count: z.number() }))
+                .optional()
+                .nullable(),
             })
             .optional()
             .nullable(),

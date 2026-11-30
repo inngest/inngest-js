@@ -259,6 +259,7 @@ export namespace Middleware {
     | "subscribe.close"
     | "subscribe.message"
     | "subscribe.read"
+    | "loop.inbox"
     | "subscribe.wait"
     | "waitForEvent"
     | "waitForSignal"

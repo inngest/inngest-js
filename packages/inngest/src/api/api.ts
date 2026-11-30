@@ -236,6 +236,75 @@ export class InngestApi {
     });
   }
 
+  /**
+   * The committed state of a loop instance: what the last run for `key`
+   * committed. `state` is null until the first commit.
+   */
+  async getLoopState(
+    appId: string,
+    functionId: string,
+    key: string,
+    have?: number, // the version the caller holds: the state is left out when it is still that
+  ): Promise<
+    Result<
+      { state?: unknown; version: number; unchanged?: boolean },
+      ErrorResponse
+    >
+  > {
+    const result = await this.req(
+      `/v1/apps/${encodeURIComponent(appId)}/functions/${encodeURIComponent(functionId)}/loop?key=${encodeURIComponent(key)}${have ? `&version=${have}` : ""}`,
+    );
+
+    if (result.ok) {
+      const res = result.value;
+      const data: unknown = await res.json();
+
+      if (res.ok) {
+        return ok(
+          data as { state?: unknown; version: number; unchanged?: boolean },
+        );
+      }
+
+      return err(errorSchema.parse(data));
+    }
+
+    return err({
+      error: getErrorMessage(result.error, "Unknown error reading loop state"),
+      status: 500,
+    });
+  }
+
+  /**
+   * The events a loop run's inbox gives it, oldest first. `id` is the id the
+   * run sends back in `read` once it has handed the event out.
+   */
+  async getLoopInbox(
+    runId: string,
+    inboxId: string,
+  ): Promise<Result<{ id: string; event: unknown }[], ErrorResponse>> {
+    const result = await this.req(
+      `/v2/execution/runs/${encodeURIComponent(runId)}/loop/inboxes/${encodeURIComponent(inboxId)}`,
+    );
+
+    if (result.ok) {
+      const res = result.value;
+      const data: unknown = await res.json();
+
+      if (res.ok) {
+        const events = (data as { data?: { id: string; event: unknown }[] })
+          .data;
+        return ok(events ?? []);
+      }
+
+      return err(errorSchema.parse(data));
+    }
+
+    return err({
+      error: getErrorMessage(result.error, "Unknown error reading loop inbox"),
+      status: 500,
+    });
+  }
+
   async publish(
     publishOptions: InngestApi.PublishOptions,
     // biome-ignore lint/suspicious/noExplicitAny: anything is acceptable
