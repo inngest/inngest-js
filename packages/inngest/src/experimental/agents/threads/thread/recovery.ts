@@ -93,6 +93,11 @@ export const runFinished = (
 };
 
 /**
+ * How long a run is thought live with no word of its ending.
+ */
+export const liveGiveUpMs = 5 * 60 * 1000;
+
+/**
  * Offers what is unread to a run. A poke is skipped by the agent when a run
  * is live, and wakes one that waits on its inbox. The log is not offered
  * while a run's last append is waited for, until the timer gives up on it.
@@ -113,8 +118,17 @@ export const offered = (
     return only(state);
   }
 
-  // A run is live: it is told, and nothing starts another.
   if (state.live !== undefined) {
+    // The timer came round with a run still thought live. One whose ending
+    // never arrived would hold the thread for good, so past a while the
+    // thread pokes again: a run that is live drops the poke.
+    if (input.kind === "wake") {
+      return now - state.live < liveGiveUpMs
+        ? only(state)
+        : { state: { ...state, live: now }, effects: [{ kind: "poke" }] };
+    }
+
+    // A run is live: it is told, and nothing starts another.
     return { state, effects: [{ kind: "nudge" }] };
   }
 

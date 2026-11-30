@@ -50,7 +50,9 @@ export const runToItsEnd = async (run: {
    * EXPERIMENTAL: the `seq` of the entry that started the job, when the body
    * stopped mid-job for a later run to carry on.
    */
-  yielded?: () => { woke: number; turns: RememberedTurn[] } | undefined;
+  yielded?: () =>
+    | { woke: number; turns: RememberedTurn[]; used: number }
+    | undefined;
 
   questions: QuestionBook;
   reports: ReportBook | undefined;
@@ -92,6 +94,14 @@ export const runToItsEnd = async (run: {
       await writer.end({
         kind: "yielded",
         ...yieldedFrom,
+        reports: {
+          ...Object.fromEntries(
+            [...(reports?.sent ?? [])].map((type) => {
+              return [type, null];
+            }),
+          ),
+          ...Object.fromEntries(reports?.data ?? []),
+        },
         sandboxes: closed.changes,
       });
       await run.inbox.close();

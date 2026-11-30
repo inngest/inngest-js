@@ -172,7 +172,19 @@ export type ThreadAppendEnd = {
    * on. `woke` is the `seq` of the entry that started the job. Nothing is
    * settled and nobody is told.
    */
-  yield?: { woke: number };
+  yield?: {
+    woke: number;
+
+    /**
+     * Model turns the job has used so far, over all its runs.
+     */
+    turns?: number;
+
+    /**
+     * The reports the job has sent so far, by type.
+     */
+    reports?: Record<string, unknown>;
+  };
 };
 
 /**

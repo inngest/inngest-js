@@ -982,9 +982,16 @@ export interface AgentLoopWiring {
   /**
    * Asked before each model call after the first, with the model calls this
    * call of the loop has made. `true` ends the loop with `end: "stop"` so the
-   * run can end and a later run carry the job on.
+   * run can end and a later run carry the job on. `used` adds the turns
+   * earlier runs of the job made.
    */
-  yieldNow?: (turns: number) => boolean;
+  yieldNow?: (turns: number, used: number) => boolean;
+
+  /**
+   * The model calls earlier runs of the job made, which count towards
+   * `maxTurns`. Asked once per call of the loop.
+   */
+  turnsBefore?: () => number;
 
   /**
    * Records the turn inside the model call's step, so it costs no step of its
@@ -1455,8 +1462,13 @@ const runLoop = async <TTools extends SandboxTools>(
     } as AgentLoopResult<TTools>;
   };
 
-  for (let turn = 1; turn <= maxTurns; turn += 1) {
-    if (turn > 1 && wiring?.yieldNow?.(turn - 1)) {
+  const turnsBefore = wiring?.turnsBefore?.() ?? 0;
+
+  for (let turn = turnsBefore + 1; turn <= maxTurns; turn += 1) {
+    if (
+      turn > turnsBefore + 1 &&
+      wiring?.yieldNow?.(turn - 1 - turnsBefore, turn - 1)
+    ) {
       return finish("stop", turn - 1);
     }
 

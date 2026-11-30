@@ -89,7 +89,12 @@ export const settled = (
   const { run, outcome } = ending;
   const before = state.settled ?? 0;
   const owed = state.owed ?? [];
-  const reported = [...(state.reported?.[run] ?? []), ...(ending.sent ?? [])];
+  // A job can span runs, and one run is live at a time: everything noted
+  // since the last settling is this job's.
+  const reported = [
+    ...Object.values(state.reported ?? {}).flat(),
+    ...(ending.sent ?? []),
+  ];
   const told = state.log.flatMap((entry) => {
     const from = starterOf(entry.data);
 
@@ -171,7 +176,14 @@ export const runEnded = (
   // A run that stopped mid-job is not settled: the job is still held, and an
   // entry for the next run to carry it on is unread.
   if (end.yield) {
-    const { awaiting: waited, live: _live, ...held } = state;
+    const { awaiting: waited, live: _live, ...rest } = state;
+    const sent = Object.keys(end.yield.reports ?? {});
+    const held = {
+      ...rest,
+      ...(sent.length > 0 && {
+        reported: { ...rest.reported, [end.run]: sent },
+      }),
+    };
 
     return {
       state: appended(

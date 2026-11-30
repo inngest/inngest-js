@@ -137,7 +137,7 @@ import {
   registerBriefingFacts,
   toolFacts,
 } from "./briefing.ts";
-import { settleChild } from "./children.ts";
+import { openChildren, settleChild } from "./children.ts";
 import { nextCount } from "./executionCounter.ts";
 import {
   messageGrantProblem,
@@ -505,7 +505,12 @@ export function createAgentFunction(
         let restarts = 0;
         let lastProcess: string | undefined;
         let resume:
-          | { woke: ThreadEntry; awaited: AwaitedMessage[] }
+          | {
+              woke: ThreadEntry;
+              awaited: AwaitedMessage[];
+              turns: number;
+              reports: Record<string, unknown>;
+            }
           | undefined;
         let carriedPast = 0;
         let offered = pokedStateOf(event.data);
@@ -538,8 +543,14 @@ export function createAgentFunction(
                 return entry.name === threadContinueEntry;
               })
               .at(-1);
-            const carriedFrom = (carry?.data as { woke?: number } | undefined)
-              ?.woke;
+            const carried = carry?.data as
+              | {
+                  woke?: number;
+                  turns?: number;
+                  reports?: Record<string, unknown>;
+                }
+              | undefined;
+            const carriedFrom = carried?.woke;
             const jobStart =
               first && carriedFrom !== undefined
                 ? state.log.find((entry) => {
@@ -556,6 +567,8 @@ export function createAgentFunction(
               ...(jobStart && {
                 resume: {
                   woke: jobStart,
+                  turns: carried?.turns ?? 0,
+                  reports: carried?.reports ?? {},
                   awaited: state.log
                     .filter((entry) => {
                       return (
@@ -603,7 +616,7 @@ export function createAgentFunction(
             process: string;
             remembered?: Remembered;
             before?: ThreadBefore;
-            resume?: { woke: ThreadEntry; awaited: AwaitedMessage[] };
+            resume?: NonNullable<typeof resume>;
           };
 
           if (first) {
@@ -853,6 +866,8 @@ export function createAgentFunction(
         // how it ended.
         const awaited: AwaitedMessage[] = [...(resume?.awaited ?? [])];
         const heldTurns: RememberedTurn[] = [];
+        let turnsCarried = resume?.turns ?? 0;
+        let turnsUsed = 0;
 
         // An entry as the handler sees it, or nothing for one that is dropped.
         const present = async (entry: ThreadEntry) => {
@@ -1029,8 +1044,13 @@ export function createAgentFunction(
         );
         const reportBook: ReportBook | undefined = reportSpec && {
           spec: reportSpec,
-          sent: new Set(),
-          data: new Map(),
+          // A job an earlier run left mid-way has sent these already.
+          sent: new Set(Object.keys(resume?.reports ?? {})),
+          data: new Map(
+            Object.entries(resume?.reports ?? {}).filter(([, data]) => {
+              return data !== null;
+            }),
+          ),
           note: writer.reportedNote,
           ...(startGrant && {
             proof: (id: string, target: string) => {
@@ -1086,12 +1106,27 @@ export function createAgentFunction(
           },
           ...(config["~turnsPerRun"] !== undefined &&
             bodyOrDefault === undefined && {
-              yieldNow: (turns: number) => {
-                if (turns < (config["~turnsPerRun"] as number)) {
+              // Only the job an earlier run left counts its turns: a call
+              // of the loop for a later batch starts its own.
+              turnsBefore: () => {
+                const before = turnsCarried;
+
+                turnsCarried = 0;
+
+                return before;
+              },
+              yieldNow: (turns: number, used: number) => {
+                // An attached child is stopped when the run that started
+                // it ends, so the run stays while one is open.
+                if (
+                  turns < (config["~turnsPerRun"] as number) ||
+                  openChildren(instance).length > 0
+                ) {
                   return false;
                 }
 
                 bridge.yielded = true;
+                turnsUsed = used;
 
                 return true;
               },
@@ -1208,7 +1243,7 @@ export function createAgentFunction(
           },
           yielded: () => {
             return bridge.yielded
-              ? { woke: woke.seq, turns: heldTurns }
+              ? { woke: woke.seq, turns: heldTurns, used: turnsUsed }
               : undefined;
           },
           questions,

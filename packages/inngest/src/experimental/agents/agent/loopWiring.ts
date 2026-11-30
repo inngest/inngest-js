@@ -48,12 +48,14 @@ export const createLoopWiring = (options: {
   history: NonNullable<AgentLoopWiring["history"]>;
 
   yieldNow?: AgentLoopWiring["yieldNow"];
+  turnsBefore?: AgentLoopWiring["turnsBefore"];
 }): AgentLoopWiring => {
   const { inbox, limits, questions, triggerId, reports, history } = options;
 
   return {
     history,
     ...(options.yieldNow && { yieldNow: options.yieldNow }),
+    ...(options.turnsBefore && { turnsBefore: options.turnsBefore }),
     async drain() {
       // The handler's inbox. The run's trigger is the handler's to give.
       const taken = ((await inbox.take({ timeout: 0 })) ?? []).filter(

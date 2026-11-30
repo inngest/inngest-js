@@ -85,6 +85,16 @@ export type RunEnding =
        * the next run must find them in the log.
        */
       turns: RememberedTurn[];
+
+      /**
+       * Model turns the job has used so far, over all its runs.
+       */
+      used: number;
+
+      /**
+       * The reports the job has sent so far, by type.
+       */
+      reports: Record<string, unknown>;
     }
 
   /**
@@ -325,7 +335,17 @@ export const createThreadWriter = (options: {
                 }),
               },
             }),
-            end: { kind: "end", run: runId, yield: { woke: ending.woke } },
+            end: {
+              kind: "end",
+              run: runId,
+              yield: {
+                woke: ending.woke,
+                turns: ending.used,
+                ...(Object.keys(ending.reports).length > 0 && {
+                  reports: ending.reports,
+                }),
+              },
+            },
           }),
         );
 
