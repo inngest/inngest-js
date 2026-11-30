@@ -311,13 +311,14 @@ export type ReadTimeout = number | string | Date;
  */
 export interface ReadOptions {
   /**
-   * The read returns `null` if no message arrives in this time.
+   * The read returns `null` if no message arrives in this time. `0` never
+   * waits: the read returns what is unread now, or `null`.
    */
   timeout: ReadTimeout;
 }
 
 /**
- * Options of a batch read.
+ * Options of a batch read: `take()` and `batches()`.
  */
 export interface BatchOptions {
   /**
@@ -430,62 +431,40 @@ export class Inbox<TMessage = UntypedInboxMessage> implements AsyncDisposable {
 
   /**
    * Returns every unread message, waiting for at least one to arrive, or `null`
-   * if none arrives in time. Returns `undefined` once the inbox is closed.
+   * if none arrives in time. A `timeout` of `0` never waits. Returns
+   * `undefined` once the inbox is closed.
    */
-  nextBatch(
+  take(
     options: BatchOptions & ReadOptions,
   ): Promise<TMessage[] | null | undefined>;
 
   /**
-   * Returns every unread message, waiting for at least one to arrive. The batch
-   * is one small step naming the last message it took. A closed inbox, or one
-   * that closes while this waits, returns `undefined`.
+   * Returns every unread message, waiting for at least one to arrive. The read
+   * is one small step naming the last message it took, so a replay returns the
+   * same set. A closed inbox, or one that closes while this waits, returns
+   * `undefined`.
    */
-  nextBatch(options?: BatchOptions): Promise<TMessage[] | undefined>;
-  nextBatch(
+  take(options?: BatchOptions): Promise<TMessage[] | undefined>;
+  take(
     options?: BatchOptions & Partial<ReadOptions>,
   ): Promise<TMessage[] | null | undefined> {
     return this._enqueue((n, afterClose) => {
-      return this._readBatch(
-        n,
-        afterClose,
-        options?.max,
-        true,
-        options?.timeout,
-      );
+      return this._take(n, afterClose, options?.max, options?.timeout);
     });
   }
 
   /**
-   * Returns every unread message without waiting: an empty array if there is
-   * none. The read is still saved as a step, so a replay returns the same set.
-   */
-  drain(options?: BatchOptions): Promise<TMessage[]> {
-    return this._enqueue(async (n, afterClose) => {
-      return (await this._readBatch(n, afterClose, options?.max, false)) ?? [];
-    });
-  }
-
-  /**
-   * Reads the inbox batch by batch with `for await`. Each batch waits for at
-   * least one message. The loop ends when the inbox closes, when a wait passes
-   * `timeout` with nothing unread, or when the code breaks out of it.
+   * Reads the inbox batch by batch with `for await`: `take()` in a loop. The
+   * loop ends when the inbox closes, when a wait passes `timeout` with nothing
+   * unread, or when the code breaks out of it.
    */
   async *batches(
     options?: BatchOptions & Partial<ReadOptions>,
   ): AsyncGenerator<TMessage[], void, undefined> {
     while (true) {
-      const batch = await this._enqueue((n, afterClose) => {
-        return this._readBatch(
-          n,
-          afterClose,
-          options?.max,
-          true,
-          options?.timeout,
-        );
-      });
+      const batch = await this.take(options as BatchOptions & ReadOptions);
 
-      if (batch === undefined || batch === null) {
+      if (!batch) {
         return;
       }
 
@@ -514,16 +493,17 @@ export class Inbox<TMessage = UntypedInboxMessage> implements AsyncDisposable {
     return result;
   }
 
-  private async _readBatch(
+  private async _take(
     n: number,
     afterClose: boolean,
     max: number | undefined,
-    wait: boolean,
     timeout?: ReadTimeout,
   ): Promise<TMessage[] | null | undefined> {
     if (this._closed) {
-      return wait ? undefined : [];
+      return undefined;
     }
+
+    const wait = timeout !== 0;
 
     const { id, inbox } = await this._opened;
 
@@ -552,7 +532,7 @@ export class Inbox<TMessage = UntypedInboxMessage> implements AsyncDisposable {
       drain: !wait,
       unread: held.length > 0,
       ...(max === undefined ? {} : { max }),
-      ...(timeout === undefined ? {} : { timeout }),
+      ...(timeout === undefined || !wait ? {} : { timeout }),
     })) as Cut | null;
 
     // The timeout passed with nothing unread.
@@ -569,6 +549,11 @@ export class Inbox<TMessage = UntypedInboxMessage> implements AsyncDisposable {
     this._taken += ids.length;
 
     this._deps.report(`${op}:read`, inbox, ids, true, op);
+
+    // A read that does not wait found nothing.
+    if (ids.length === 0) {
+      return null;
+    }
 
     return this._messages(op, ids);
   }
