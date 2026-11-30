@@ -244,9 +244,15 @@ export class InngestApi {
     appId: string,
     functionId: string,
     key: string,
-  ): Promise<Result<{ state: unknown; version: number }, ErrorResponse>> {
+    have?: number, // the version the caller holds: the state is left out when it is still that
+  ): Promise<
+    Result<
+      { state?: unknown; version: number; unchanged?: boolean },
+      ErrorResponse
+    >
+  > {
     const result = await this.req(
-      `/v1/apps/${encodeURIComponent(appId)}/functions/${encodeURIComponent(functionId)}/loop?key=${encodeURIComponent(key)}`,
+      `/v1/apps/${encodeURIComponent(appId)}/functions/${encodeURIComponent(functionId)}/loop?key=${encodeURIComponent(key)}${have ? `&version=${have}` : ""}`,
     );
 
     if (result.ok) {
@@ -254,7 +260,9 @@ export class InngestApi {
       const data: unknown = await res.json();
 
       if (res.ok) {
-        return ok(data as { state: unknown; version: number });
+        return ok(
+          data as { state?: unknown; version: number; unchanged?: boolean },
+        );
       }
 
       return err(errorSchema.parse(data));

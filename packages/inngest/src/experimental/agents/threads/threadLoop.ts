@@ -21,6 +21,7 @@ export { hasUnread, unreadOf } from "./thread/log.ts";
 export {
   createThreadLoop,
   pullThread,
+  pullThreadPast,
   threadExists,
   threadLoopId,
 } from "./thread/loop.ts";

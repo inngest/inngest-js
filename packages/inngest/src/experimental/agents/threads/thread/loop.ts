@@ -53,17 +53,21 @@ const committed = async (
   app: string, // the ID of the agent's app
   agentId: string, // the agent's function ID, without the app
   thread: string, // the thread's key
+  have?: number, // the version the caller holds
 ) => {
   const result = await client["inngestApi"].getLoopState(
     app,
     `${app}-${threadLoopId(agentId)}`,
     thread,
+    have,
   );
 
   return result.ok
     ? {
         ok: true as const,
-        state: result.value.state as ThreadState | null,
+        state: (result.value.state ?? null) as ThreadState | null,
+        version: result.value.version,
+        unchanged: result.value.unchanged === true,
       }
     : { ok: false as const, error: result.error?.error };
 };
@@ -97,13 +101,28 @@ export const pullThread = async (
   agentId: string, // the agent's function ID, without the app
   thread: string, // the thread's key
 ): Promise<ThreadState> => {
-  const result = await committed(client, client.id, agentId, thread);
+  return (await pullThreadPast(client, agentId, thread)).state ?? empty();
+};
+
+/**
+ * Reads a thread's log unless it is still at the version the caller holds:
+ * `state` is then left out.
+ */
+export const pullThreadPast = async (
+  client: Inngest.Any,
+  agentId: string, // the agent's function ID, without the app
+  thread: string, // the thread's key
+  have?: number, // the version of the last read
+): Promise<{ state?: ThreadState; version: number }> => {
+  const result = await committed(client, client.id, agentId, thread, have);
 
   if (!result.ok) {
     throw new Error(`Could not read the thread ${thread}: ${result.error}`);
   }
 
-  return result.state ?? empty();
+  return result.unchanged
+    ? { version: result.version }
+    : { state: result.state ?? empty(), version: result.version };
 };
 
 /**

@@ -114,7 +114,11 @@ import {
   threadHandle,
   threadSessions,
 } from "../threads/thread.ts";
-import { pulledInbox, pullThread, unreadOf } from "../threads/threadLoop.ts";
+import {
+  pulledInbox,
+  pullThreadPast,
+  unreadOf,
+} from "../threads/threadLoop.ts";
 import {
   schemaProblem,
   type ThreadTriggerEvent,
@@ -496,6 +500,7 @@ export function createAgentFunction(
         // A read pulls the thread's log and cuts it past what this run has
         // pulled. The cut is a step, so a replay sees the same entries.
         let pulled = 0;
+        let version: number | undefined;
         let reads = 0;
         let remembered: Remembered | undefined;
         let before: ThreadBefore = {};
@@ -505,11 +510,29 @@ export function createAgentFunction(
           const first = reads === 0;
           const from = pulled;
           const cut = (await step.run(`thread:read:${reads++}`, async () => {
-            const state = await pullThread(client, config.id, threadKey);
+            const read = await pullThreadPast(
+              client,
+              config.id,
+              threadKey,
+              first ? undefined : version,
+            );
+            const state = read.state;
+
+            // Nothing was committed since the last read.
+            if (!state) {
+              return {
+                past: from,
+                entries: [],
+                process: processId,
+                version: read.version,
+              };
+            }
+
             const past = first ? state.taken : from;
 
             return {
               past,
+              version: read.version,
               entries: unreadOf(state, past),
               process: processId,
               ...(first && {
@@ -542,6 +565,7 @@ export function createAgentFunction(
             past: number;
             entries: ThreadEntry[];
             process: string;
+            version?: number;
             remembered?: Remembered;
             before?: ThreadBefore;
           };
@@ -558,6 +582,7 @@ export function createAgentFunction(
           }
 
           lastProcess = cut.process;
+          version = cut.version;
 
           pulled = Math.max(
             cut.past,
