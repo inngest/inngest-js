@@ -48,6 +48,7 @@ export const stepIds = {
   finished: "finished",
   results: "results",
   poke: "poke",
+  nudge: "nudge",
   idleChildren: "idle:children",
   endSandbox: (name: string): string => {
     return `end:sandbox:${name}`;
@@ -69,6 +70,11 @@ export type ThreadEffect =
    * Tells the agent the log holds something unread.
    */
   | { kind: "poke" }
+
+  /**
+   * EXPERIMENTAL: tells a live run the log holds something unread.
+   */
+  | { kind: "nudge" }
 
   /**
    * Arms the thread's one timer. At most one per run, and never with

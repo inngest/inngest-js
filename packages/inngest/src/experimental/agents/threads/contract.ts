@@ -229,8 +229,25 @@ export const threadAppend = eventType("agent/thread.append", {
  * starts a run, or wakes one that waits on its inbox.
  */
 export const threadPoke = eventType("agent/thread.poke", {
-  schema: staticSchema<AgentRouting>(),
+  schema: staticSchema<AgentRouting & { state?: ThreadState }>(),
 });
+
+/**
+ * EXPERIMENTAL: what a thread sends while a run of its agent is live and the
+ * log holds something unread. It never starts a run: it wakes one that waits
+ * on its inbox, and carries the thread's state as a poke does.
+ */
+export const threadNudge = eventType("agent/thread.nudge", {
+  schema: staticSchema<AgentRouting & { state?: ThreadState }>(),
+});
+
+/**
+ * EXPERIMENTAL: the thread's state as a poke carries it, so a run needs no
+ * read of its own.
+ */
+export const pokedStateOf = (data: unknown): ThreadState | undefined => {
+  return (data as { state?: ThreadState } | undefined)?.state;
+};
 
 /**
  * What an agent run sends its thread to watch for an event, or to stop.
@@ -736,6 +753,13 @@ export type ThreadState = {
    * Never a run that is in `ended`.
    */
   awaiting?: string;
+
+  /**
+   * EXPERIMENTAL: when the thread last started a run it has not heard the end
+   * of. While set, nothing starts another: a run starts from the state its
+   * poke carries, so a second one would start from a stale copy.
+   */
+  live?: number;
 
   /**
    * How the thread's last run ended. A run that found nothing to read is not

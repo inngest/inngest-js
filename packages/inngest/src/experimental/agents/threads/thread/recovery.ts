@@ -97,12 +97,26 @@ export const runFinished = (
  * is live, and wakes one that waits on its inbox. The log is not offered
  * while a run's last append is waited for, until the timer gives up on it.
  */
-export const offered = (state: ThreadState, input: ReducerInput): Reduced => {
-  if (input.kind === "wake") {
+export const offered = (
+  state: ThreadState,
+  input: ReducerInput,
+  now: number,
+): Reduced => {
+  // The timer gave up on a run's last append.
+  if (input.kind === "wake" && state.awaiting) {
     const { awaiting: _awaiting, ...kept } = state;
 
-    return { state: kept, effects: [{ kind: "poke" }] };
+    return { state: { ...kept, live: now }, effects: [{ kind: "poke" }] };
   }
 
-  return state.awaiting ? only(state) : { state, effects: [{ kind: "poke" }] };
+  if (state.awaiting) {
+    return only(state);
+  }
+
+  // A run is live: it is told, and nothing starts another.
+  if (state.live !== undefined) {
+    return { state, effects: [{ kind: "nudge" }] };
+  }
+
+  return { state: { ...state, live: now }, effects: [{ kind: "poke" }] };
 };

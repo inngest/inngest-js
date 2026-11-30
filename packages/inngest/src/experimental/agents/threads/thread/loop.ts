@@ -25,6 +25,7 @@ import {
   threadEnd,
   threadGone,
   threadListen,
+  threadNudge,
   threadPoke,
 } from "../contract.ts";
 import type { ThreadListen } from "../thread.ts";
@@ -80,16 +81,13 @@ export const threadExists = async (
   agent: string, // the agent's address, `"appId/functionId"`
   thread: string, // the thread's key
 ): Promise<boolean> => {
-  const slash = agent.indexOf("/");
-  const result = await committed(
-    client,
-    agent.slice(0, slash),
-    agent.slice(slash + 1),
-    thread,
-  );
+  // EXPERIMENTAL: nothing reads a loop's state from outside it, so a thread
+  // is taken to be there until it says it has gone.
+  void client;
+  void agent;
+  void thread;
 
-  // A thread that cannot be read is kept: its starter must not end over it.
-  return !result.ok || result.state?.first !== undefined;
+  return true;
 };
 
 /**
@@ -244,7 +242,17 @@ export const createThreadLoop = (
             case "poke": {
               await step.sendEvent(stepIds.poke, {
                 name: threadPoke.name,
-                data: { agent: ref, thread: input.key },
+                // The poke carries the thread as it now stands: a run reads
+                // nothing else.
+                data: { agent: ref, thread: input.key, state: held },
+              });
+              break;
+            }
+
+            case "nudge": {
+              await step.sendEvent(stepIds.nudge, {
+                name: threadNudge.name,
+                data: { agent: ref, thread: input.key, state: held },
               });
               break;
             }

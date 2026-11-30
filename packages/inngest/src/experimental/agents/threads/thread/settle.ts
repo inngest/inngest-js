@@ -127,7 +127,7 @@ export const settled = (
       },
     };
   });
-  const { reported: _reported, owed: _owed, ...kept } = state;
+  const { reported: _reported, owed: _owed, live: _live, ...kept } = state;
 
   return {
     state: {
@@ -171,7 +171,7 @@ export const runEnded = (
   // A run that stopped mid-job is not settled: the job is still held, and an
   // entry for the next run to carry it on is unread.
   if (end.yield) {
-    const { awaiting: waited, ...held } = state;
+    const { awaiting: waited, live: _live, ...held } = state;
 
     return {
       state: appended(

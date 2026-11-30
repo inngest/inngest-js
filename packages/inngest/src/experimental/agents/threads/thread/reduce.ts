@@ -175,7 +175,9 @@ export const reduce = (
   });
 
   step = then(step, (held) => {
-    return hasUnread(held) ? offered(held, input) : rested(self, held, now);
+    return hasUnread(held)
+      ? offered(held, input, now)
+      : rested(self, held, now);
   });
 
   return timed(self, step, now);

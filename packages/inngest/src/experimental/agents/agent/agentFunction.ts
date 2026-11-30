@@ -94,11 +94,13 @@ import {
   agentAnswer,
   answerReOf,
   finishedOutcomeOf,
+  pokedStateOf,
   pokedThreadOf,
   type ThreadEntry,
   type ThreadState,
   threadContinueEntry,
   threadListen,
+  threadNudge,
   threadPoke,
   threadTurnEntry,
 } from "../threads/contract.ts";
@@ -115,11 +117,7 @@ import {
   threadHandle,
   threadSessions,
 } from "../threads/thread.ts";
-import {
-  pulledInbox,
-  pullThreadPast,
-  unreadOf,
-} from "../threads/threadLoop.ts";
+import { pulledInbox, unreadOf } from "../threads/threadLoop.ts";
 import {
   schemaProblem,
   type ThreadTriggerEvent,
@@ -501,7 +499,6 @@ export function createAgentFunction(
         // A read pulls the thread's log and cuts it past what this run has
         // pulled. The cut is a step, so a replay sees the same entries.
         let pulled = 0;
-        let version: number | undefined;
         let reads = 0;
         let remembered: Remembered | undefined;
         let before: ThreadBefore = {};
@@ -511,25 +508,23 @@ export function createAgentFunction(
           | { woke: ThreadEntry; awaited: AwaitedMessage[] }
           | undefined;
         let carriedPast = 0;
+        let offered = pokedStateOf(event.data);
         const read = async (): Promise<ThreadEntry[]> => {
           const first = reads === 0;
           const from = pulled;
-          const cut = (await step.run(`thread:read:${reads++}`, async () => {
-            const read = await pullThreadPast(
-              client,
-              config.id,
-              threadKey,
-              first ? undefined : version,
-            );
-            const state = read.state;
+          // The thread's state comes with the poke that started the run, or
+          // with the one that ended a wait: nothing is read from outside.
+          const state = offered;
 
+          offered = undefined;
+
+          const cut = (await step.run(`thread:read:${reads++}`, async () => {
             // Nothing was committed since the last read.
             if (!state) {
               return {
                 past: from,
                 entries: [],
                 process: processId,
-                version: read.version,
               };
             }
 
@@ -554,7 +549,6 @@ export function createAgentFunction(
 
             return {
               past: carry ? Math.max(past, carry.seq) : past,
-              version: read.version,
               entries: unreadNow.filter((entry) => {
                 return entry.name !== threadContinueEntry;
               }),
@@ -607,7 +601,6 @@ export function createAgentFunction(
             past: number;
             entries: ThreadEntry[];
             process: string;
-            version?: number;
             remembered?: Remembered;
             before?: ThreadBefore;
             resume?: { woke: ThreadEntry; awaited: AwaitedMessage[] };
@@ -627,7 +620,6 @@ export function createAgentFunction(
           }
 
           lastProcess = cut.process;
-          version = cut.version;
 
           pulled = Math.max(
             cut.past,
@@ -720,10 +712,12 @@ export function createAgentFunction(
           await writer.taken(read, n);
 
           const poke = await step.waitForEvent(`thread:wait:${n}`, {
-            event: threadPoke.name,
+            event: threadNudge.name,
             if: `async.data.agent == ${quote(ref)} && async.data.thread == ${quote(threadKey)}`,
             timeout: timeout ?? "365d",
           });
+
+          offered = pokedStateOf(poke?.data);
 
           return poke !== null;
         };
