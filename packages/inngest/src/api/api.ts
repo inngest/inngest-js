@@ -252,20 +252,29 @@ export class InngestApi {
     >
   > {
     const result = await this.req(
-      `/v1/apps/${encodeURIComponent(appId)}/functions/${encodeURIComponent(functionId)}/loop?key=${encodeURIComponent(key)}${have ? `&version=${have}` : ""}`,
+      `/v2/apps/${encodeURIComponent(appId)}/functions/${encodeURIComponent(functionId)}/loop?key=${encodeURIComponent(key)}${have ? `&version=${have}` : ""}`,
     );
 
     if (result.ok) {
       const res = result.value;
-      const data: unknown = await res.json();
+      const body = (await res.json()) as {
+        data?: {
+          state?: unknown;
+          version?: string | number;
+          unchanged?: boolean;
+        };
+        errors?: { message?: string }[];
+      };
 
       if (res.ok) {
-        return ok(
-          data as { state?: unknown; version: number; unchanged?: boolean },
-        );
+        // The API leaves out a version of 0, and sends any other as a string.
+        return ok({ ...body.data, version: Number(body.data?.version ?? 0) });
       }
 
-      return err(errorSchema.parse(data));
+      return err({
+        error: body.errors?.[0]?.message ?? "Unknown error reading loop state",
+        status: res.status,
+      });
     }
 
     return err({

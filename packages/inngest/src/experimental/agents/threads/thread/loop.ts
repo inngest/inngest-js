@@ -57,7 +57,7 @@ const committed = async (
 ) => {
   const result = await client["inngestApi"].getLoopState(
     app,
-    `${app}-${threadLoopId(agentId)}`,
+    threadLoopId(agentId),
     thread,
     have,
   );
