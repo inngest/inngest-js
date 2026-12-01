@@ -154,6 +154,12 @@ export type ThreadOpen = {
   questions?: Record<string, string>;
 
   /**
+   * The question the last run asked whoever the thread works for. Their next
+   * message is the answer: the run it starts ends with it gone.
+   */
+  input?: string;
+
+  /**
    * When the thread was last told of them, in milliseconds. Set by the
    * thread.
    */
@@ -174,6 +180,12 @@ export type ThreadAppendEnd = {
    * started. Its starter hears that it waits, not that it finished.
    */
   waiting?: WaitingOn[];
+
+  /**
+   * The question the run asked whoever it works for as it ended. Its starter
+   * hears that it needs input, not that it finished.
+   */
+  input?: string;
 
   /**
    * The agents and questions behind `waiting`, for the thread to keep: the
@@ -673,9 +685,11 @@ export type ThreadOutcome = FinishedOutcome<unknown>;
  */
 export const outcomeOfEnd = (end: ThreadAppendEnd): ThreadOutcome => {
   return {
-    ...(end.waiting && end.waiting.length > 0
-      ? { outcome: "waiting", on: end.waiting }
-      : { outcome: "completed" }),
+    ...(end.input !== undefined
+      ? { outcome: "needs_input", question: end.input }
+      : end.waiting && end.waiting.length > 0
+        ? { outcome: "waiting", on: end.waiting }
+        : { outcome: "completed" }),
     ...(end.output !== undefined && { output: end.output }),
   };
 };
@@ -711,6 +725,7 @@ export const runStatusOf = (outcome: ThreadOutcome["outcome"]): RunOutcome => {
       return "cancelled";
 
     case "waiting":
+    case "needs_input":
       return "completed";
 
     default:

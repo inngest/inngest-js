@@ -25,7 +25,7 @@ import {
 } from "../../../components/sandbox/toolDescription.ts";
 import type { SandboxTools } from "../../../components/sandbox/tools.ts";
 import type { JsonSchema } from "../json.ts";
-import { isTurnEnder } from "../loop/endsTurn.ts";
+import { isInputAsk, isTurnEnder } from "../loop/endsTurn.ts";
 
 /**
  * The version of the briefing's wording, shown on its runtime tag so a trace
@@ -108,6 +108,11 @@ export interface BriefingFacts {
   tools: {
     names: string[];
     wait: boolean;
+
+    /**
+     * Whether the model has `request_input`.
+     */
+    ask?: boolean;
     contexts: { tool: string; context: string }[];
   };
 }
@@ -173,9 +178,14 @@ const party = (who: BriefingParty): string => {
  * The runtime section's lines.
  */
 const runtimeLines = (facts: BriefingFacts): string[] => {
-  const turnEnd = facts.tools.wait
-    ? "A turn ends when you reply without calling a tool, or when you call `wait`."
-    : "A turn ends when you reply without calling a tool.";
+  const enders = [
+    ...(facts.tools.wait ? ["`stay_quiet`"] : []),
+    ...(facts.tools.ask ? ["`request_input`"] : []),
+  ];
+  const turnEnd =
+    enders.length > 0
+      ? `A turn ends when you reply without calling a tool, or when you call ${enders.join(" or ")}.`
+      : "A turn ends when you reply without calling a tool.";
   const lines =
     facts.loop === "handler"
       ? [
@@ -329,7 +339,8 @@ export const toolFacts = (tools: SandboxTools): BriefingFacts["tools"] => {
 
   return {
     names,
-    wait: isTurnEnder(tools.wait),
+    wait: isTurnEnder(tools.stay_quiet),
+    ask: isInputAsk(tools.request_input),
     contexts: names.flatMap((name) => {
       const entry = tools[name];
 

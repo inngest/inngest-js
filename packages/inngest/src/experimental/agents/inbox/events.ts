@@ -171,7 +171,11 @@ export type FinishedOutcome<TOutput = Json> =
 
   // The run ended, and the thread is not done: it waits for an answer to
   // a question the run asked, or for agents the run started.
-  | { outcome: "waiting"; on: WaitingOn[]; output?: TOutput };
+  | { outcome: "waiting"; on: WaitingOn[]; output?: TOutput }
+
+  // The run ended, and the thread is not done: it asked whoever it works for
+  // a question, and goes on when they answer.
+  | { outcome: "needs_input"; question: string; output?: TOutput };
 
 /**
  * A question for an agent's inbox, answered with `msg.reply(answer)`.

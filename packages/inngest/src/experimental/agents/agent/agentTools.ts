@@ -40,7 +40,7 @@ import { checkAgainstSchema } from "../discovery/inputCheck.ts";
 import { answerQuestion } from "../inbox/answer.ts";
 import { type ReportSpec, reservedReportType } from "../inbox/reports.ts";
 import type { Json, JsonSchema } from "../json.ts";
-import { endsTurn } from "../loop/endsTurn.ts";
+import { asksForInput, endsTurn } from "../loop/endsTurn.ts";
 import { reservedEventPrefix } from "../threads/contract.ts";
 import { sendMessage, threadHandle } from "../threads/thread.ts";
 import { threadExists } from "../threads/threadLoop.ts";
@@ -375,7 +375,7 @@ export const waitResult = resultWording.waiting;
 const makeWait = (description: ToolDescriptionParts, result: string) => {
   return endsTurn(
     tool({
-      id: "wait",
+      id: "stay_quiet",
       description,
       group: true,
       input: z.object({
@@ -397,6 +397,25 @@ export const waitTool = makeWait(waitDescription, waitResult);
 export const handlerWaitTool = makeWait(
   handlerWaitDescription,
   resultWording.turnEnded,
+);
+
+/**
+ * EXPERIMENTAL: `request_input({ question })`: asks whoever the agent works
+ * for a question and ends the model's turn. The run ends as `needs_input`,
+ * its thread keeps the question as `open.input`, and its starter hears it.
+ */
+export const inputTool = asksForInput(
+  tool({
+    id: "request_input",
+    description: toolWording.input.description,
+    group: true,
+    input: z.object({
+      question: z.string().describe(toolWording.input.input.question),
+    }),
+    run: async () => {
+      return resultWording.inputAsked;
+    },
+  }) as unknown as AgentTool<{ question: string }, string>,
 );
 
 /**

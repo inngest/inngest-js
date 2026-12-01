@@ -68,6 +68,12 @@ export interface AgentBridge {
   thread?: {
     listen: (listen: ThreadListen, remove?: boolean) => Promise<boolean>;
   };
+
+  /**
+   * EXPERIMENTAL: the question the model's last turn ended on, for whoever
+   * the run works for. The run's thread waits on their answer.
+   */
+  inputAsked?: string;
 }
 
 export interface AsyncContext {

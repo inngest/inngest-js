@@ -52,7 +52,7 @@ import {
   withCompaction,
 } from "./context.ts";
 
-import { isTurnEnder } from "./endsTurn.ts";
+import { isInputAsk, isTurnEnder } from "./endsTurn.ts";
 import { sortModelError } from "./modelErrors.ts";
 import { scoreThisStep } from "./scores.ts";
 import { untrustedText } from "./untrustedText.ts";
@@ -207,6 +207,10 @@ export const formatEvent = (
 
     if (data.outcome === "failed") {
       return finished.failed(who, String(data.error), owed);
+    }
+
+    if (data.outcome === "needs_input") {
+      return finished.needsInput(who, String(data.question ?? ""));
     }
 
     if (data.outcome === "waiting") {
@@ -1728,6 +1732,13 @@ const runLoop = async <TTools extends SandboxTools>(
       return true;
     };
 
+    // Each reply decides afresh whether the run ends on a question.
+    const turnBridge = getAsyncCtxSync()?.execution?.agentBridge;
+
+    if (turnBridge) {
+      turnBridge.inputAsked = undefined;
+    }
+
     if (reply.toolCalls.length === 0) {
       onTurn(options.onTurn);
 
@@ -1788,6 +1799,23 @@ const runLoop = async <TTools extends SandboxTools>(
     if (endedTurn) {
       if (await remindOwed()) {
         continue;
+      }
+
+      // Read from the model's reply, which replays the same, so the run's
+      // ending says what it asked however many times the run is entered.
+      const asked = reply.toolCalls.find((call, index) => {
+        return isInputAsk(tools[call.name]) && !done[index]?.run.isError;
+      });
+      const bridge = getAsyncCtxSync()?.execution?.agentBridge;
+
+      if (bridge) {
+        const question = (asked?.input as { question?: unknown } | undefined)
+          ?.question;
+
+        bridge.inputAsked =
+          typeof question === "string" && question !== ""
+            ? question
+            : undefined;
       }
 
       return finish("done", turn);

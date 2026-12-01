@@ -119,6 +119,9 @@ export const settled = (
     .filter(awaitsResult);
   // A run that ended to wait gives its starter nothing to act on, so the
   // starter hears nothing until the job ends.
+  // A run that needs input does: its starter is who it asked.
+  const unfinished =
+    outcome.outcome === "waiting" || outcome.outcome === "needs_input";
   const heard = outcome.outcome === "waiting" ? [] : told;
   const notices = heard.map(({ seq, from }) => {
     return {
@@ -178,11 +181,11 @@ export const settled = (
 
       // A run that left work open has not ended its job: what it reported
       // still counts when a later run ends it.
-      ...(outcome.outcome === "waiting" &&
+      ...(unfinished &&
         reported.length > 0 && {
           reported: { [run]: [...new Set(reported)] },
         }),
-      ...(outcome.outcome === "waiting" &&
+      ...(unfinished &&
         told.length + held.length > 0 && {
           owed: [...told, ...held].map(({ seq }) => {
             return seq;

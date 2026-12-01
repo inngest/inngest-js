@@ -117,6 +117,11 @@ export type RunEnding =
       waiting: WaitingOn[];
 
       /**
+       * The question the run asked whoever it works for as it ended.
+       */
+      input?: string;
+
+      /**
        * The agents and questions behind `waiting`, which the thread keeps
        * for its next run.
        */
@@ -345,7 +350,10 @@ export const createThreadWriter = (options: {
             output: ending.output,
             ...(ending.endsThread && { close: true }),
             ...(ending.waiting.length > 0 && { waiting: ending.waiting }),
-            ...(ending.waiting.length > 0 && { open: ending.open }),
+            ...(ending.input !== undefined && { input: ending.input }),
+            ...((ending.waiting.length > 0 || ending.input !== undefined) && {
+              open: ending.open,
+            }),
             ...(ending.reported.length > 0 && { reported: ending.reported }),
           },
         }),

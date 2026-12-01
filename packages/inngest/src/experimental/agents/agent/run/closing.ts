@@ -58,6 +58,12 @@ export const runToItsEnd = async (run: {
   reports: ReportBook | undefined;
 
   /**
+   * The question the model's last turn ended on, for whoever the run works
+   * for.
+   */
+  inputAsked: () => string | undefined;
+
+  /**
    * The messages the run read whose senders wait, as it reads them.
    */
   awaited: readonly AwaitedMessage[];
@@ -129,7 +135,9 @@ export const runToItsEnd = async (run: {
         output,
         endsThread: run.endsThread(),
         waiting,
+        ...(run.inputAsked() !== undefined && { input: run.inputAsked() }),
         open: {
+          ...(run.inputAsked() !== undefined && { input: run.inputAsked() }),
           ...(openAgents.length > 0 && { agents: openAgents }),
           ...(Object.keys(openQuestions).length > 0 && {
             questions: openQuestions,

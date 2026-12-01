@@ -124,6 +124,7 @@ import {
   codeAgentTools,
   createListenTools,
   handlerWaitTool,
+  inputTool,
   replyTool,
   waitTool,
 } from "./agentTools.ts";
@@ -319,7 +320,7 @@ const createHandlerLoop = async (options: {
       ? createListenTools(listenSources, fields.context)
       : undefined;
   const teamTools = agentToolsFor(config.discovery);
-  // In the SDK's own handler `wait` is for an agent with something to wait
+  // In the SDK's own handler `stay_quiet` is for an agent with something to wait
   // for: agents it started, an answer it asked for, an event it watches. An
   // agent with none of those would only use it to stay silent.
   const waits =
@@ -330,10 +331,17 @@ const createHandlerLoop = async (options: {
     ...teamTools,
     ...addedTools,
     ...(skills.length > 0 && createSkillTools(skills)),
-    // Ends the turn on purpose. A tool of the agent's own named `wait` wins.
+    // Ends the turn on purpose. A tool of the agent's own named `stay_quiet` wins.
     ...(waits &&
-      !(tools && Object.hasOwn(tools, "wait")) && {
-        wait: briefing.loop === "default" ? waitTool : handlerWaitTool,
+      !(tools && Object.hasOwn(tools, "stay_quiet")) && {
+        stay_quiet: briefing.loop === "default" ? waitTool : handlerWaitTool,
+      }),
+    // Asks whoever the agent works for a question and ends the turn. Only
+    // in the SDK's own handler: a handler of the agent's own has its code
+    // to ask through.
+    ...(briefing.loop === "default" &&
+      !(tools && Object.hasOwn(tools, "request_input")) && {
+        request_input: inputTool,
       }),
     // asks the thread to watch for an event.  only an agent with a `listen`
     // list gets these, and the list decides what the model may watch.  a tool
@@ -991,7 +999,8 @@ export function createAgentFunction(
           if (
             unwrapped.name === agentFinishedEvent &&
             typeof sender?.key === "string" &&
-            finishedOutcomeOf(unwrapped.data) !== "waiting"
+            finishedOutcomeOf(unwrapped.data) !== "waiting" &&
+            finishedOutcomeOf(unwrapped.data) !== "needs_input"
           ) {
             settleChild(instance, sender.key);
           }
@@ -1245,6 +1254,9 @@ export function createAgentFunction(
           },
           questions,
           reports: reportBook,
+          inputAsked: () => {
+            return bridge.inputAsked;
+          },
           awaited,
           closeSandboxes: closeAll,
           inbox,

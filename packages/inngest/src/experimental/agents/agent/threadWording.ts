@@ -89,10 +89,10 @@ export const toolWording = {
      * In the SDK's own handler, which wakes the model for the next message.
      */
     description: {
-      does: "Ends your turn on purpose. You are woken when the next message arrives.",
-      use: "when you have nothing to do until a message arrives, such as while agents you started are working",
+      does: "Ends your turn without saying anything to anyone. You are woken when the next message arrives.",
+      use: "only while something you are waiting for is still to come, such as agents you started that have not finished",
       avoid:
-        "when a message you have just read wants an answer: answer it in text, which also ends your turn. `wait` says nothing to anyone, so whoever wrote hears nothing",
+        "when a message you have just read wants an answer, or when the last agent you were waiting for has finished: answer in text, which also ends your turn. `stay_quiet` says nothing, so whoever is waiting on you hears nothing",
     },
 
     /**
@@ -100,11 +100,24 @@ export const toolWording = {
      * runs again.
      */
     handlerDescription: {
-      does: "Ends your turn on purpose. Your last text goes back to your agent's code.",
+      does: "Ends your turn without saying anything more. Your last text goes back to your agent's code.",
       use: "when you have nothing more to do",
     },
     input: {
-      reason: "Why you are waiting, in a few words.",
+      reason: "Why you have nothing to say yet, in a few words.",
+    },
+  },
+
+  input: {
+    description: {
+      does: "Asks whoever you are working for one question and ends your turn. Your thread is marked as waiting on them, and you are woken when they answer.",
+      use: "when you cannot go on without something only they can tell you, such as a choice that is theirs to make or a fact nobody else has",
+      avoid:
+        "for anything you can work out, look up or get from another agent, and for checking in when you could simply answer. Put the question in `question` and do not also write it as text",
+    },
+    input: {
+      question:
+        "The one question you need answered, complete enough to answer without reading anything else.",
     },
   },
 
@@ -151,12 +164,17 @@ export const resultWording = {
   /**
    * `wait` in the SDK's own handler.
    */
-  waiting: "Waiting. You'll be woken when a message arrives.",
+  waiting: "Staying quiet. You'll be woken when a message arrives.",
 
   /**
    * `wait` in a handler of the agent's own.
    */
   turnEnded: "Turn ended.",
+
+  /**
+   * `request_input`.
+   */
+  inputAsked: "Asked. You'll be woken when they answer.",
   listening: (event: string): string => {
     return `Your thread is watching for ${event}. It will reach you as a message.`;
   },
@@ -283,6 +301,9 @@ export const noticeWording = {
     waitsForSomething: "something",
     lastSaid: (output: string): string => {
       return ` What it last said: ${output}`;
+    },
+    needsInput: (who: string, question: string): string => {
+      return `${who} has not finished: it needs an answer from you before it goes on. It asks: ${question}\nAnswer it with a message to its thread. If you don't know, ask whoever you are working for.`;
     },
     waiting: (who: string, why: string, last: string): string => {
       return `${who} has not finished: its run ended to wait for ${why}. You will hear from it again when it goes on.${last}`;
