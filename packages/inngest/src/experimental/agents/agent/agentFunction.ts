@@ -123,6 +123,7 @@ import {
   agentToolsFor,
   codeAgentTools,
   createListenTools,
+  handlerInputTool,
   handlerWaitTool,
   inputTool,
   replyTool,
@@ -336,13 +337,11 @@ const createHandlerLoop = async (options: {
       !(tools && Object.hasOwn(tools, "stay_quiet")) && {
         stay_quiet: briefing.loop === "default" ? waitTool : handlerWaitTool,
       }),
-    // Asks whoever the agent works for a question and ends the turn. Only
-    // in the SDK's own handler: a handler of the agent's own has its code
-    // to ask through.
-    ...(briefing.loop === "default" &&
-      !(tools && Object.hasOwn(tools, "request_input")) && {
-        request_input: inputTool,
-      }),
+    // Asks whoever the agent works for a question and ends the turn. A
+    // tool of the agent's own named `request_input` wins.
+    ...(!(tools && Object.hasOwn(tools, "request_input")) && {
+      request_input: briefing.loop === "default" ? inputTool : handlerInputTool,
+    }),
     // asks the thread to watch for an event.  only an agent with a `listen`
     // list gets these, and the list decides what the model may watch.  a tool
     // of the agent's own with the same name is used instead.

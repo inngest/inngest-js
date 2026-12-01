@@ -292,7 +292,10 @@ export const lapsed = (state: ThreadState, now: number): ThreadState => {
 
   return appended(kept, {
     name: threadLapsedEntry,
-    data: { agents: open.agents ?? [] },
+    data: {
+      agents: open.agents ?? [],
+      ...(open.input !== undefined && { input: open.input }),
+    },
     ts: now,
   });
 };

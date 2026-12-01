@@ -404,18 +404,34 @@ export const handlerWaitTool = makeWait(
  * for a question and ends the model's turn. The run ends as `needs_input`,
  * its thread keeps the question as `open.input`, and its starter hears it.
  */
-export const inputTool = asksForInput(
-  tool({
-    id: "request_input",
-    description: toolWording.input.description,
-    group: true,
-    input: z.object({
-      question: z.string().describe(toolWording.input.input.question),
-    }),
-    run: async () => {
-      return resultWording.inputAsked;
-    },
-  }) as unknown as AgentTool<{ question: string }, string>,
+const makeInput = (description: ToolDescriptionParts, result: string) => {
+  return asksForInput(
+    tool({
+      id: "request_input",
+      description,
+      group: true,
+      input: z.object({
+        question: z.string().describe(toolWording.input.input.question),
+      }),
+      run: async () => {
+        return result;
+      },
+    }) as unknown as AgentTool<{ question: string }, string>,
+  );
+};
+
+export const inputTool = makeInput(
+  toolWording.input.description,
+  resultWording.inputAsked,
+);
+
+/**
+ * `request_input` for a handler of the agent's own: the same tool, with a
+ * description that promises no wake-up.
+ */
+export const handlerInputTool = makeInput(
+  toolWording.input.handlerDescription,
+  resultWording.turnEnded,
 );
 
 /**

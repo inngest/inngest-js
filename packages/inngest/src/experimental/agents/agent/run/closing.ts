@@ -122,6 +122,7 @@ export const runToItsEnd = async (run: {
       ...(openChildren(instance).length > 0 ? (["agents"] as const) : []),
     ];
 
+    const asked = run.inputAsked();
     const openAgents = openChildren(instance);
     const openQuestions = Object.fromEntries(
       [...questions.texts()].filter(([id]) => {
@@ -135,9 +136,9 @@ export const runToItsEnd = async (run: {
         output,
         endsThread: run.endsThread(),
         waiting,
-        ...(run.inputAsked() !== undefined && { input: run.inputAsked() }),
+        ...(asked !== undefined && { input: asked }),
         open: {
-          ...(run.inputAsked() !== undefined && { input: run.inputAsked() }),
+          ...(asked !== undefined && { input: asked }),
           ...(openAgents.length > 0 && { agents: openAgents }),
           ...(Object.keys(openQuestions).length > 0 && {
             questions: openQuestions,
@@ -148,11 +149,22 @@ export const runToItsEnd = async (run: {
       },
       // While the work is open the thread holds the senders that wait: the
       // run that closes it sends them the result.
-      (waiting.length > 0 ? [] : run.awaited)
+      // A run that asked for input tells them so at once: the answer is
+      // theirs to send, and its result is the one they wait for next.
+      (asked === undefined && waiting.length > 0 ? [] : run.awaited)
         .filter((message) => {
           return message.seq <= read;
         })
         .map((message) => {
+          if (asked !== undefined) {
+            return agentMessageResult.create({
+              id: message.id,
+              run_id: runId,
+              status: "needs_input",
+              question: asked,
+            });
+          }
+
           return agentMessageResult.create({
             id: message.id,
             run_id: runId,

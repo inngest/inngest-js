@@ -34,6 +34,37 @@ export class AgentStoppedError extends NonRetriableError {
 }
 
 /**
+ * Thrown by `result()` when the run ended by asking whoever it works for a
+ * question (`request_input`): there is no result yet. Send the answer as the
+ * next message to the thread and wait for that message's result.
+ */
+export class AgentNeedsInputError extends NonRetriableError {
+  /**
+   * What the agent asked.
+   */
+  public readonly question: string;
+
+  /**
+   * The ID of the run that asked.
+   */
+  public readonly runId: string | undefined;
+
+  constructor(
+    /**
+     * The agent's address.
+     */
+    address: string,
+    question: string,
+    runId?: string,
+  ) {
+    super(`${address} needs input before it goes on: ${question}`);
+    this.name = "AgentNeedsInputError";
+    this.question = question;
+    this.runId = runId;
+  }
+}
+
+/**
  * Thrown by `result({ timeout })` when the run did not finish in time. The run
  * keeps going: ask for its `result()` again to keep waiting.
  */

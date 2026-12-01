@@ -235,6 +235,7 @@ export const formatEvent = (
   if (event.name === threadLapsedEntry) {
     return noticeWording.lapsed(
       Array.isArray(data.agents) ? data.agents.map(String) : [],
+      typeof data.input === "string" ? data.input : undefined,
     );
   }
 
@@ -914,6 +915,13 @@ export interface AgentLoopResultBase<TTools extends SandboxTools = AnyTools> {
   text: string;
 
   /**
+   * EXPERIMENTAL: the question the model ended its turn on with
+   * `request_input`, for whoever the agent works for. A run that ends with
+   * it set ends as `needs_input`; a later loop in the same run clears it.
+   */
+  asked?: string;
+
+  /**
    * How many model calls the loop made.
    */
   turns: number;
@@ -1443,6 +1451,8 @@ const runLoop = async <TTools extends SandboxTools>(
   let compaction: AgentCompaction | undefined = stored?.compaction;
   const compactWith = compactionFor(options.compaction, model.contextWindow);
 
+  // The question the last reply ended the turn on, if it did.
+  let askedNow: string | undefined;
   const finish = async (
     end: AgentLoopEnd,
     turns: number,
@@ -1460,6 +1470,7 @@ const runLoop = async <TTools extends SandboxTools>(
     return {
       text: text || said,
       end,
+      ...(askedNow !== undefined && { asked: askedNow }),
       ...(reason !== undefined && { reason }),
       turns,
       noToolCallTurns,
@@ -1739,6 +1750,8 @@ const runLoop = async <TTools extends SandboxTools>(
       turnBridge.inputAsked = undefined;
     }
 
+    askedNow = undefined;
+
     if (reply.toolCalls.length === 0) {
       onTurn(options.onTurn);
 
@@ -1808,14 +1821,14 @@ const runLoop = async <TTools extends SandboxTools>(
       });
       const bridge = getAsyncCtxSync()?.execution?.agentBridge;
 
-      if (bridge) {
-        const question = (asked?.input as { question?: unknown } | undefined)
-          ?.question;
+      const question = (asked?.input as { question?: unknown } | undefined)
+        ?.question;
 
-        bridge.inputAsked =
-          typeof question === "string" && question !== ""
-            ? question
-            : undefined;
+      askedNow =
+        typeof question === "string" && question !== "" ? question : undefined;
+
+      if (bridge) {
+        bridge.inputAsked = askedNow;
       }
 
       return finish("done", turn);

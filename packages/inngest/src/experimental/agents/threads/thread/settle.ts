@@ -186,8 +186,14 @@ export const settled = (
           reported: { [run]: [...new Set(reported)] },
         }),
       ...(unfinished &&
-        told.length + held.length > 0 && {
-          owed: [...told, ...held].map(({ seq }) => {
+        told.length + (outcome.outcome === "needs_input" ? 0 : held.length) >
+          0 && {
+          // A sender that waits was told of a question at once, and waits
+          // on its answer's result next: nothing more is owed it here.
+          owed: [
+            ...told,
+            ...(outcome.outcome === "needs_input" ? [] : held),
+          ].map(({ seq }) => {
             return seq;
           }),
         }),

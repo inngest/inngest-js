@@ -709,7 +709,7 @@ export const outcomeOfFinished = (finished: Finished): ThreadOutcome => {
  */
 export const messageOutcomeOfFinished = (
   finished: Finished,
-): Exclude<MessageOutcome, { status: "completed" }> => {
+): Extract<MessageOutcome, { status: "failed" | "stopped" }> => {
   return finished.status === "failed"
     ? { status: "failed", error: summarize(finished.error?.message) }
     : { status: "stopped" };

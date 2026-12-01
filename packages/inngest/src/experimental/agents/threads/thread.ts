@@ -27,6 +27,7 @@ import {
 } from "../agent/grant.ts";
 import { relationOf } from "../agent/relations.ts";
 import {
+  AgentNeedsInputError,
   AgentReportMissingError,
   AgentStoppedError,
   AgentTimeoutError,
@@ -311,6 +312,10 @@ export function sendMessage<TOutput = unknown>(
 
     if (ended.status === "stopped") {
       throw new AgentStoppedError(agent, ended.run_id);
+    }
+
+    if (ended.status === "needs_input") {
+      throw new AgentNeedsInputError(agent, ended.question, ended.run_id);
     }
 
     return ended;

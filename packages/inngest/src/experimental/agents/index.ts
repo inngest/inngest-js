@@ -45,6 +45,7 @@ export type {
 export type { RunField, RunFieldContext } from "./agent/runField.ts";
 export type { ResultOptions } from "./agent/runResults.ts";
 export {
+  AgentNeedsInputError,
   AgentStoppedError,
   AgentTimeoutError,
 } from "./agent/runResults.ts";

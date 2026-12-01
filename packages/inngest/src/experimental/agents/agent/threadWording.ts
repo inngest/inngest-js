@@ -115,6 +115,12 @@ export const toolWording = {
       avoid:
         "for anything you can work out, look up or get from another agent, and for checking in when you could simply answer. Put the question in `question` and do not also write it as text",
     },
+    handlerDescription: {
+      does: "Asks whoever you are working for one question and ends your turn. Your thread is marked as waiting on them, and the question goes back to your agent's code.",
+      use: "when you cannot go on without something only they can tell you, such as a choice that is theirs to make or a fact nobody else has",
+      avoid:
+        "for anything you can work out, look up or get from another agent, and for checking in when you could simply answer. Put the question in `question` and do not also write it as text",
+    },
     input: {
       question:
         "The one question you need answered, complete enough to answer without reading anything else.",
@@ -310,7 +316,11 @@ export const noticeWording = {
     },
   },
 
-  lapsed: (agents: string[]): string => {
+  lapsed: (agents: string[], input?: string): string => {
+    if (input !== undefined && agents.length === 0) {
+      return `Nobody has answered the question you asked: ${input}\nGo on with what you have and say what you assumed, or ask again if you cannot.`;
+    }
+
     return agents.length > 0
       ? `These agents are still running, so their results are not in yet: ${agents.join(", ")}. Answer with what you have and say which agents are still running.`
       : "A question you asked has had no answer for too long. Answer with what you have and say what you did not hear back.";

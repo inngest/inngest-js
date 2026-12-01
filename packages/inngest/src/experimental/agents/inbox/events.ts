@@ -228,7 +228,11 @@ export type MessageOutcome =
       reports?: Record<string, Json>;
     }
   | { status: "failed"; error: string }
-  | { status: "stopped" };
+  | { status: "stopped" }
+
+  // The run ended by asking the sender a question: the answer is the next
+  // message to the thread.
+  | { status: "needs_input"; question: string };
 
 /**
  * Tells the sender of a message how the run that took it ended.
