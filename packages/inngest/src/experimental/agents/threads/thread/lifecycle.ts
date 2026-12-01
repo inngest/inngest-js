@@ -10,11 +10,13 @@ import {
   type ThreadEndReason,
   type ThreadGoneData,
   type ThreadState,
+  type ThreadTimerData,
   threadEnd,
   threadEndedEntry,
   threadGone,
   threadLapsedEntry,
   threadStop,
+  threadWokeEntry,
 } from "../contract.ts";
 import {
   only,
@@ -211,6 +213,7 @@ export const touched = (
     case "end":
     case "append":
     case "listen":
+    case "timer":
     case "runFinished":
     case "arrival":
     case "subscription":
@@ -230,8 +233,13 @@ export const rested = (
 ): Reduced => {
   const idle = (state.active ?? now) + windowOf(self, state) <= now;
 
-  // A run that holds something unsettled is still at work.
-  if (!idle || state.taken > (state.settled ?? 0)) {
+  // A run that holds something unsettled is still at work, and a timer
+  // still to go off is something the thread is kept for.
+  if (
+    !idle ||
+    state.taken > (state.settled ?? 0) ||
+    Object.keys(state.timers ?? {}).length > 0
+  ) {
     return only(state);
   }
 
@@ -301,6 +309,77 @@ export const lapsed = (state: ThreadState, now: number): ThreadState => {
 };
 
 /**
+ * How many timers a thread keeps. One set past that is not kept.
+ */
+export const timersKept = 50;
+
+/**
+ * Sets a timer a run asked for, or cancels it. It goes off `after` from now,
+ * so an event delivered twice sets the same timer once.
+ */
+export const timerSet = (
+  state: ThreadState,
+  { name, after, note, remove }: ThreadTimerData,
+  now: number,
+): ThreadState => {
+  const { [name]: held, ...others } = state.timers ?? {};
+
+  if (remove) {
+    const { timers: _timers, ...kept } = state;
+
+    return Object.keys(others).length > 0 ? { ...kept, timers: others } : kept;
+  }
+
+  if (held === undefined && Object.keys(others).length >= timersKept) {
+    return state;
+  }
+
+  return {
+    ...state,
+    timers: {
+      ...others,
+      [name]: { at: now + Math.max(after ?? 0, 0), note: note ?? "" },
+    },
+  };
+};
+
+/**
+ * Rings the timers whose time has come: each becomes an entry the next run
+ * reads, soonest first, and is no longer kept.
+ */
+export const rung = (state: ThreadState, now: number): ThreadState => {
+  const due = Object.entries(state.timers ?? {})
+    .filter(([, timer]) => {
+      return timer.at <= now;
+    })
+    .sort(([, a], [, b]) => {
+      return a.at - b.at;
+    });
+
+  if (due.length === 0) {
+    return state;
+  }
+
+  const { timers, ...kept } = state;
+  const left = Object.fromEntries(
+    Object.entries(timers ?? {}).filter(([, timer]) => {
+      return timer.at > now;
+    }),
+  );
+
+  return due.reduce<ThreadState>(
+    (held, [name, timer]) => {
+      return appended(held, {
+        name: threadWokeEntry,
+        data: { name, note: timer.note },
+        ts: now,
+      });
+    },
+    Object.keys(left).length > 0 ? { ...kept, timers: left } : kept,
+  );
+};
+
+/**
  * How long until the thread next has something to do with nothing arriving,
  * in milliseconds: the soonest thing it waits for. This is the one place the
  * thread's timer is worked out, and a thread that goes on always has one.
@@ -326,7 +405,11 @@ export const wakeAfter = (
       ? []
       : [Math.max(state.open.since + openGiveUp.ms - now, 1000)];
 
-  return Math.min(restAfter(self, state, now), ...warm, ...open);
+  const timers = Object.values(state.timers ?? {}).map((timer) => {
+    return Math.max(timer.at - now, 1000);
+  });
+
+  return Math.min(restAfter(self, state, now), ...warm, ...open, ...timers);
 };
 
 const restAfter = (

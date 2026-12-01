@@ -67,6 +67,15 @@ export interface AgentBridge {
    */
   thread?: {
     listen: (listen: ThreadListen, remove?: boolean) => Promise<boolean>;
+
+    /**
+     * Sets a timer on the thread, or cancels it: `after` is how long until
+     * it goes off, in milliseconds.
+     */
+    timer: (
+      timer: { name: string; after?: number; note?: string },
+      remove?: boolean,
+    ) => Promise<boolean>;
   };
 
   /**

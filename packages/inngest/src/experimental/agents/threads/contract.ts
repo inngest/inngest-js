@@ -75,6 +75,12 @@ export const threadTurnEntry = "agent/turn";
 export const threadLapsedEntry = "agent/thread.lapsed";
 
 /**
+ * The entry a thread appends when a timer a run set goes off: the run it
+ * starts reads the note the timer was set with. Its data is `{ name, note }`.
+ */
+export const threadWokeEntry = "agent/thread.woke";
+
+/**
  * What a thread hears, as a quiet entry, when a thread it started ended
  * without being dismissed by it.
  */
@@ -138,6 +144,25 @@ export type ThreadGoneData = AgentRouting & {
 
 export type ThreadListenData = AgentRouting & {
   listen: ThreadListen;
+  remove?: boolean;
+};
+
+export type ThreadTimerData = AgentRouting & {
+  /**
+   * The timer's name. Setting a name again replaces the timer.
+   */
+  name: string;
+
+  /**
+   * How long from when the thread hears of it until it goes off, in
+   * milliseconds.
+   */
+  after?: number;
+
+  /**
+   * What the agent reads when it goes off.
+   */
+  note?: string;
   remove?: boolean;
 };
 
@@ -295,6 +320,20 @@ export const pokedStateOf = (data: unknown): ThreadState | undefined => {
  */
 export const threadListen = eventType("agent/thread.listen", {
   schema: staticSchema<ThreadListenData>(),
+});
+
+/**
+ * What an agent run sends its thread to set a timer, or to cancel one. It
+ * travels under the name of a listen, with `timer` in place of `listen`: a
+ * thread's loop already has as many triggers as a function may.
+ */
+export const threadTimer = eventType(threadListen.name, {
+  schema: staticSchema<
+    AgentRouting & {
+      timer: Omit<ThreadTimerData, "remove" | keyof AgentRouting>;
+      remove?: boolean;
+    }
+  >(),
 });
 
 /**
@@ -511,6 +550,7 @@ export type ThreadInput =
   | { kind: "gone"; data: ThreadGoneData }
   | { kind: "append"; data: ThreadAppendData; messages: AppendMessage[] }
   | { kind: "listen"; data: ThreadListenData }
+  | { kind: "timer"; data: ThreadTimerData }
 
   /**
    * A subscription's time ran out and the executor removed it. `id` is the
@@ -563,8 +603,15 @@ export const parseThreadEvent = (event: ThreadEvent): ThreadInput => {
       return { kind: "append", data, messages: appendMessagesOf(data) };
     }
 
-    case threadListen.name:
-      return { kind: "listen", data: event.data as ThreadListenData };
+    case threadListen.name: {
+      const { timer, ...asked } = event.data as ThreadListenData & {
+        timer?: Omit<ThreadTimerData, "remove" | keyof AgentRouting>;
+      };
+
+      return timer
+        ? { kind: "timer", data: { ...asked, ...timer } }
+        : { kind: "listen", data: asked };
+    }
 
     case internalEvents.FunctionFinished: {
       const data = event.data as Record<string, unknown>;
@@ -874,6 +921,12 @@ export type ThreadState = {
    * written when it subscribed.
    */
   sources?: string[];
+
+  /**
+   * The timers runs have set that have not gone off, by name: when each
+   * goes off, in milliseconds, and the note the agent reads then.
+   */
+  timers?: Record<string, { at: number; note: string }>;
 
   /**
    * The IDs of the events appended most recently, 200 at most, so an event

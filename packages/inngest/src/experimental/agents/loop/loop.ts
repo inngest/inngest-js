@@ -44,6 +44,7 @@ import {
   groupJoinedEntry,
   threadEndedEntry,
   threadLapsedEntry,
+  threadWokeEntry,
 } from "../threads/contract.ts";
 import {
   type AgentCompaction,
@@ -230,6 +231,10 @@ export const formatEvent = (
     }
 
     return finished.stopped(who, owed);
+  }
+
+  if (event.name === threadWokeEntry) {
+    return noticeWording.woke(String(data.name ?? ""), String(data.note ?? ""));
   }
 
   if (event.name === threadLapsedEntry) {

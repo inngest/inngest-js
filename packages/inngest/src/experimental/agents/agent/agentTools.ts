@@ -15,6 +15,7 @@
  * reaches the model as a message, as for one the model started.
  */
 
+import ms, { type StringValue } from "ms";
 import { z } from "zod/v4";
 import { getAsyncCtxSync } from "../../../components/execution/als.ts";
 import type { Inngest } from "../../../components/Inngest.ts";
@@ -520,6 +521,72 @@ const threadOfRun = () => {
   }
 
   return held;
+};
+
+const wakeLimits = { min: 1000, max: 30 * 24 * 60 * 60 * 1000 };
+
+/**
+ * A timer's name when the model gave none: the start of its note.
+ */
+const timerNameOf = (note: string): string => {
+  return (
+    note
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 40) || "timer"
+  );
+};
+
+/**
+ * EXPERIMENTAL: the model's `wake` and `cancel_wake` tools.
+ *
+ * `wake({ in, note, name? })` asks the thread to wake the agent after a
+ * length of time. The thread keeps the timer, so no run waits for it.
+ */
+export const wakeTools = {
+  wake: tool({
+    id: "wake",
+    description: toolWording.wake.description,
+    group: true,
+    input: z.object({
+      in: z.string().describe(toolWording.wake.input.in),
+      note: z.string().describe(toolWording.wake.input.note),
+      name: z.string().optional().describe(toolWording.wake.input.name),
+    }),
+    run: async (asked) => {
+      const after = ms(asked.in as StringValue);
+
+      if (
+        typeof after !== "number" ||
+        !(after >= wakeLimits.min && after <= wakeLimits.max)
+      ) {
+        throw new Error(refusalWording.badWakeTime(asked.in));
+      }
+
+      const name = asked.name?.trim() || timerNameOf(asked.note);
+
+      await threadOfRun().timer({ name, after, note: asked.note });
+
+      return resultWording.wakeSet(name, asked.in);
+    },
+  }) as unknown as AgentTool<
+    { in: string; note: string; name?: string },
+    string
+  >,
+  cancel_wake: tool({
+    id: "cancel_wake",
+    description: toolWording.cancel_wake.description,
+    group: true,
+    input: z.object({
+      name: z.string().describe(toolWording.cancel_wake.input.name),
+    }),
+    run: async (asked) => {
+      await threadOfRun().timer({ name: asked.name }, true);
+
+      return resultWording.wakeCancelled(asked.name);
+    },
+  }) as unknown as AgentTool<{ name: string }, string>,
 };
 
 /**

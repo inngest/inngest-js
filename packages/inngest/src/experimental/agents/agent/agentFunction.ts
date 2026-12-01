@@ -96,6 +96,7 @@ import {
   threadContinueEntry,
   threadListen,
   threadPoke,
+  threadTimer,
   threadTurnEntry,
 } from "../threads/contract.ts";
 import {
@@ -128,6 +129,7 @@ import {
   inputTool,
   replyTool,
   waitTool,
+  wakeTools,
 } from "./agentTools.ts";
 import {
   type BriefingParty,
@@ -341,6 +343,12 @@ const createHandlerLoop = async (options: {
     // tool of the agent's own named `request_input` wins.
     ...(!(tools && Object.hasOwn(tools, "request_input")) && {
       request_input: briefing.loop === "default" ? inputTool : handlerInputTool,
+    }),
+    // Asks the thread to wake the agent later. A tool of the agent's own
+    // with the same name is used instead.
+    ...(!(tools && Object.hasOwn(tools, "wake")) && { wake: wakeTools.wake }),
+    ...(!(tools && Object.hasOwn(tools, "cancel_wake")) && {
+      cancel_wake: wakeTools.cancel_wake,
     }),
     // asks the thread to watch for an event.  only an agent with a `listen`
     // list gets these, and the list decides what the model may watch.  a tool
@@ -1157,7 +1165,27 @@ export function createAgentFunction(
           return true;
         };
 
-        bridge.thread = { listen };
+        // Sets a timer on the thread, or cancels one. The thread rings it,
+        // so it outlives the run.
+        let timers = 0;
+        const timer = async (
+          asked: { name: string; after?: number; note?: string },
+          remove?: boolean,
+        ) => {
+          await step.sendEvent(
+            `thread:timer:${timers++}`,
+            threadTimer.create({
+              agent: ref,
+              thread: threadKey,
+              timer: asked,
+              ...(remove && { remove }),
+            }),
+          );
+
+          return true;
+        };
+
+        bridge.thread = { listen, timer };
 
         // Who started the thread and who opened this run, for the briefing. A
         // starting agent is read from the signed grant, else from the key a

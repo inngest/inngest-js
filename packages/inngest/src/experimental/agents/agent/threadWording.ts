@@ -149,6 +149,33 @@ export const toolWording = {
     },
   },
 
+  wake: {
+    description: {
+      does: "Asks your thread to wake you after a length of time, with a note you write now. It returns once the timer is set, and does not wait for it.",
+      use: 'for a reminder, a follow-up or a check that belongs later: `wake({ in: "5m", note: "Remind them to check the deploy queue" })`',
+      avoid:
+        "to wait for an agent you started or for an event: those reach you on their own. Not for a time of day: you have no clock, so give a length of time",
+      context:
+        "Your thread keeps the timer, not this run, so it outlives you. When it goes off you are woken with your note and nothing else, so write the note for a reader who remembers none of this: what to do, and for whom. Setting a name again replaces that timer.",
+    },
+    input: {
+      in: 'How long from now, as a number and a unit: "90s", "5m", "2h", "3d". At least 1 second and at most 30 days.',
+      note: "What you should do when woken, written so it makes sense on its own.",
+      name: "A short name for the timer, to replace or cancel it later. Default: made from the note.",
+    },
+  },
+
+  cancel_wake: {
+    description: {
+      does: "Asks your thread to cancel a timer you set with `wake`, by its name.",
+      use: "when what the timer was for is done or no longer wanted",
+      avoid: "for a timer that has already gone off",
+    },
+    input: {
+      name: "The name `wake` gave the timer.",
+    },
+  },
+
   unlisten: {
     description: {
       does: "Asks your thread to stop watching an event it was watching.",
@@ -190,6 +217,12 @@ export const resultWording = {
   unlistened: (event: string): string => {
     return `Your thread has stopped watching for ${event}.`;
   },
+  wakeSet: (name: string, after: string): string => {
+    return `Timer "${name}" is set for ${after} from now. You will be woken with your note then, so you can end your turn.`;
+  },
+  wakeCancelled: (name: string): string => {
+    return `Your thread was asked to cancel the timer "${name}".`;
+  },
   unlistenUnconfirmed: (event: string): string => {
     return `Your thread did not confirm that it stopped watching for ${event}.`;
   },
@@ -229,6 +262,10 @@ export const refusalWording = {
   },
   noQuestion: (id: string): string => {
     return `No question "${id}" is waiting for you. Answer a question by the ID it came with.`;
+  },
+
+  badWakeTime: (asked: string): string => {
+    return `"${asked}" is not a length of time between 1 second and 30 days. Give a number and a unit, like "5m" or "2h".`;
   },
 
   noThreadToListen:
@@ -316,6 +353,9 @@ export const noticeWording = {
     },
   },
 
+  woke: (name: string, note: string): string => {
+    return `The timer "${name}" you set earlier has gone off. Your note to yourself: ${note || "(none)"}\nDo what the note says now.`;
+  },
   lapsed: (agents: string[], input?: string): string => {
     if (input !== undefined && agents.length === 0) {
       return `Nobody has answered the question you asked: ${input}\nGo on with what you have and say what you assumed, or ask again if you cannot.`;

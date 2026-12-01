@@ -24,6 +24,8 @@ import {
   endThread,
   lapsed,
   rested,
+  rung,
+  timerSet,
   touched,
   wakeAfter,
   windowNarrowed,
@@ -107,6 +109,9 @@ const applied = (
     case "listen":
       return listened(state, input.data);
 
+    case "timer":
+      return only(timerSet(state, input.data, now));
+
     case "expired":
       return only(expired(state, input.id));
 
@@ -174,6 +179,10 @@ export const reduce = (
 
   step = then(step, (held) => {
     return only(touched(held, input, now));
+  });
+
+  step = then(step, (held) => {
+    return only(rung(held, now));
   });
 
   step = then(step, (held) => {
