@@ -20,6 +20,7 @@ import { internalEvents } from "../../../../helpers/consts.ts";
 import { UnreachableError } from "../../../../helpers/errors.ts";
 import {
   parseThreadEvent,
+  reportWireEvent,
   type ThreadState,
   threadAppend,
   threadEnd,
@@ -137,19 +138,13 @@ export const createThreadLoop = (
     agentId: string;
 
     /**
-     * The events that reach the thread, the agent's own included.
+     * The agent's own events that reach the thread. Each names its thread.
      */
     triggers: InngestFunction.Trigger<string>[];
 
     /**
-     * The thread's key, as a CEL expression over the event.
-     */
-    key: string;
-
-    /**
-     * The agent's inbox sources: events every thread watches from its first
-     * run. `thread` gives the thread key of an arriving event (read as
-     * `async`), and `if` is the source's own filter.
+     * The agent's inbox sources that a thread subscribes to: each is an
+     * event with an `if` over the arriving event (read as `async`).
      */
     sources?: (thread: {
       thread: string;
@@ -174,6 +169,9 @@ export const createThreadLoop = (
       triggers: [
         ...options.triggers,
         { event: threadAppend.name, if: own },
+
+        // A listen, a timer, and an event the agent's routing function
+        // placed on its thread.
         { event: threadListen.name, if: own },
         { event: threadEnd.name, if: own },
         { event: threadGone.name, if: own },
@@ -185,8 +183,9 @@ export const createThreadLoop = (
         },
       ],
 
-      // A run's ending carries the poke that started the run.
-      key: `event.name == "${internalEvents.FunctionFinished}" ? event.data.event.data.thread : (${options.key})`,
+      // Every event names its thread: a run's ending carries the poke that
+      // started the run, and a report its routing under the reserved key.
+      key: `event.name == "${internalEvents.FunctionFinished}" ? event.data.event.data.thread : event.name == "${reportWireEvent}" ? event.data["::agents"].thread : event.data.thread`,
       state: empty(),
     },
     async ({ event, input, state, step, loop }) => {

@@ -65,7 +65,7 @@ describe("inbox", () => {
         {
           id: "inbox-3",
           triggers: [created],
-          inbox: [{ event: reviewed, thread: "event.data.pr" }],
+          inbox: [{ event: reviewed, thread: (event) => event.data.pr }],
         },
         async ({ inbox }) => {
           const message = await inbox.next();

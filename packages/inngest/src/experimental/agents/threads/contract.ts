@@ -359,6 +359,39 @@ export const threadGone = eventType("agent/thread.gone", {
 });
 
 /**
+ * What the agent's routing function sends a thread: an event of `triggers` or
+ * of an inbox source, placed on the thread its `thread` function gave.
+ */
+export type ThreadRoutedData = AgentRouting & {
+  routed: {
+    /**
+     * The tenant the thread is in, when the function gave one.
+     */
+    tenant?: string;
+
+    /**
+     * The event, as it was sent.
+     */
+    event: ThreadEvent;
+
+    /**
+     * Set for an event of an inbox source, which reaches a thread that is
+     * there and never makes one.
+     */
+    live?: true;
+  };
+};
+
+/**
+ * A routed event travels under the name of a listen, with `routed` in place
+ * of `listen`, as a timer does: a thread's loop already has as many triggers
+ * as a function may.
+ */
+export const threadRouted = eventType(threadListen.name, {
+  schema: staticSchema<ThreadRoutedData>(),
+});
+
+/**
  * One thing a run tells its thread. An append event carries any number of
  * them.
  */
@@ -567,7 +600,20 @@ export type ThreadInput =
    * Anything else: a message, a question, an answer, an app's own event. It
    * is appended to the log as it is.
    */
-  | { kind: "arrival"; event: ThreadEvent }
+  | {
+      kind: "arrival";
+      event: ThreadEvent;
+
+      /**
+       * The tenant the routing function placed the event in.
+       */
+      tenant?: string;
+
+      /**
+       * Set for an event that never makes a thread: an inbox source's.
+       */
+      live?: true;
+    }
 
   /**
    * The thread's own timer.
@@ -604,9 +650,20 @@ export const parseThreadEvent = (event: ThreadEvent): ThreadInput => {
     }
 
     case threadListen.name: {
-      const { timer, ...asked } = event.data as ThreadListenData & {
+      const { timer, routed, ...asked } = event.data as ThreadListenData & {
         timer?: Omit<ThreadTimerData, "remove" | keyof AgentRouting>;
+        routed?: ThreadRoutedData["routed"];
       };
+
+      // A routed event is the event it carries, as it was sent.
+      if (routed) {
+        return {
+          kind: "arrival",
+          event: routed.event,
+          ...(routed.tenant && { tenant: routed.tenant }),
+          ...(routed.live && { live: true as const }),
+        };
+      }
 
       return timer
         ? { kind: "timer", data: { ...asked, ...timer } }
@@ -915,6 +972,12 @@ export type ThreadState = {
    * once and never changed. A thread exists when it is set.
    */
   first?: { name: string; data?: unknown };
+
+  /**
+   * The tenant the thread is in, when the event that made it was placed in
+   * one. Set once.
+   */
+  tenant?: string;
 
   /**
    * The subscription IDs of the agent's inbox sources this thread holds, as they were

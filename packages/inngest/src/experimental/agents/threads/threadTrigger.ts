@@ -4,30 +4,27 @@
  * events that talk to it (a chat message, a pull request comment). The agent
  * function triggers on them directly:
  *
- * - the thread key is an expression over the trigger event, supplied by the
- *   trigger (a helper for a vendor event knows how to derive it) or by the
- *   agent's `thread` option, which wins;
- * - the function's singleton is keyed on that expression, so a trigger for a
- *   thread with a live run starts nothing;
- * - the live run's inbox subscribes to the same events, filtered by the same
- *   expression equalling its thread key, so that trigger is delivered to the
- *   run as a message.
+ * - the thread key is worked out by a `thread` function of the trigger event,
+ *   set on the trigger (a helper for a vendor event knows how to derive it) or
+ *   on the agent; the trigger's wins;
+ * - the function runs in the agent's routing function, which the events
+ *   trigger, and which passes each event on to the thread it belongs to;
+ * - a thread is one loop per key, so an event for a thread with a live run
+ *   is read by that run.
  *
  * `triggers` takes the same shapes as the `triggers` of `createFunction`: an event
  * name, an `eventType()` (alone or as `event`), and `{ cron }`. The original
- * trigger goes to the function, so core types and validates the event as it
- * does for any function, so `triggers: [invoke(schema)]` makes the agent invokable
- * with typed input. A cron has no event data to key a thread on, so its
- * thread is one per agent (the agent's ID) unless the cron trigger sets
- * `thread`; a tick while a run is live starts nothing and is not delivered.
- * An invocation by another agent runs on the thread it names (its own, per
- * call); any other invocation is keyed by `thread` or, without one, is the
- * agent's one thread. Only one run is live per thread, so a second such
- * invocation while a run is live is skipped.
+ * trigger goes to the routing function, so core types and validates the event
+ * as it does for any function, so `triggers: [invoke(schema)]` makes the agent
+ * invokable with typed input. A cron has no event data to key a thread on, so
+ * its thread is one per agent (the agent's ID) unless the cron trigger sets
+ * `thread`. An invocation by another agent runs on the thread it names (its
+ * own, per call); any other invocation is keyed by `thread` or, without one,
+ * is the agent's one thread.
  *
- * The expression is CEL, in the subset of `cel.ts`, because the backend
- * evaluates it as written and the run evaluates it too. A JavaScript function
- * cannot be a thread key: the backend could not read it.
+ * `thread` is TypeScript, typed by the event. It returns the key, or
+ * `{ key, tenant }`, or nothing for an event that belongs to no thread: a
+ * trigger event then starts a thread of its own.
  */
 
 import type { StandardSchemaV1 } from "@standard-schema/spec";
@@ -36,7 +33,6 @@ import {
   type EventTypeWithAnySchema,
 } from "../../../components/triggers/triggers.ts";
 import { internalEvents } from "../../../helpers/consts.ts";
-import { compileKey, toAsync } from "../cel.ts";
 import { reportWireEvent } from "./contract.ts";
 import {
   agentAnswerEvent,
@@ -88,20 +84,88 @@ export type ThreadTriggerData<T> = T extends EventType<string, infer TSchema>
     Record<string, any>;
 
 /**
+ * Where an event belongs: a thread key, a key with the tenant it is in, or
+ * nothing for an event that belongs to no thread.
+ */
+export type ThreadPlace =
+  | string
+  | { key: string; tenant?: string }
+  | null
+  | undefined
+  // biome-ignore lint/suspicious/noConfusingVoidType: a function that returns nothing places nothing
+  | void;
+
+/**
+ * A thread once placed: its key, and its tenant when it has one.
+ */
+export interface PlacedThread {
+  /**
+   * The key the function gave.
+   */
+  key: string;
+
+  /**
+   * The tenant the function gave.
+   */
+  tenant?: string;
+}
+
+/**
  * The fields every kind of trigger shares.
  */
-export interface ThreadTriggerFields {
+export interface ThreadTriggerFields<TEvent = ThreadTriggerEvent> {
   /**
-   * The thread key, a CEL expression over `event` that gives a string, such
-   * as `event.data.room + "/" + event.data.thread_ts`.
+   * The thread an event belongs to: a function of the event that returns the
+   * thread's key, such as `` `${event.data.room}/${event.data.thread_ts}` ``,
+   * or `{ key, tenant }` to keep the thread inside a tenant.
    *
    * The key is the thread's address: a message sent through a thread handle
-   * with the same string, or another `triggers` event whose key is the same string,
-   * reaches the same thread. Prefix the expression (`"chat:" + ...`) to keep
-   * events apart.
+   * with the same string, or another `triggers` event that gives the same
+   * string, reaches the same thread. Return nothing (or `""`) for an event
+   * that belongs to no thread: it starts a thread of its own.
+   *
+   * It runs in a step of the agent's routing function, so it may be async.
    */
-  thread?: string;
+  thread?(event: TEvent): ThreadPlace | Promise<ThreadPlace>;
 }
+
+/**
+ * Reads what a `thread` function gave, or `undefined` for no thread.
+ */
+export const placeOf = (
+  given: unknown, // what the function returned
+): PlacedThread | undefined => {
+  if (given === undefined || given === null || given === "") {
+    return undefined;
+  }
+
+  if (typeof given === "string") {
+    return { key: given };
+  }
+
+  const { key, tenant } = given as { key?: unknown; tenant?: unknown };
+
+  if (
+    typeof key !== "string" ||
+    (tenant !== undefined && typeof tenant !== "string")
+  ) {
+    throw new Error(
+      `\`thread\` must return a string, { key, tenant } or nothing, got ${JSON.stringify(given)}.`,
+    );
+  }
+
+  return key === "" ? undefined : { key, ...(tenant && { tenant }) };
+};
+
+/**
+ * The key a placed thread is addressed by. A tenant is part of it, so the
+ * same key in two tenants is two threads.
+ */
+export const threadKeyOf = (placed: PlacedThread): string => {
+  return placed.tenant
+    ? `${encodeURIComponent(placed.tenant)}/${placed.key}`
+    : placed.key;
+};
 
 /**
  * An event that talks to an agent. A trigger helper returns one of these with
@@ -109,7 +173,7 @@ export interface ThreadTriggerFields {
  */
 export interface ThreadEventTrigger<
   TSource extends ThreadTriggerEventSource = ThreadTriggerEventSource,
-> extends ThreadTriggerFields {
+> extends ThreadTriggerFields<SourceEvent<TSource>> {
   /**
    * The event: a plain name (no wildcard, and not `agent/message`) or an
    * `eventType()`, which also types and validates the event.
@@ -126,7 +190,8 @@ export interface ThreadEventTrigger<
  * A schedule that starts the agent, like `{ cron }` of a function. Its thread
  * is the agent's ID unless `thread` is set.
  */
-export interface ThreadCronTrigger extends ThreadTriggerFields {
+export interface ThreadCronTrigger
+  extends ThreadTriggerFields<ThreadCronEvent> {
   /**
    * The cron expression, such as `"0 * * * *"`.
    */
@@ -202,20 +267,30 @@ export type ThreadTriggers = ThreadTrigger | readonly ThreadTrigger[];
 /**
  * The thread options of an agent config.
  */
-export interface ThreadKeyConfig<TOn = ThreadTriggers> {
+export interface ThreadKeyConfig<
+  TOn = ThreadTriggers,
+  TEvent = ThreadTriggerEvent,
+> {
   /**
    * What starts the agent besides messages: events, event types and crons.
    */
   triggers?: TOn;
 
   /**
-   * The thread key expression for event triggers, overriding the one they
-   * supply. It is needed for a trigger that supplies none. It is a CEL
-   * expression, not a function. A cron trigger does not use it; it has its
-   * own `thread`.
+   * The thread an event belongs to, for the event triggers and inbox sources
+   * that set no `thread` of their own. A cron trigger does not use it; it has
+   * its own `thread`.
    */
-  thread?: string;
+  thread?(event: TEvent): ThreadPlace | Promise<ThreadPlace>;
 }
+
+/**
+ * A `thread` function with its event untyped, as the routing function calls
+ * it.
+ */
+export type ThreadPlacer = (
+  event: ThreadTriggerEvent,
+) => ThreadPlace | Promise<ThreadPlace>;
 
 export interface CompiledTrigger {
   /**
@@ -224,18 +299,11 @@ export interface CompiledTrigger {
    */
   event: string;
   if?: string;
-  asyncIf?: string;
 
   /**
    * Whether this is a cron.
    */
   cron: boolean;
-
-  /**
-   * Whether a live run listens for more of this event. A cron tick and an
-   * invocation cannot be subscribed to.
-   */
-  listen: boolean;
 
   /**
    * What the function triggers on: the trigger as written (an event type
@@ -244,7 +312,11 @@ export interface CompiledTrigger {
   fnTrigger:
     | { event: ThreadTriggerEventSource; if?: string }
     | { cron: string; jitter?: string };
-  thread: ReturnType<typeof compileKey>;
+
+  /**
+   * The trigger's `thread`, or the agent's for an event trigger with none.
+   */
+  thread?: ThreadPlacer;
 
   /**
    * The schema of the event's data, when the trigger is an event type that has
@@ -266,18 +338,6 @@ const reservedEvents: string[] = [
   agentFinishedEvent,
   reportWireEvent,
 ];
-
-/**
- * Quotes a string as a CEL literal.
- */
-const literal = (
-  /**
-   * The string.
-   */
-  value: string,
-): string => {
-  return JSON.stringify(value);
-};
 
 /**
  * Why an event cannot trigger an agent, if it cannot.
@@ -371,7 +431,7 @@ export function compileTriggers(
       throw new Error(`Agent "${id}": the trigger "${name}" ${refused}`);
     }
 
-    // Every cron tick is one event, so crons share one thread key.
+    // Every cron tick is one event, told apart by its schedule.
     const same = compiled.find((other) => {
       return other.event === name;
     });
@@ -384,25 +444,10 @@ export function compileTriggers(
     // A cron tick has no event data to key a thread on, and the agent's
     // `thread` is written for the data of events: a cron is one thread per
     // agent unless it says otherwise.
-    const invoked = name === internalEvents.FunctionInvoked;
-
-    const supplied = own?.thread ?? config.thread;
-    const thread = cron
-      ? (own?.thread ?? literal(id))
-      : invoked
-        ? // A call from another agent names the callee's thread in `from`; any other
-          // invocation is keyed by `thread`, or is the agent's own thread.
-          `has(event.data.from) && has(event.data.from.thread) ? event.data.from.thread : (${supplied ?? literal(id)})`
-        : supplied;
-    if (!thread) {
+    const thread = cron ? own?.thread : (own?.thread ?? config.thread);
+    if (thread !== undefined && typeof thread !== "function") {
       throw new Error(
-        `Agent "${id}": the trigger "${name}" supplies no thread key; set \`thread\` on the agent.`,
-      );
-    }
-
-    if (same && same.thread.source !== thread) {
-      throw new Error(
-        `Agent "${id}": cron triggers share one thread key; set the same \`thread\` on each.`,
+        `Agent "${id}": the trigger "${name}": \`thread\` is a function of the event, such as (event) => event.data.id, not ${JSON.stringify(thread)}.`,
       );
     }
 
@@ -411,31 +456,22 @@ export function compileTriggers(
       : (own as ThreadEventTrigger | undefined)?.if;
     const cronOwn = cron ? (own as ThreadCronTrigger) : undefined;
 
-    try {
-      compiled.push({
-        event: name,
-        if: condition,
-        asyncIf: condition ? toAsync(condition) : undefined,
-        cron,
-        listen: !cron && !invoked,
-        fnTrigger: cronOwn
-          ? {
-              cron: cronOwn.cron,
-              ...(cronOwn.jitter ? { jitter: cronOwn.jitter } : {}),
-            }
-          : {
-              event: source as ThreadTriggerEventSource,
-              ...(condition ? { if: condition } : {}),
-            },
-        schema: source instanceof EventType ? source.schema : undefined,
-        thread: compileKey(thread),
-      });
-    } catch (err) {
-      throw new Error(
-        `Agent "${id}": the trigger "${name}": ${(err as Error).message}`,
-        { cause: err },
-      );
-    }
+    compiled.push({
+      event: name,
+      if: condition,
+      cron,
+      fnTrigger: cronOwn
+        ? {
+            cron: cronOwn.cron,
+            ...(cronOwn.jitter ? { jitter: cronOwn.jitter } : {}),
+          }
+        : {
+            event: source as ThreadTriggerEventSource,
+            ...(condition ? { if: condition } : {}),
+          },
+      schema: source instanceof EventType ? source.schema : undefined,
+      ...(thread && { thread: thread as ThreadPlacer }),
+    });
   }
 
   return compiled;
@@ -520,69 +556,9 @@ export async function schemaProblem(
 }
 
 /**
- * The key expression of a thread started by an event with nothing at its
- * thread path: one per event.
- */
-const freshKey = '"fresh:" + event.id';
-
-/**
- * The thread key of an event with nothing at its thread path.
+ * The thread key of a trigger event that belongs to no thread: one per event.
  * @param event The event.
  */
 export const freshThread = (event: { id?: string }): string => {
   return `fresh:${event.id ?? ""}`;
 };
-
-/**
- * The singleton key of an agent function: a message uses its `thread`, and
- * each trigger event its own expression.
- */
-export function singletonKey(
-  /**
-   * The compiled triggers.
-   */
-  triggers: CompiledTrigger[],
-): string {
-  return triggers.reduceRight((rest, trigger) => {
-    // An event with nothing at the key's path starts a thread of its own, so
-    // the backend never has to evaluate a path that is missing.
-    const key =
-      trigger.thread.present === "true"
-        ? `(${trigger.thread.source})`
-        : `((${trigger.thread.present}) ? (${trigger.thread.source}) : ${freshKey})`;
-
-    return `event.name == ${literal(trigger.event)} ? ${key} : ${rest}`;
-    // A report carries its routing under the reserved key of its data.
-  }, `event.name == "${reportWireEvent}" ? event.data["::agents"].thread : event.data.thread`);
-}
-
-/**
- * What a run that a trigger event started carries as its start: the agent, the
- * thread the event belongs to, and the event.
- */
-export function startOf(
-  /**
-   * The agent, as `"appId/functionId"`.
-   */
-  ref: string,
-
-  /**
-   * The compiled trigger the event matched.
-   */
-  trigger: CompiledTrigger,
-
-  /**
-   * The trigger event.
-   */
-  event: ThreadTriggerEvent,
-): { agent: string; thread: string; event: TriggerEvent; fresh?: true } {
-  const key = trigger.thread.key(event);
-
-  return {
-    agent: ref,
-    thread: key ?? freshThread(event),
-    event: { id: event.id, name: event.name, data: event.data },
-    // The event has nothing at the trigger's thread path.
-    ...(key === undefined && { fresh: true as const }),
-  };
-}

@@ -28,7 +28,10 @@ type Order = {
 describe("typed events", () => {
   test("a single event type types the inbox and the handler event", () => {
     agents.agent(
-      { id: "a1", triggers: { event: order, thread: "event.data.id" } },
+      {
+        id: "a1",
+        triggers: { event: order, thread: (event) => event.data.id },
+      },
       async ({ event, inbox }) => {
         expectTypeOf(event.data).toEqualTypeOf<Order["data"]>();
 
@@ -70,9 +73,9 @@ describe("typed events", () => {
       {
         id: "a2",
         triggers: [
-          { event: order, thread: "event.data.id" },
-          { event: refund, thread: "event.data.order" },
-          { cron: "0 * * * *", thread: '"x"' },
+          { event: order, thread: (event) => event.data.id },
+          { event: refund, thread: (event) => event.data.order },
+          { cron: "0 * * * *", thread: () => "x" },
         ],
       },
       async ({ inbox }) => {
@@ -101,7 +104,7 @@ describe("typed events", () => {
       {
         id: "a-bare",
         triggers: [order, refund, asked],
-        thread: "event.data.id",
+        thread: (event) => ("id" in event.data ? event.data.id : undefined),
       },
       async ({ inbox }) => {
         const message = await inbox.next();
@@ -122,7 +125,10 @@ describe("typed events", () => {
 
   test("event is the event of triggers, flat and typed, narrowed by name", () => {
     agents.agent(
-      { id: "t1", triggers: { event: order, thread: "event.data.id" } },
+      {
+        id: "t1",
+        triggers: { event: order, thread: (event) => event.data.id },
+      },
       async ({ event }) => {
         expectTypeOf(event.name).toEqualTypeOf<"shop/order.created">();
         expectTypeOf(event.data.total).toBeNumber();
@@ -135,9 +141,9 @@ describe("typed events", () => {
       {
         id: "t2",
         triggers: [
-          { event: order, thread: "event.data.id" },
-          { event: refund, thread: "event.data.order" },
-          { cron: "0 * * * *", thread: '"x"' },
+          { event: order, thread: (event) => event.data.id },
+          { event: refund, thread: (event) => event.data.order },
+          { cron: "0 * * * *", thread: () => "x" },
         ],
       },
       async ({ event }) => {
@@ -160,7 +166,7 @@ describe("typed events", () => {
     agents.agent(
       {
         id: "t3",
-        triggers: { event: "chat/message", thread: "event.data.ts" },
+        triggers: { event: "chat/message", thread: (event) => event.data.ts },
       },
       async ({ event }) => {
         expectTypeOf(event.name).toEqualTypeOf<"chat/message">();
@@ -174,8 +180,8 @@ describe("typed events", () => {
     agents.agent(
       {
         id: "a-src",
-        triggers: { event: order, thread: "event.data.id" },
-        inbox: [{ event: refund, thread: "event.data.order" }],
+        triggers: { event: order, thread: (event) => event.data.id },
+        inbox: [{ event: refund, thread: (event) => event.data.order }],
       },
       async ({ inbox }) => {
         const message = await inbox.next();
@@ -201,7 +207,7 @@ describe("typed events", () => {
     agents.agent(
       {
         id: "a3",
-        triggers: { event: "chat/message", thread: "event.data.ts" },
+        triggers: { event: "chat/message", thread: (event) => event.data.ts },
       },
       async ({ inbox }) => {
         const message = await inbox.next();
@@ -250,7 +256,7 @@ describe("typed events", () => {
     agents.agent(
       {
         id: "a5",
-        triggers: { event: order, thread: "event.data.id" },
+        triggers: { event: order, thread: (event) => event.data.id },
         sandboxes: ({ event }) => {
           expectTypeOf(event.data).toEqualTypeOf<Order["data"]>();
 

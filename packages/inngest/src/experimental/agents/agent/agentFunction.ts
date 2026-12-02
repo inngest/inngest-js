@@ -116,10 +116,7 @@ import {
   pullThreadPast,
   unreadOf,
 } from "../threads/threadLoop.ts";
-import {
-  schemaProblem,
-  type ThreadTriggerEvent,
-} from "../threads/threadTrigger.ts";
+import { schemaProblem } from "../threads/threadTrigger.ts";
 import {
   agentToolsFor,
   codeAgentTools,
@@ -181,7 +178,6 @@ import {
 } from "./runField.ts";
 import { senderOf } from "./sender.ts";
 import { invokeDepthOf, startThread } from "./startThread.ts";
-import { traceWarning } from "./traceWarning.ts";
 import type {
   AgentBody,
   AgentBodyContext,
@@ -189,12 +185,6 @@ import type {
   AgentFunctionConfig,
   AgentMessage,
 } from "./types.ts";
-
-/**
- * The runs whose fresh-thread warning has been said, so a replay does not say
- * it again. Bounded: a run says it once.
- */
-const freshWarned = new Set<string>();
 
 /**
  * The entries whose drop was already logged, so a replay does not log it again.
@@ -461,7 +451,7 @@ export function createAgentFunction(
   const body: AgentBody<{ model: AgentModel }> =
     bodyOrDefault ?? (config.model ? defaultModelBody : async () => undefined);
   const ref = `${client.id}/${config.id}`;
-  const { triggers, threadLoop, ownIdle } = createAgentThread(
+  const { triggers, threadLoop, route, ownIdle } = createAgentThread(
     client,
     config,
     ref,
@@ -474,7 +464,7 @@ export function createAgentFunction(
       const { events: _events, ...functionContext } = ctx;
 
       if (event.name === internalEvents.FunctionInvoked) {
-        return passInvocation(client, config, ref, triggers, event);
+        return passInvocation(client, config, ref, triggers, event, step);
       }
 
       const threadKey = pokedThreadOf(event.data);
@@ -750,21 +740,6 @@ export function createAgentFunction(
         // but has no valid grant fails for good, so limits and report routes
         // only come from a signed grant.
         const startGrant = startGrantOf(client, origin, threadKey);
-
-        if (
-          found &&
-          found.thread.key(origin as unknown as ThreadTriggerEvent) ===
-            undefined
-        ) {
-          traceWarning(
-            freshWarned.has(`${runId}:${threadKey}`)
-              ? undefined
-              : client[internalLoggerSymbol],
-            "thread.fresh",
-            `${origin.name} has nothing at its thread path (${found.thread.source}), so it started a thread of its own.`,
-          );
-          freshWarned.add(`${runId}:${threadKey}`);
-        }
 
         if (startGrant) {
           registerGrant(instance, startGrant);
@@ -1440,6 +1415,7 @@ export function createAgentFunction(
   return {
     fn,
     threadLoop,
+    ...(route && { route }),
     ref,
     card: cardOf(client.id, config.id, fn, {
       card: config.card,

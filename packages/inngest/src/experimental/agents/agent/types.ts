@@ -65,6 +65,8 @@ import type { SkillSources } from "../skills/skills.ts";
 import type { ThreadHandle, TriggerEvent } from "../threads/thread.ts";
 import type {
   ThreadKeyConfig,
+  ThreadPlace,
+  ThreadTriggerEvent,
   ThreadTriggers,
 } from "../threads/threadTrigger.ts";
 import type { AgentToolSet } from "./agentTools.ts";
@@ -214,7 +216,7 @@ export type AgentTypesOf<TTypes extends AgentTypes> = {
 export interface AgentFunctionConfig<
   TOn = ThreadTriggers,
   TTypes extends AgentTypes = { middleware: Middleware.Class[] | undefined },
-> extends ThreadKeyConfig<TOn>,
+> extends ThreadKeyConfig<TOn, AgentTypesOf<TTypes>["event"]>,
     AgentFunctionOptions<AgentTypesOf<TTypes>["middleware"]> {
   /**
    * The function ID. The agent is addressed as `"<appId>/<id>"`.
@@ -391,7 +393,7 @@ export interface AgentFunctionConfig<
    * Event sources a thread watches once it exists, read through the one
    * `inbox`. A source event never makes a thread: `triggers` does that. On a
    * thread with no live run it starts one, like any other arrival. Each source maps its own events to the
-   * thread key with its `thread` expression. A source written as just an event
+   * thread key with its `thread` function. A source written as just an event
    * type or name (`inbox: [ciPassed]`) is placed by the agent's own `thread`;
    * an agent with no `thread` can't have one.
    */
@@ -483,17 +485,27 @@ export interface AgentFunctionConfig<
 /**
  * An event source for an agent's inbox. Its events reach the thread they map
  * to once that thread exists, and start a run there if none is live. `thread`
- * is an expression over `event` (the arriving event) that gives the thread
- * key. `if` filters further and reads the arriving event as `async`; there is
- * no trigger event for it to compare against. At least one is required, and a
- * source with only an `if` reaches every thread of the agent.
+ * is a function of the arriving event that gives the thread's key, like a
+ * trigger's; an event it gives nothing for goes nowhere. With a `thread`,
+ * `if` is a filter over `event` that is checked first, like a trigger's `if`.
+ * A source with only an `if` reaches every thread of the agent, and its `if`
+ * reads the arriving event as `async`. At least one is required.
  */
 export type InboxSource = {
   /**
    * The event: a name or an `eventType()`.
    */
   event: string | EventTypeWithAnySchema<string>;
-} & ({ thread: string; if?: string } | { if: string; thread?: string });
+} & (
+  | {
+      thread: (
+        // biome-ignore lint/suspicious/noExplicitAny: a source's event is not typed here
+        event: ThreadTriggerEvent<Record<string, any>>,
+      ) => ThreadPlace | Promise<ThreadPlace>;
+      if?: string;
+    }
+  | { if: string; thread?: undefined }
+);
 
 /**
  * An `inbox` written as a function: what a thread watches, worked out from the
@@ -1055,6 +1067,13 @@ export interface AgentFunction<TOutput = unknown, TInput = Json> {
    * and pokes `fn` when something in it is unread.
    */
   threadLoop: InngestFunction.Any;
+
+  /**
+   * The routing function: the events of `triggers` and of placed inbox
+   * sources trigger it, and it sends each on to the thread its `thread`
+   * function gives. An agent with neither has none.
+   */
+  route?: InngestFunction.Any;
 
   /**
    * The agent's address, `"<appId>/<functionId>"`.

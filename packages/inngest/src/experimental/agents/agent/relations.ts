@@ -9,7 +9,7 @@
  *     <address>:<runId>.<n>.<tag>.<starter>
  *
  * - `starter` is the starting agent's address, escaped, so a child can message
- *   its parent: a parent's own thread key (a trigger's `thread` expression,
+ *   its parent: a parent's own thread key (what a trigger's `thread` function gave,
  *   say) need not name its agent.
  * - `tag` is an HMAC of the starter's thread key, its address and the rest of
  *   the key. Given

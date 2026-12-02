@@ -1,17 +1,15 @@
 /**
  * @module
- * EXPERIMENTAL: the small subset of CEL a thread key is written in. A thread
- * key is an expression over the trigger event, because the backend reads it
- * (as the function's singleton key and in the inbox filters) and the run
- * reads it too, so both must agree on what it means. The backend evaluates
- * the expression as written; the SDK evaluates it here, in the subset below,
- * and rejects anything else when the agent is defined.
+ * EXPERIMENTAL: the small subset of CEL the SDK evaluates itself: the `if` of
+ * a report route, which the run checks as the backend would. The SDK
+ * evaluates it here, in the subset below, and rejects anything else when
+ * the agent is defined.
  *
  * Supported: string and number literals, `true` and `false`, paths from
  * `event` (`event.data.room`), `has(path)`, `+`
  * (string concatenation or addition), `==`, `!=`, `&&`, `||`, `!`,
  * `condition ? a : b`, parentheses, and `string(value)` to join a number into
- * a key. A path that is missing is an error, as in CEL, so guard optional
+ * a string. A path that is missing is an error, as in CEL, so guard optional
  * fields with `has()`.
  *
  * `string()` takes a string, a boolean, a number of the event or
@@ -24,8 +22,8 @@
  *
  * The backend's CEL is the authority. This evaluator mirrors it for the subset
  * above. Where the two could differ (null fields, inherited names, mixed types)
- * it throws rather than guess, and a key the SDK and the backend disagree on is
- * a bug here.
+ * it throws rather than guess, and a value the SDK and the backend disagree on
+ * is a bug here.
  */
 
 type Token =
@@ -568,41 +566,9 @@ export interface Expression {
   source: string;
 
   /**
-   * The expression over `async`, for the filter of a subscription.
-   */
-  asAsync: string;
-
-  /**
-   * A CEL condition that is true when every path the expression always reads
-   * is set on the event (`true` when there is none). The backend errors on a
-   * missing path, so a key is guarded with it.
-   */
-  present: string;
-
-  /**
    * Evaluates the expression for an event.
    */
   evaluate(event: unknown): Value;
-}
-
-/**
- * Rewrites the `event` paths of an expression to `async`, leaving string
- * literals and fields that happen to be called `event` alone.
- */
-export function toAsync(
-  /**
-   * Expression over `event`.
-   */
-  source: string,
-): string {
-  return source
-    .split(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/)
-    .map((piece, index) => {
-      return index % 2 === 1
-        ? piece
-        : piece.replace(/(?<![\w.])event(?=\s*\.)/g, "async");
-    })
-    .join("");
 }
 
 /**
@@ -616,66 +582,17 @@ export function compileExpression(
 ): Expression {
   const required: string[][] = [];
   const root = parse(source, required);
-  const checks = new Set<string>();
-
-  for (const target of required) {
-    for (let length = 1; length <= target.length; length += 1) {
-      checks.add(`has(${["event", ...target.slice(0, length)].join(".")})`);
-    }
-  }
 
   return {
     source,
-    present: checks.size === 0 ? "true" : [...checks].join(" && "),
     path: /^event(\.[A-Za-z_]\w*)+$/.test(source.trim())
       ? source.trim()
       : undefined,
     constant: /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*$/.test(source)
       ? source.trim()
       : undefined,
-    asAsync: toAsync(source),
     evaluate(event) {
       return root(event);
-    },
-  };
-}
-
-/**
- * Parses a thread key expression, which must evaluate to a non-empty string.
- * A path the event does not have gives no key (`undefined`) and never throws.
- */
-export function compileKey(
-  /**
-   * The expression, over `event`.
-   */
-  source: string,
-): Expression & {
-  key(event: unknown): string | undefined;
-} {
-  const expression = compileExpression(source);
-
-  return {
-    ...expression,
-    key(event) {
-      let value: Value;
-
-      try {
-        value = expression.evaluate(event);
-      } catch (error) {
-        if (error instanceof MissingPathError) {
-          return undefined;
-        }
-
-        throw error;
-      }
-
-      if (typeof value !== "string" || value === "") {
-        throw new Error(
-          `"${source}" must give a non-empty string, got ${JSON.stringify(value)}.`,
-        );
-      }
-
-      return value;
     },
   };
 }

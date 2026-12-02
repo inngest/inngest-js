@@ -1,15 +1,26 @@
 /**
  * @module
- * Tests for the CEL subset thread keys are written in.
+ * Tests for the CEL subset the SDK evaluates.
  */
-import { compileExpression, compileKey, toAsync } from "./cel.ts";
+import { compileExpression } from "./cel.ts";
+
+// An expression that gives a string, evaluated for an event.
+const compileKey = (source: string) => {
+  const expression = compileExpression(source);
+
+  return {
+    key(event: unknown) {
+      return expression.evaluate(event);
+    },
+  };
+};
 
 const chat = {
   name: "chat/message",
   data: { room: "C1", ts: "9.9", thread_ts: "1.0", n: 3 },
 };
 
-describe("thread key expressions", () => {
+describe("string expressions", () => {
   test("paths, strings and concatenation", () => {
     expect(compileKey('event.data.room + "/" + event.data.ts').key(chat)).toBe(
       "C1/9.9",
@@ -91,16 +102,13 @@ describe("thread key expressions", () => {
     expect(key.key({ data: { repo: "r", n: -7 } })).toBe("r#-7");
   });
 
-  test("string() of a string or a boolean, and in the async form", () => {
+  test("string() of a string or a boolean", () => {
     expect(compileKey("string(event.data.s)").key({ data: { s: "x" } })).toBe(
       "x",
     );
     expect(
       compileKey('string(event.data.b) + "!"').key({ data: { b: true } }),
     ).toBe("true!");
-    expect(compileKey("string(int(event.data.n))").asAsync).toBe(
-      "string(int(async.data.n))",
-    );
   });
 
   test("string() refuses what CEL and the SDK would write differently or cannot write", () => {
@@ -129,23 +137,6 @@ describe("thread key expressions", () => {
     }).toThrow(/not finite/);
   });
 
-  test("a missing path gives no key and never throws, and the key must be a non-empty string", () => {
-    expect(compileKey("event.data.nope").key(chat)).toBeUndefined();
-    expect(compileKey("event.data.nope.deeper").key(chat)).toBeUndefined();
-    expect(
-      compileKey("event.data.room + event.data.nope").key(chat),
-    ).toBeUndefined();
-    expect(() => {
-      return compileKey('""').key(chat);
-    }).toThrow(/non-empty string/);
-    expect(() => {
-      return compileKey("event.data.n").key(chat);
-    }).toThrow(/non-empty string/);
-    expect(() => {
-      return compileKey('event.data.n + "x"').key(chat);
-    }).toThrow(/two strings or two numbers/);
-  });
-
   test("anything outside the subset is rejected when compiled", () => {
     for (const source of [
       "event.data.items[0]",
@@ -161,17 +152,10 @@ describe("thread key expressions", () => {
       }).toThrow();
     }
   });
-
-  test("the async form renames event paths and leaves strings and fields alone", () => {
-    expect(
-      toAsync('event.data.event + "event." + event.data.x == "event.y"'),
-    ).toBe('async.data.event + "event." + async.data.x == "event.y"');
-    expect(compileKey("event.data.room").asAsync).toBe("async.data.room");
-  });
 });
 
 describe("where the SDK subset and the backend CEL could differ", () => {
-  test("inherited names are not fields: has() is false and a path gives no key", () => {
+  test("inherited names are not fields: has() is false and a path is not set", () => {
     for (const name of [
       "constructor",
       "toString",
@@ -181,25 +165,21 @@ describe("where the SDK subset and the backend CEL could differ", () => {
       expect(compileExpression(`has(event.data.${name})`).evaluate(chat)).toBe(
         false,
       );
-      expect(compileKey(`event.data.${name}`).key(chat)).toBeUndefined();
+      expect(() => {
+        return compileKey(`event.data.${name}`).key(chat);
+      }).toThrow(/not set/);
     }
   });
 
-  test("a null field is set, but it is not a key", () => {
+  test("a null field is set", () => {
     const event = { data: { room: null } };
 
     expect(compileExpression("has(event.data.room)").evaluate(event)).toBe(
       true,
     );
-    expect(() => {
-      return compileKey("event.data.room").key(event);
-    }).toThrow(/non-empty string/);
   });
 
-  test("a number is not a string key, and + does not mix types", () => {
-    expect(() => {
-      return compileKey("event.data.n").key(chat);
-    }).toThrow(/non-empty string/);
+  test("+ does not mix types", () => {
     expect(() => {
       return compileExpression('event.data.n + "x"').evaluate(chat);
     }).toThrow(/two strings or two numbers/);
@@ -220,20 +200,5 @@ describe("constant expressions", () => {
     expect(compileExpression("'nightly'").constant).toBe("'nightly'");
     expect(compileExpression('"a" + "b"').constant).toBeUndefined();
     expect(compileExpression("event.data.x").constant).toBeUndefined();
-  });
-});
-
-describe("the paths a key needs", () => {
-  test("present is a CEL check that every path the key reads is set", () => {
-    expect(compileKey('event.data.room + "/" + event.data.ts').present).toBe(
-      "has(event.data) && has(event.data.room) && has(event.data.ts)",
-    );
-    expect(compileKey('"fixed"').present).toBe("true");
-    // A path in a branch or after && or || is read only sometimes.
-    expect(
-      compileKey(
-        "has(event.data.thread_ts) ? event.data.thread_ts : event.data.ts",
-      ).present,
-    ).toBe("true");
   });
 });

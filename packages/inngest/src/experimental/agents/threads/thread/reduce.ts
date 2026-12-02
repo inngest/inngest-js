@@ -122,7 +122,13 @@ const applied = (
       // What came ahead of the start follows it.
       const { early = [], ...kept } = state;
 
-      return only([input.event, ...early].reduce(arrived, kept));
+      const next = [input.event, ...early].reduce(arrived, kept);
+
+      return only(
+        state.first === undefined && input.tenant
+          ? { ...next, tenant: input.tenant }
+          : next,
+      );
     }
 
     case "subscription":

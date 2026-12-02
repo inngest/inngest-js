@@ -99,6 +99,13 @@ export const guard = (
       const made = input.event;
       const from = starterOf(made.data);
 
+      // An inbox source's event is for a thread that is there.
+      if (input.live) {
+        return state.early?.length
+          ? { state, effects: [] }
+          : { state, effects: [{ kind: "endLoop" }], halt: "ended" };
+      }
+
       // An agent makes a thread by starting it, or by a message to a key of
       // its own choosing. Anything else it sends is for a thread that was
       // there: a key `start()` made is never used twice, so a message to
