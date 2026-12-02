@@ -29,8 +29,8 @@ export type ThreadPart =
       status: "running" | "done" | "error";
 
       /**
-       * What the tool was called with and what it returned. Only there for
-       * an agent with `showToolData`.
+       * What the tool was called with and what it returned. Left out for
+       * an agent with `ui: { toolData: false }`.
        */
       input?: unknown;
       output?: unknown;

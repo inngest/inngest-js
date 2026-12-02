@@ -1002,7 +1002,7 @@ export function createAgentFunction(
                 return `${runId}:${keptTurns}`;
               },
             }),
-            toolData: config.showToolData === true,
+            toolData: config.ui?.toolData !== false,
           },
           history: {
             read: () => {

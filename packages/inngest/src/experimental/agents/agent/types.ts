@@ -223,10 +223,15 @@ export interface AgentFunctionConfig<
   id: string;
 
   /**
-   * Whether whoever shows the agent's threads is told what each tool was
-   * called with and what it returned, as well as that it ran. Default false.
+   * What whoever shows the agent's threads is told.
    */
-  showToolData?: boolean;
+  ui?: {
+    /**
+     * Whether a tool part says what the tool was called with and what it
+     * returned, as well as that it ran. Default true.
+     */
+    toolData?: boolean;
+  };
 
   /**
    * EXPERIMENTAL, for tests: a run of an agent with no handler of its own
