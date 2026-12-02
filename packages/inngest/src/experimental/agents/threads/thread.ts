@@ -28,11 +28,9 @@ import {
 import { relationOf } from "../agent/relations.ts";
 import {
   AgentNeedsInputError,
-  AgentReportMissingError,
   AgentStoppedError,
   AgentTimeoutError,
   noop,
-  type ReportDataOf,
   type ResultOptions,
 } from "../agent/runResults.ts";
 import { senderOf } from "../agent/sender.ts";
@@ -47,14 +45,6 @@ import {
   agentMessageResult,
   agentQuestion,
 } from "../inbox/events.ts";
-import { handleAddressKey } from "../inbox/handleAddressKey.ts";
-import {
-  reportWireEvent,
-  reservedReportType,
-  routingKey,
-  routingOf,
-  withoutRouting,
-} from "../inbox/reports.ts";
 import type { Json } from "../json.ts";
 import { reservedEventPrefix, threadEnd, threadStop } from "./contract.ts";
 
@@ -106,28 +96,13 @@ export interface AskOptions {
 export interface RunHandle<TOutput = unknown> {
   /**
    * Waits for the run that took the message and gives its output: the last
-   * text it produced, or what its handler returned. For a typed answer, ask
-   * for a report and wait with `report(type)`. The run is the live run it
+   * text it produced, or what its handler returned. The run is the live run it
    * folded into (which, for a trigger-started run, ends after its `idle`), or
    * a new run it started on an idle thread. It throws when the run failed or
    * was stopped. With a `timeout` it throws an `AgentTimeoutError` when the run
    * is not done in time, and the run keeps going. It works whenever it is called.
    */
   result(options?: ResultOptions): Promise<TOutput>;
-
-  /**
-   * EXPERIMENTAL: waits for the run to end and gives the data of the report
-   * of `type` it sent, typed by the event type's schema (the last one, when
-   * it sent several). It throws an `AgentReportMissingError` when the run
-   * ended without sending one, and as `result()` does when the run failed,
-   * was stopped or is not done in time. Use it, not `result()`, when you act
-   * on what comes back: `result()` is only the last text the run produced.
-   * The agent must have been started with the report (`reports`).
-   */
-  report<TEvent extends { readonly name: string; readonly schema?: unknown }>(
-    type: TEvent,
-    options?: ResultOptions,
-  ): Promise<ReportDataOf<TEvent>>;
 }
 
 /**
@@ -281,8 +256,7 @@ export function sendMessage<TOutput = unknown>(
   const opened = answers ? inboxOpenedPromise(answers) : undefined;
   const sent = step.sendEvent(`${id}:send`, event);
   const ready = Promise.all([opened, sent]);
-  // How the run ended, once it is known: `result()` and `report()` read the
-  // one answer.
+  // How the run ended, once it is known: `result()` reads it.
   let ended: AgentMessageResultData | undefined;
   const completed = async (options?: ResultOptions) => {
     await ready;
@@ -324,18 +298,6 @@ export function sendMessage<TOutput = unknown>(
     async result(options) {
       return (await completed(options)).output as TOutput;
     },
-    async report(type, options) {
-      const reports = (await completed(options)).reports ?? {};
-
-      if (!Object.hasOwn(reports, type.name)) {
-        throw new AgentReportMissingError(
-          `${agent} (thread ${key})`,
-          type.name,
-        );
-      }
-
-      return reports[type.name] as never;
-    },
   };
   // The call is done when the message is sent: the open and the send are both
   // issued above, so one that is never awaited is still sent, and one that is
@@ -347,10 +309,7 @@ export function sendMessage<TOutput = unknown>(
 
   called.catch(noop);
 
-  return Object.assign(called, {
-    result: handle.result,
-    report: handle.report,
-  });
+  return Object.assign(called, { result: handle.result });
 }
 
 /**
@@ -446,10 +405,7 @@ export function threadHandle<TOutput = unknown>(
     },
   };
 
-  // The agent's address rides on the handle, so a report can be routed to it.
-  return Object.assign(handle, {
-    [handleAddressKey]: { agent, thread: key },
-  });
+  return handle;
 }
 
 /**
@@ -528,7 +484,6 @@ export const ownEvents: string[] = [
   agentQuestionEvent,
   agentAnswerEvent,
   agentFinishedEvent,
-  reportWireEvent,
 ];
 
 /**
@@ -537,31 +492,6 @@ export const ownEvents: string[] = [
  */
 export const resentAs = (message: UntypedInboxMessage): UntypedInboxMessage => {
   const as = { ...message };
-  // A report is sent with its routing around it; the message is the report's
-  // own data under its type's name, with the sender beside it as `from` and
-  // what it relies on in `report`.
-  if (as.name === reportWireEvent) {
-    const routing = routingOf(as.data);
-
-    if (
-      typeof routing?.type === "string" &&
-      !reservedReportType(routing.type)
-    ) {
-      return addEventIs({
-        ...as,
-        name: routing.type,
-        data: withoutRouting(as.data),
-        ...(routing.from !== undefined && { from: routing.from }),
-        report: {
-          ...(routing.grant !== undefined && { grant: routing.grant }),
-          ...(routing.pop !== undefined && { pop: routing.pop }),
-        },
-      } as UntypedInboxMessage);
-    }
-
-    return addEventIs(as);
-  }
-
   const data = as.data as
     | { content?: unknown; from?: { typed?: boolean } }
     | undefined;
@@ -592,56 +522,6 @@ export interface RawEvent {
 export function quote(value: string) {
   return JSON.stringify(value);
 }
-
-/**
- * The path in a CEL expression to the routing fields of an own event: the
- * data itself, or for a report the reserved key, which only a bracket reaches.
- * @param name The event's name.
- * @param root `event` or `async`.
- */
-const routingPath = (name: string, root: "event" | "async"): string => {
-  return name === reportWireEvent
-    ? `${root}.data[${quote(routingKey)}]`
-    : `${root}.data`;
-};
-
-/**
- * The condition under which an own event starts a run of an agent: it is for
- * that agent, and not `quiet`.
- * @param name The event's name.
- * @param ref The agent, as `"appId/functionId"`.
- */
-export const ownTriggerFilter = (name: string, ref: string): string => {
-  const path = routingPath(name, "event");
-
-  return name === reportWireEvent
-    ? `${path}.agent == ${quote(ref)}`
-    : `${path}.agent == ${quote(ref)} && ${path}.quiet != true`;
-};
-
-/**
- * The condition under which an own event belongs to one thread's inbox.
- * @param name The event's name.
- * @param ref The agent, as `"appId/functionId"`.
- * @param thread The thread's key.
- */
-export const ownInboxFilter = (
-  name: string,
-  ref: string,
-  thread: string,
-): string => {
-  const path = routingPath(name, "async");
-
-  return `${path}.agent == ${quote(ref)} && ${path}.thread == ${quote(thread)}`;
-};
-
-/**
- * The CEL for the thread an own event names, over `event`.
- * @param name The event's name.
- */
-export const ownThreadPath = (name: string): string => {
-  return `${routingPath(name, "event")}.thread`;
-};
 
 /**
  * The name of an event source.

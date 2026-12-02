@@ -1,5 +1,4 @@
 import type { QuestionBook } from "../../experimental/agents/inbox/questionBook.ts";
-import type { ReportBook } from "../../experimental/agents/inbox/reports.ts";
 import type { AgentLoopWiring } from "../../experimental/agents/loop/loop.ts";
 import type { AgentScoreFn } from "../../experimental/agents/loop/scores.ts";
 import type { ThreadListen } from "../../experimental/agents/threads/thread.ts";
@@ -49,15 +48,9 @@ export interface AgentBridge {
   yielded?: boolean;
 
   /**
-   * The typed reports the run was started with and the types it has sent.
-   */
-  reports?: ReportBook;
-
-  /**
    * The agent tools sandbox code can call as `tools.<name>(...)` in a `runCode`
    * the run lists: discovery, `start_agent`, `message_agent`, `stop_agent` and
-   * `agent_result`, which `discovery: false` leaves out, and `report` when the
-   * run owes reports.
+   * `agent_result`, which `discovery: false` leaves out.
    */
   codeTools?: SandboxTools;
 

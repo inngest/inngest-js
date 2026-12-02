@@ -10,10 +10,6 @@
 
 import type { ToolDescriptionParts } from "../../../components/sandbox/toolDescription.ts";
 
-const plural = (items: readonly unknown[]): string => {
-  return items.length > 1 ? "s" : "";
-};
-
 /**
  * What a model reads about each tool: its description and its inputs.
  */
@@ -62,7 +58,7 @@ export const toolWording = {
       does: "Sends a message to an agent you started, by its thread key. It returns at once; any answer comes later as a message.",
       use: "to give new information or change what you asked for",
       avoid:
-        "to ask for status, to acknowledge a report, or to send your own final result: results and reports arrive on their own, and your final result goes to whoever started you when you finish",
+        "to ask for status or to send your own final result: results arrive on their own, and your final result goes to whoever started you when you finish",
       context:
         "With `stop_agent`, it reaches only threads you started, by their thread keys. No other thread can be reached.",
     },
@@ -76,7 +72,7 @@ export const toolWording = {
       does: "Answers a question another agent asked you, by the question's ID. It returns at once.",
       use: "only for a question that arrived with an ID and has no answer yet",
       avoid:
-        "to send your result, a report or an update: your result reaches whoever started you when you finish, and reports go through `report`",
+        "to send your result or an update: your result reaches whoever started you when you finish",
     },
     input: {
       to: "The ID of the question you are answering.",
@@ -274,7 +270,7 @@ export const refusalWording = {
 
 /**
  * How what reaches a thread reads to its model: a message, a question, an
- * answer, a report, and the notices about the threads it started.
+ * answer, and the notices about the threads it started.
  */
 export const noticeWording = {
   functionSender: (id: string): string => {
@@ -305,38 +301,17 @@ export const noticeWording = {
   },
 
   finished: {
-    /**
-     * The reports the run owed and never sent.
-     */
-    owed: (missing: readonly unknown[]): string => {
-      return ` It never sent the report${plural(missing)} it owed: ${missing.join(", ")}.`;
+    completed: (who: string): string => {
+      return `${who} finished: completed.`;
     },
-    sent: (reported: readonly unknown[]): string => {
-      return ` It sent the report${plural(reported)} ${reported.join(", ")}, which you have already read. If this adds nothing to what you last said, do not say it again: end your turn with no text.`;
+    completedWith: (who: string, output: string): string => {
+      return `${who} finished: completed. Output: ${output}`;
     },
-
-    /**
-     * What a run reported is its result. What it said last is only that.
-     */
-    lastSaidLabel: "It last said",
-    outputLabel: "Output",
-    completed: (who: string, sent: string, owed: string): string => {
-      return `${who} finished: completed.${sent}${owed}`;
+    failed: (who: string, error: string): string => {
+      return `${who} finished: failed. Error: ${error}`;
     },
-    completedWith: (
-      who: string,
-      sent: string,
-      label: string,
-      output: string,
-      owed: string,
-    ): string => {
-      return `${who} finished: completed.${sent} ${label}: ${output}${owed}`;
-    },
-    failed: (who: string, error: string, owed: string): string => {
-      return `${who} finished: failed. Error: ${error}${owed}`;
-    },
-    stopped: (who: string, owed: string): string => {
-      return `${who} finished: stopped.${owed}`;
+    stopped: (who: string): string => {
+      return `${who} finished: stopped.`;
     },
     waitsForAnswer: "an answer to a question it asked",
     waitsForAgents: "agents it started",
@@ -392,15 +367,5 @@ export const noticeWording = {
     answered: (about: string, who: string, text: string): string => {
       return `Answer to ${about} from ${who}: ${text}`;
     },
-  },
-  report: (type: string, who: string, data: string): string => {
-    return `Report "${type}" from ${who}: ${data}`;
-  },
-
-  /**
-   * What a model that stops while it owes reports is told.
-   */
-  owedReminder: (owed: readonly string[]): string => {
-    return `You still owe a ${owed.join(" and a ")} report. Send it with the report tool before you finish.`;
   },
 };

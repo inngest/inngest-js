@@ -39,7 +39,7 @@ import {
   used,
 } from "./log.ts";
 import { offered, runFinished } from "./recovery.ts";
-import { reportsNoted, runEnded } from "./settle.ts";
+import { runEnded } from "./settle.ts";
 import { expired, listened, watched } from "./sources.ts";
 
 /**
@@ -63,9 +63,6 @@ const written = (
 
     case "sandboxes":
       return only(sandboxesChanged(state, message.changes, now));
-
-    case "reported":
-      return only(reportsNoted(state, message.run, message.types));
 
     case "usage":
       return only(used(state, message));

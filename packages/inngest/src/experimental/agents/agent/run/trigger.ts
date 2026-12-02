@@ -12,7 +12,6 @@ import type { InngestFunction } from "../../../../components/InngestFunction.ts"
 import { internalEvents } from "../../../../helpers/consts.ts";
 import type { Json } from "../../json.ts";
 import {
-  reportWireEvent,
   threadPoke,
   threadRouted,
   threadStop,
@@ -20,7 +19,6 @@ import {
 import {
   eventNameOf,
   ownEvents,
-  ownTriggerFilter,
   quote,
   sendMessage,
 } from "../../threads/thread.ts";
@@ -235,10 +233,7 @@ export const createAgentThread = (
     triggers: ownEvents.map((name) => {
       return {
         event: name,
-        if:
-          name === reportWireEvent
-            ? ownTriggerFilter(name, ref)
-            : `event.data.agent == ${quote(ref)}`,
+        if: `event.data.agent == ${quote(ref)}`,
       };
     }),
     sources: (started) => {

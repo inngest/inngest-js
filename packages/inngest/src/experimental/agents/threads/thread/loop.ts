@@ -20,7 +20,6 @@ import { internalEvents } from "../../../../helpers/consts.ts";
 import { UnreachableError } from "../../../../helpers/errors.ts";
 import {
   parseThreadEvent,
-  reportWireEvent,
   type ThreadState,
   threadAppend,
   threadEnd,
@@ -184,8 +183,8 @@ export const createThreadLoop = (
       ],
 
       // Every event names its thread: a run's ending carries the poke that
-      // started the run, and a report its routing under the reserved key.
-      key: `event.name == "${internalEvents.FunctionFinished}" ? event.data.event.data.thread : event.name == "${reportWireEvent}" ? event.data["::agents"].thread : event.data.thread`,
+      // started the run.
+      key: `event.name == "${internalEvents.FunctionFinished}" ? event.data.event.data.thread : event.data.thread`,
       state: empty(),
     },
     async ({ event, input, state, step, loop }) => {

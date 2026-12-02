@@ -10,7 +10,6 @@
 import type { Logger } from "../../../../middleware/logger.ts";
 import { agentMessageResult, type WaitingOn } from "../../inbox/events.ts";
 import type { QuestionBook } from "../../inbox/questionBook.ts";
-import type { ReportBook } from "../../inbox/reports.ts";
 import type { Json } from "../../json.ts";
 import type { RememberedTurn } from "../../loop/loop.ts";
 import { openChildren } from "../children.ts";
@@ -55,7 +54,6 @@ export const runToItsEnd = async (run: {
     | undefined;
 
   questions: QuestionBook;
-  reports: ReportBook | undefined;
 
   /**
    * The question the model's last turn ended on, for whoever the run works
@@ -77,7 +75,7 @@ export const runToItsEnd = async (run: {
   score: { flush: () => Promise<void> };
   logger: Logger;
 }): Promise<unknown> => {
-  const { runId, instance, writer, questions, reports } = run;
+  const { runId, instance, writer, questions } = run;
 
   let output: unknown;
   let rejected: PromiseRejectedResult | undefined;
@@ -100,14 +98,6 @@ export const runToItsEnd = async (run: {
       await writer.end({
         kind: "yielded",
         ...yieldedFrom,
-        reports: {
-          ...Object.fromEntries(
-            [...(reports?.sent ?? [])].map((type) => {
-              return [type, null];
-            }),
-          ),
-          ...Object.fromEntries(reports?.data ?? []),
-        },
         sandboxes: closed.changes,
       });
       await run.inbox.close();
@@ -144,7 +134,6 @@ export const runToItsEnd = async (run: {
             questions: openQuestions,
           }),
         },
-        reported: [...(reports?.sent ?? [])],
         sandboxes: closed.changes,
       },
       // While the work is open the thread holds the senders that wait: the
@@ -170,13 +159,6 @@ export const runToItsEnd = async (run: {
             run_id: runId,
             status: "completed",
             output: output as Json,
-            ...(reports &&
-              reports.data.size > 0 && {
-                reports: Object.fromEntries(reports.data) as Record<
-                  string,
-                  Json
-                >,
-              }),
           });
         }),
     );

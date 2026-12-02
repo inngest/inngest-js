@@ -8,14 +8,14 @@
  *     iat=1762196400                    when
  *     until=1762801200                  valid 7 days, renewable
  *     par=["billing/triage","billing/triage:01J.0"]   who started it
- *     rep=["milestone","billing/triage","billing/triage:01J.0"]   report route
  *     depth=1                           levels of sub-agents still allowed
  *     idle=3600                         seconds its threads may sit idle
  *     exp=1762800000                    hard end
  *
  * A grant is one or more blocks. A block begins at its `sub=` line (the
  * thread that holds it; it is left out on the wire and read from the event)
- * and holds `iss`, `iat`, `until`, `par` and `rep`: what the holder may do. Only the last block counts for those. The
+ * and holds `iss`, `iat`, `until` and `par`: what the holder may do. Only the last
+ * block counts for those. The
  * restriction lines (`depth`, `idle`, `exp`) count wherever
  * they are: the lowest depth and idle win and the earliest `exp`
  * ends the grant, so a line can only narrow.
@@ -24,7 +24,7 @@
  * is folded in with the previous tag alone, so whoever holds a grant can add
  * one (`attenuate`) without a key and nobody can remove one. Every other line
  * is folded in with the environment's signing key as well, so only an app of
- * the environment can add `sub`, `rep` or `par`: a copy read off the bus can
+ * the environment can add `sub` or `par`: a copy read off the bus can
  * be narrowed but not widened or given to another thread.
  *
  * A message that relies on a grant carries it with a proof, `HMAC(key
@@ -36,7 +36,7 @@
  * so an app can mint any grant. The platform stamps `event.data._inngest` on
  * the events it makes itself (an invoke carries the source app's internal ID,
  * a defer and `function.finished` carry the run), and deletes it from every
- * event a client sends, which is how an agent's messages, reports and starts
+ * event a client sends, which is how an agent's messages and starts
  * travel. There is no sender stamp to compare with the grant's issuer, so the
  * issuer is checked only against what the grant says.
  */
@@ -77,16 +77,6 @@ export interface WireGrant {
 }
 
 /**
- * A report route a grant names.
- */
-export interface GrantRoute {
-  type: string;
-  agent: string;
-  thread: string;
-  if?: string;
-}
-
-/**
  * A grant that verified, with its lines read.
  */
 export interface Grant {
@@ -122,8 +112,6 @@ export interface Grant {
    * The thread that started the holder: its agent's address and its key.
    */
   par?: { address: string; key: string };
-
-  rep: GrantRoute[];
 }
 
 const link = (key: string, data: string): string => {
@@ -191,10 +179,7 @@ const parse = (lines: string[], sig: string): Grant | undefined => {
   let depth: number | undefined;
   let idle: number | undefined;
   let exp: number | undefined;
-  let block: Pick<
-    Grant,
-    "sub" | "iss" | "iat" | "until" | "par" | "rep"
-  > | null = null;
+  let block: Pick<Grant, "sub" | "iss" | "iat" | "until" | "par"> | null = null;
 
   for (const line of lines) {
     const name = nameOf(line);
@@ -208,7 +193,7 @@ const parse = (lines: string[], sig: string): Grant | undefined => {
     } else if (name === "exp") {
       exp = Math.min(exp ?? Infinity, seconds(value) ?? 0);
     } else if (name === "sub") {
-      block = { sub: value, rep: [] };
+      block = { sub: value };
     } else if (block) {
       if (name === "iss") {
         block.iss = value;
@@ -225,22 +210,6 @@ const parse = (lines: string[], sig: string): Grant | undefined => {
           typeof given[1] === "string"
         ) {
           block.par = { address: given[0], key: given[1] };
-        }
-      } else if (name === "rep") {
-        const given = json<unknown>(value);
-
-        if (
-          Array.isArray(given) &&
-          typeof given[0] === "string" &&
-          typeof given[1] === "string" &&
-          typeof given[2] === "string"
-        ) {
-          block.rep.push({
-            type: given[0],
-            agent: given[1],
-            thread: given[2],
-            ...(typeof given[3] === "string" && { if: given[3] }),
-          });
         }
       }
     }
@@ -409,13 +378,6 @@ export const attenuate = (grant: Grant, extra: string[]): Grant => {
   }
 
   return made;
-};
-
-/**
- * The lines of a report route.
- */
-export const routeLine = (route: GrantRoute): string => {
-  return `rep=${JSON.stringify([route.type, route.agent, route.thread, ...(route.if === undefined ? [] : [route.if])])}`;
 };
 
 /**
@@ -683,12 +645,12 @@ export const startGrantOf = (
   if (carried?.grant === undefined) {
     if (
       from &&
-      ["thread", "limits", "reports", "reports_sig"].some((field) => {
+      ["thread", "limits"].some((field) => {
         return from[field] !== undefined;
       })
     ) {
       throw new NonRetriableError(
-        "This start says it was started by an agent but carries no grant, so it is refused: limits and reports are only taken from a signed grant",
+        "This start says it was started by an agent but carries no grant, so it is refused: limits are only taken from a signed grant",
       );
     }
 

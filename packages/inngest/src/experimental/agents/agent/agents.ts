@@ -420,10 +420,6 @@ export {
   agentMessage,
   agentQuestion,
 } from "../inbox/events.ts";
-export type {
-  AgentReportLine,
-  AgentReportRoute,
-} from "../inbox/reports.ts";
 export type { Sender } from "../inbox/sender.ts";
 export type { AgentScoreName } from "../loop/scores.ts";
 export type {

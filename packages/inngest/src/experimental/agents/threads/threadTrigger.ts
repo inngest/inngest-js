@@ -33,7 +33,6 @@ import {
   type EventTypeWithAnySchema,
 } from "../../../components/triggers/triggers.ts";
 import { internalEvents } from "../../../helpers/consts.ts";
-import { reportWireEvent } from "./contract.ts";
 import {
   agentAnswerEvent,
   agentFinishedEvent,
@@ -336,7 +335,6 @@ const reservedEvents: string[] = [
   agentQuestionEvent,
   agentAnswerEvent,
   agentFinishedEvent,
-  reportWireEvent,
 ];
 
 /**

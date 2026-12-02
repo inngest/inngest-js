@@ -5,7 +5,6 @@
  */
 
 import type { QuestionBook } from "../inbox/questionBook.ts";
-import { owedReports, type ReportBook } from "../inbox/reports.ts";
 import type { AgentEvent, AgentLoopWiring, AgentTurn } from "../loop/loop.ts";
 import type { LimitState } from "./limits.ts";
 import type { AgentFunctionConfig } from "./types.ts";
@@ -38,11 +37,6 @@ export const createLoopWiring = (options: {
   triggerId?: string;
 
   /**
-   * The reports the run was started with, if any.
-   */
-  reports?: ReportBook;
-
-  /**
    * The history the thread keeps for the agent.
    */
   history: NonNullable<AgentLoopWiring["history"]>;
@@ -50,7 +44,7 @@ export const createLoopWiring = (options: {
   yieldNow?: AgentLoopWiring["yieldNow"];
   turnsBefore?: AgentLoopWiring["turnsBefore"];
 }): AgentLoopWiring => {
-  const { inbox, limits, questions, triggerId, reports, history } = options;
+  const { inbox, limits, questions, triggerId, history } = options;
 
   return {
     history,
@@ -68,9 +62,6 @@ export const createLoopWiring = (options: {
       return taken.filter((event) => {
         return questions.admit(event);
       });
-    },
-    async owed() {
-      return owedReports(reports);
     },
     answered(id: string) {
       return questions.isReplied(id);

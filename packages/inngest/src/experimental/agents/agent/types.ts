@@ -42,7 +42,6 @@ import type {
   agentMessage,
   agentQuestion,
 } from "../inbox/events.ts";
-import type { AgentReportLine } from "../inbox/reports.ts";
 import type { Sender } from "../inbox/sender.ts";
 import type { Json } from "../json.ts";
 import type {
@@ -288,8 +287,7 @@ export interface AgentFunctionConfig<
    * Write policy: what this agent is for, how it should behave, and how to
    * judge the cases where tools and instructions don't decide. Don't explain
    * the protocol. The briefing already tells the model how turns work, how
-   * to wait, how messages and reports work, who started the thread and what
-   * it owes, so repeating it risks the two disagreeing. Don't list tools
+   * to wait, how messages work and who started the thread, so repeating it risks the two disagreeing. Don't list tools
    * either: each tool describes itself, and a tool's `context` is the place
    * for a fact about having it.
    *
@@ -306,7 +304,7 @@ export interface AgentFunctionConfig<
    * in the loops it builds: how turns work (`<inngest-runtime>`, the same for
    * every run of the agent with the same tools) and this run's situation
    * (`<inngest-situation>`: who started the thread, where the final text
-   * goes, the reports owed, how long the run stays open, limits, and the
+   * goes, how long the run stays open, limits, and the
    * `context` of the model's tools). Gets the default `text`, its `sections`
    * by name and the `facts` they were made from. Return a string to use in
    * place of the whole briefing, or anything falsy to send none. Default:
@@ -314,8 +312,7 @@ export interface AgentFunctionConfig<
    * briefing; it can make one with `briefingFacts()` and `renderBriefing()`.
    *
    * Leave the default unless you have a reason. The briefing is how the model
-   * learns the runtime, so dropping a section it relies on (for example the
-   * reports it owes) leaves it guessing. To add to it, return the default `text`
+   * learns the runtime, so dropping a section it relies on leaves it guessing. To add to it, return the default `text`
    * with your own appended; returning one section alone drops the other. Put policy in `system`.
    *
    * @example
@@ -573,39 +570,6 @@ export interface StartOptions {
    * generated key.
    */
   thread?: string;
-
-  /**
-   * EXPERIMENTAL: what the started agent owes back, as typed reports. A line
-   * is an ordinary `eventType()` (the report goes back to the thread that
-   * started the agent) or `{ event, to, if, required }`: `to` is the thread or
-   * threads it goes to (`thread`, `agent.thread(key)`), `if` a CEL condition over
-   * the report (`async.data`) and `required` that the report is owed: the
-   * agent's loop reminds its model before it may finish. The lines of one
-   * type merge. The routing travels in the signed grant of the start, so the
-   * agent needs no prior knowledge of the types. `msg.is(milestone)` narrows
-   * the report in the receiver's inbox, typed as the event type's data.
-   *
-   * Ask for typed reports when you want the agent to hand back results you
-   * will act on in code or in a CEL condition, or progress while it works,
-   * and not only a final text answer. Name each type for the fact it
-   * reports, in the past tense or as a noun (`milestone`, `ticket-triaged`),
-   * give it a schema with only the fields the receiver reads, and use one
-   * type per kind of fact. Mark a report `required` when the work is not done
-   * without it (a verdict, an artifact link) and leave it optional for
-   * progress notes. Don't make everything `required`: the loop keeps
-   * reminding the agent until each owed type is sent. A type name does not
-   * start with `agent/` or `inngest/`.
-   *
-   * @example
-   * ```ts
-   * const verdict = eventType("review-verdict", {
-   *   schema: z.object({ approve: z.boolean(), reason: z.string() }),
-   * });
-   *
-   * agent.start(input, { reports: [{ event: verdict, required: true }] });
-   * ```
-   */
-  reports?: readonly AgentReportLine[];
 }
 
 /**
@@ -668,22 +632,6 @@ export interface AgentThread {
    * end with it.
    */
   end(): void;
-
-  /**
-   * EXPERIMENTAL: sends a typed report to the destinations the run's starter
-   * listed for its type (every one whose `if` passes). The type is an
-   * ordinary `eventType()`. The data is checked against its schema first and a
-   * bad report throws, sending nothing. It throws when the run was not started
-   * with this report type. Counts toward a required report. Sent from a step,
-   * so a replay sends it once. See `StartOptions.reports` for when to ask for
-   * reports and how to name them.
-   */
-  report<TSchema extends StandardSchemaV1<Record<string, unknown>> | undefined>(
-    type: { readonly name: string; readonly schema: TSchema },
-    data: TSchema extends StandardSchemaV1
-      ? StandardSchemaV1.InferInput<TSchema>
-      : Record<string, unknown>,
-  ): Promise<void>;
 }
 
 /**
@@ -862,92 +810,6 @@ export type AgentMessageOf<TTypes extends AgentTypes> = AgentMessage<
  * A message as the agent reads it: one member for each of the agent's
  * triggers, one for each of its `inbox` sources, and one for each of the
  * `agent/*` messages the agent layer sends.
- *
- * ## A KNOWN LIMITATION: an arriving REPORT cannot be narrowed to
- *
- * A report a started agent sends back arrives as a message like any other, and
- * **the runtime is correct**: it is re-presented under its own type's name,
- * with the report's own data, its sender in `from`, and what it relies on in
- * `report`. The TYPE cannot say so. Both of the obvious ways to ask fail, and
- * the second fails in a way that reads like a broken SDK, so here is all of
- * it.
- *
- * **`is()` gives you `never`.**
- *
- * ```ts
- * for await (const message of inbox) {
- *   if (message.is(finding)) {
- *     message.data.severity;   // `message` is `never` here
- *   }
- * }
- * ```
- *
- * `is()` is a type predicate on `this` (`is(types): this is
- * EventTypesToShape<T>`), and TypeScript narrows a union by intersecting the
- * asserted shape with each member in turn. An arriving report is none of this
- * union's members - not a trigger, not an `inbox` source, not an `agent/*`
- * message - so every intersection is empty and the result is `never`.
- *
- * **Comparing the name is REJECTED, which is the surprising one.**
- *
- * ```ts
- * if (message.name === finding.name) {   // error TS2367: no overlap
- *   message.data;                        // error TS2339: on type `never`
- * }
- * ```
- *
- * Every name in the union is a string LITERAL, so TypeScript knows the two
- * sides can never be equal and refuses the comparison outright rather than
- * just answering `false`. The "no overlap" error names a union of literals
- * that looks nothing like what you asked about, and it is baffling the first
- * time.
- *
- * **What works: widen to the two fields the check needs, then parse.**
- *
- * ```ts
- * const findingSchema = z.object({ severity: z.string() });
- * const finding = eventType("review/finding", { schema: findingSchema });
- *
- * for await (const message of inbox) {
- *   const named: { name: string; data: unknown } = message;
- *
- *   if (named.name === finding.name) {
- *     const found = findingSchema.parse(named.data);
- *
- *     found.severity;
- *   }
- * }
- * ```
- *
- * The widening is a local alias, so `message` itself is untouched and narrows
- * as it always did for the agent's own events. This form is compiled by
- * `reportTypes.test.ts`, so it is checked rather than hoped for.
- *
- * It PARSES rather than casts, and that is not pedantry. `is()` was doing two
- * things for a report: narrowing it, and checking its data against the report
- * type's own schema - refusing the match when it does not fit, because a
- * report's data is whatever the SENDER wrote. A bare `as` cast is therefore
- * typed and TRUSTED, and silently drops that check. Parsing with the same
- * schema keeps it.
- *
- * ## Why this is not fixed, so nobody fixes it the cheap way
- *
- * The obvious repair is a permissive member here (`name: string`, `data:
- * Record<string, unknown>`). It would make a report narrow, and it would also
- * intersect with EVERY other narrowing: `message.is(order)` would then give
- * `data: OrderData | Record<string, unknown>`, so every correct narrowing in
- * every agent gets weaker to buy this one case. Do not add it.
- *
- * The other apparent repair - a predicate that asserts a type which is not a
- * member of this union - is not expressible: TypeScript requires a type
- * predicate's asserted type to be assignable to the declared type it narrows.
- *
- * ## The shape of the real fix, if it is ever picked up
- *
- * The agent would declare the report types it accepts, the way it declares its
- * `inbox` sources (`agents.agent({ id: "lead", reports: [finding] }, …)`),
- * and those members would join this union - narrowing exactly, weakening
- * nothing. It was considered and left out of scope rather than rejected.
  */
 export type AgentMessage<TEvent = TriggerEvent, TSources = undefined> =
   | TriggerMessage<TEvent>
@@ -1109,9 +971,6 @@ export interface AgentFunction<TOutput = unknown, TInput = Json> {
    * an op nothing awaited), so `await` it there.
    * @param input What the agent is asked to do.
    * @param options `thread`: the key of the thread to start the run on.
-   * `reports`: the typed reports the agent may send back, as event types or
-   * `{ event, to, if, required }` lines: where each goes and which it owes.
-   * The agent's model gets a `report` tool, and its handler `thread.report()`.
    */
   start(input: TInput, options?: StartOptions): StartedThreadPromise<TOutput>;
 

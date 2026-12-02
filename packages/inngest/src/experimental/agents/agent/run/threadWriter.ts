@@ -91,11 +91,6 @@ export type RunEnding =
        * Model turns the job has used so far, over all its runs.
        */
       used: number;
-
-      /**
-       * The reports the job has sent so far, by type.
-       */
-      reports: Record<string, unknown>;
     }
 
   /**
@@ -128,11 +123,6 @@ export type RunEnding =
       open: ThreadOpen;
 
       /**
-       * Every report type the run sent.
-       */
-      reported: string[];
-
-      /**
        * What closing the run's sandboxes changed.
        */
       sandboxes: SandboxChanges;
@@ -163,12 +153,6 @@ export type ThreadWriter = {
   holdingSandboxes: <T>(
     work: () => Promise<T>,
   ) => Promise<{ result: T; changes: SandboxChanges }>;
-
-  /**
-   * The note that the run sent a report, for whoever sends the report to
-   * send with it.
-   */
-  reportedNote: (type: string) => ReturnType<typeof appendEventOf>;
 
   /**
    * Says how the run ended. `alongside` is sent in the same step.
@@ -289,12 +273,6 @@ export const createThreadWriter = (options: {
       }
     },
 
-    reportedNote: (type) => {
-      return eventOf({
-        reported: { kind: "reported", run: runId, types: [type] },
-      });
-    },
-
     end: async (ending, alongside = []) => {
       if (ending.kind === "nothingToRead") {
         await send(
@@ -327,9 +305,6 @@ export const createThreadWriter = (options: {
               yield: {
                 woke: ending.woke,
                 turns: ending.used,
-                ...(Object.keys(ending.reports).length > 0 && {
-                  reports: ending.reports,
-                }),
               },
             },
           }),
@@ -354,7 +329,6 @@ export const createThreadWriter = (options: {
             ...((ending.waiting.length > 0 || ending.input !== undefined) && {
               open: ending.open,
             }),
-            ...(ending.reported.length > 0 && { reported: ending.reported }),
           },
         }),
         ...alongside,

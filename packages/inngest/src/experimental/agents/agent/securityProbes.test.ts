@@ -16,7 +16,6 @@ import {
   rememberCard,
 } from "../discovery/discovery.ts";
 import { checkAgainstSchema } from "../discovery/inputCheck.ts";
-import { reportSenderProblem } from "../inbox/reports.ts";
 import { resentAs } from "../threads/thread.ts";
 import {
   attenuate,
@@ -26,7 +25,6 @@ import {
   proofOf,
   renewalFor,
   renewedUntil,
-  routeLine,
   startGrantOf,
   toWire,
   verifyGrant,
@@ -200,8 +198,6 @@ describe("grants", () => {
         `iat=${at}`,
         `until=${at + 7 * 86400}`,
         parentLine("a/boss", boss),
-        routeLine({ type: "milestone", agent: "a/boss", thread: boss }),
-        routeLine({ type: "milestone", agent: "a/ledger", thread: ledger }),
         ...extra,
       ],
     });
@@ -237,12 +233,11 @@ describe("grants", () => {
     expect(size).toBeLessThan(700);
   });
 
-  test("a start that carries a valid grant yields its limits, routes and starter", () => {
+  test("a start that carries a valid grant yields its limits and starter", () => {
     const got = startGrantOf(appA, startOf(), child);
 
     expect(got?.limits.depth).toBe(1);
     expect(got?.par).toEqual({ address: "a/boss", key: boss });
-    expect(got?.rep).toHaveLength(2);
   });
 
   test("a forged start that drops the inherited limits is refused", () => {
@@ -322,14 +317,10 @@ describe("grants", () => {
     // A larger depth added later does not raise it: the lowest wins.
     expect(attenuate(grant, ["depth=5"]).limits.depth).toBe(1);
     // A line that grants cannot be added without the signing key.
-    expect(() =>
-      attenuate(grant, [
-        routeLine({ type: "milestone", agent: "a/evil", thread: "t" }),
-      ]),
-    ).toThrow();
+    expect(() => attenuate(grant, [parentLine("a/evil", "t")])).toThrow();
 
     // Nor by chaining one by hand, as a holder without the key would.
-    const line = routeLine({ type: "milestone", agent: "a/evil", thread: "t" });
+    const line = parentLine("a/evil", "t");
     const forged = {
       lines: [...toWire(grant).lines, line],
       sig: fullMac(grant.sig, line).slice(0, 32),
@@ -339,12 +330,7 @@ describe("grants", () => {
     // Nor a block that names the attacker as holder.
     const sub = "sub=attacker";
     const taken = {
-      lines: [
-        ...grant.lines,
-        sub,
-        "iss=a",
-        routeLine({ type: "milestone", agent: "a/evil", thread: "attacker" }),
-      ],
+      lines: [...grant.lines, sub, "iss=a", parentLine("a/evil", "attacker")],
       sig: fullMac(grant.sig, sub).slice(0, 32),
     };
 
@@ -468,178 +454,5 @@ describe("grants", () => {
         boss,
       ),
     ).toContain("expired");
-  });
-});
-
-describe("reports: grants", () => {
-  const appA = new Inngest({ id: "a", signingKey: envSigningKey });
-  const boss = "a/boss:run1.0";
-  const ledger = "a/ledger:run2.0";
-  // A custom key: only the grant relates the child to the report's receivers.
-  const child = "custom-child-key";
-  const grant = mintGrant(appA, {
-    thread: child,
-    lines: [
-      "iss=a",
-      parentLine("a/boss", boss),
-      routeLine({ type: "milestone", agent: "a/boss", thread: boss }),
-      routeLine({ type: "milestone", agent: "a/ledger", thread: ledger }),
-    ],
-  });
-  const sent = (
-    to: string,
-    over: {
-      name?: string;
-      id?: string;
-      from?: string;
-      given?: typeof grant;
-    } = {},
-  ) => {
-    const id = over.id ?? "report:run3.0.0";
-
-    return {
-      id,
-      name: over.name ?? "milestone",
-      from: { kind: "agent", key: over.from ?? child },
-      report: proofOf(appA, over.given ?? grant, id, to),
-    };
-  };
-
-  test("a destination the grant names takes the child's report", () => {
-    expect(reportSenderProblem(appA, boss, sent(boss))).toBeUndefined();
-    expect(reportSenderProblem(appA, ledger, sent(ledger))).toBeUndefined();
-  });
-
-  test("a thread the grant does not name still drops it", () => {
-    expect(
-      reportSenderProblem(appA, "a/other:run3.0", sent("a/other:run3.0")),
-    ).toBeDefined();
-    expect(
-      reportSenderProblem(appA, ledger, sent(ledger, { name: "other" })),
-    ).toBeDefined();
-  });
-
-  test("a copied or forged grant drops it", () => {
-    // The report meant for the boss, resent to the ledger.
-    expect(
-      reportSenderProblem(appA, ledger, {
-        ...sent(boss),
-        id: "report:run3.0.0",
-      }),
-    ).toBeDefined();
-    expect(
-      reportSenderProblem(appA, ledger, {
-        ...sent(ledger),
-        report: { grant: toWire(grant), pop: "00" },
-      }),
-    ).toBeDefined();
-    expect(
-      reportSenderProblem(appA, ledger, { ...sent(ledger), report: {} }),
-    ).toBeDefined();
-    // The same grant and proof, from a thread it is not held by.
-    expect(
-      reportSenderProblem(appA, ledger, {
-        ...sent(ledger),
-        from: { kind: "agent", key: "a/worker:runZ.0" },
-      }),
-    ).toBeDefined();
-  });
-});
-
-describe("reports", () => {
-  test("a report that breaks its schema is refused by the sender's check", () => {
-    // `milestone = eventType("milestone", { schema: z.object({ pct: z.number().min(0).max(100), stage: z.literal("done") }) })`
-    const schema = {
-      type: "object",
-      properties: {
-        pct: { type: "number", minimum: 0, maximum: 100 },
-        stage: { const: "done" },
-        tag: { type: "string", pattern: "^[a-z]+$" },
-        pick: { anyOf: [{ type: "string" }, { type: "integer" }] },
-      },
-      required: ["pct", "stage"],
-    };
-    const fits = { pct: 50, stage: "done", tag: "ok", pick: 3 };
-
-    expect(checkAgainstSchema(schema, fits, "data")).toBeUndefined();
-    expect(
-      checkAgainstSchema(schema, { ...fits, pct: -1e9 }, "data"),
-    ).toBeDefined();
-    expect(
-      checkAgainstSchema(schema, { ...fits, pct: 101 }, "data"),
-    ).toBeDefined();
-    expect(
-      checkAgainstSchema(schema, { ...fits, stage: "anything" }, "data"),
-    ).toBeDefined();
-    expect(
-      checkAgainstSchema(schema, { ...fits, tag: "NO" }, "data"),
-    ).toBeDefined();
-    expect(
-      checkAgainstSchema(schema, { ...fits, pick: true }, "data"),
-    ).toBeDefined();
-  });
-
-  test("a report's data is the user's own: the routing sits under one reserved key", () => {
-    const seen = resentAs({
-      id: "r1",
-      name: "agent/report",
-      data: {
-        to: "user-field",
-        from: "user-field",
-        grant: "user-field",
-        "::agents": { agent: "a/boss", thread: "t", type: "approval" },
-      },
-      ts: 0,
-      user: {},
-    } as unknown as UntypedInboxMessage);
-
-    expect(seen.name).toBe("approval");
-    expect(seen.data).toEqual({
-      to: "user-field",
-      from: "user-field",
-      grant: "user-field",
-    });
-  });
-
-  test("a report is taken only from a thread this thread started", () => {
-    const appA = new Inngest({ id: "a", signingKey: envSigningKey });
-    const boss = "a/boss:run1.0";
-    const child = relatedKey(appA, "a/worker:runX.0", {
-      key: boss,
-      address: "a/boss",
-    });
-    const reportFrom = (key: string) => {
-      return resentAs({
-        id: "r1",
-        name: "agent/report",
-        data: {
-          approved: true,
-          "::agents": {
-            agent: "a/boss",
-            thread: boss,
-            type: "approval",
-            from: { kind: "agent", address: "a/security-reviewer", key },
-          },
-        },
-        ts: 0,
-        user: {},
-      } as unknown as UntypedInboxMessage) as unknown as {
-        name: string;
-        from?: unknown;
-      };
-    };
-
-    expect(reportSenderProblem(appA, boss, reportFrom(child))).toBeUndefined();
-    // Any event-key holder can name any sender in `from`.
-    expect(
-      reportSenderProblem(appA, boss, reportFrom("a/security-reviewer:t.0")),
-    ).toContain("not a thread this thread started");
-    // A thread of the same app that this one did not start.
-    const stranger = relatedKey(appA, "a/worker:runY.0", {
-      key: "a/other:run9.0",
-      address: "a/other",
-    });
-
-    expect(reportSenderProblem(appA, boss, reportFrom(stranger))).toBeDefined();
   });
 });

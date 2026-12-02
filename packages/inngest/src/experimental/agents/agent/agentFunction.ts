@@ -50,17 +50,6 @@ import {
   type SenderData,
 } from "../inbox/events.ts";
 import { QuestionBook } from "../inbox/questionBook.ts";
-import {
-  codeReportTool,
-  handleAddressKey,
-  isReportMessage,
-  type ReportBook,
-  reportDataProblem,
-  reportSenderProblem,
-  reportsOf,
-  reportTool,
-  sendReport,
-} from "../inbox/reports.ts";
 import { senderFrom } from "../inbox/sender.ts";
 import type { Json } from "../json.ts";
 import {
@@ -500,7 +489,6 @@ export function createAgentFunction(
               woke: ThreadEntry;
               awaited: AwaitedMessage[];
               turns: number;
-              reports: Record<string, unknown>;
             }
           | undefined;
         let carriedPast = 0;
@@ -551,7 +539,6 @@ export function createAgentFunction(
               | {
                   woke?: number;
                   turns?: number;
-                  reports?: Record<string, unknown>;
                 }
               | undefined;
             const carriedFrom = carried?.woke;
@@ -573,7 +560,6 @@ export function createAgentFunction(
                 resume: {
                   woke: jobStart,
                   turns: carried?.turns ?? 0,
-                  reports: carried?.reports ?? {},
                   awaited: state.log
                     .filter((entry) => {
                       return (
@@ -737,8 +723,8 @@ export function createAgentFunction(
         let endsThread = false;
 
         // The grant a start carries, checked: a start that claims a starter
-        // but has no valid grant fails for good, so limits and report routes
-        // only come from a signed grant.
+        // but has no valid grant fails for good, so limits only come from
+        // a signed grant.
         const startGrant = startGrantOf(client, origin, threadKey);
 
         if (startGrant) {
@@ -869,19 +855,6 @@ export function createAgentFunction(
           const unwrapped = resentAs(raw);
           const started = entry === woke;
           const problem = await (async () => {
-            // A report is taken only from a thread this thread started: the
-            // `from` of an event is whatever its sender wrote, and the key's
-            // tag is what proves it. Anything else is dropped.
-            const senderProblem = reportSenderProblem(
-              client,
-              threadKey,
-              unwrapped,
-            );
-
-            if (senderProblem) {
-              return senderProblem;
-            }
-
             // A message that relies on its sender's grant carries a proof
             // made for this very message; a message from the thread that
             // started this one may renew this run's grant.
@@ -945,36 +918,10 @@ export function createAgentFunction(
             awaited.push({ id: raw.id, seq: entry.seq });
           }
 
-          const reported = isReportMessage(unwrapped);
+          const sender = (unwrapped.data as { from?: SenderData } | undefined)
+            ?.from;
 
-          if (reported) {
-            // A typed report narrows with `is()` only when its data fits.
-            const checkedIs = (unwrapped as { is: (types: unknown) => boolean })
-              .is;
-
-            Object.defineProperty(unwrapped, "is", {
-              value: (
-                types: { name: string } | readonly { name: string }[],
-              ) => {
-                return (Array.isArray(types) ? types : [types]).some(
-                  (type: { name: string }) => {
-                    return (
-                      checkedIs([type]) &&
-                      reportDataProblem(type, unwrapped.data) === undefined
-                    );
-                  },
-                );
-              },
-              enumerable: false,
-              configurable: true,
-            });
-          }
-
-          const sender = reported
-            ? (unwrapped as { from?: SenderData }).from
-            : (unwrapped.data as { from?: SenderData } | undefined)?.from;
-
-          if (sender && (reported || ownEvents.includes(unwrapped.name))) {
+          if (sender && ownEvents.includes(unwrapped.name)) {
             Object.assign(unwrapped, { from: senderFrom(client, sender) });
           }
 
@@ -1030,50 +977,10 @@ export function createAgentFunction(
           present,
         });
 
-        // What the run owes: the reports its start event carries, and which of
-        // them it has sent.
-        const reportSpec = reportsOf(
-          { name: origin.name, data: origin.data },
-          startGrant,
-        );
-        const reportBook: ReportBook | undefined = reportSpec && {
-          spec: reportSpec,
-          // A job an earlier run left mid-way has sent these already.
-          sent: new Set(Object.keys(resume?.reports ?? {})),
-          data: new Map(
-            Object.entries(resume?.reports ?? {}).filter(([, data]) => {
-              return data !== null;
-            }),
-          ),
-          note: writer.reportedNote,
-          ...(startGrant && {
-            proof: (id: string, target: string) => {
-              return proofOf(
-                client,
-                startGrant,
-                id,
-                target,
-                renewalOfExecution(instance),
-              );
-            },
-          }),
-        };
-
-        bridge.reports = reportBook;
-
-        // Code in a `runCode` can send the run's reports too.
-        if (reportBook) {
-          bridge.codeTools = {
-            ...bridge.codeTools,
-            report: codeReportTool(reportBook) as unknown as SandboxTool,
-          };
-        }
-
         // The loop reads this when it runs, inside the agent, whichever way
         // the app made it. What it remembers is the thread's: each run of the
         // loop is sent to the log as one entry, with how far the run has read.
         bridge.wiring = createLoopWiring({
-          reports: reportBook,
           config,
           inbox: inbox as unknown as Parameters<
             typeof createLoopWiring
@@ -1205,21 +1112,6 @@ export function createAgentFunction(
           loop: bodyOrDefault === undefined ? "default" : "handler",
           ...(starter && { starter }),
           ...(opener && { opener }),
-
-          reports: Object.entries(reportSpec ?? {}).map(([type, entry]) => {
-            return {
-              type,
-              required: entry.required === true,
-              ...(entry.schema !== undefined && { schema: entry.schema }),
-              to: [
-                ...new Set(
-                  entry.to.map((destination) => {
-                    return destination.agent;
-                  }),
-                ),
-              ],
-            };
-          }),
           ...(limits.limits.depth !== undefined && {
             depth: limits.limits.depth,
           }),
@@ -1235,10 +1127,7 @@ export function createAgentFunction(
           skills: runSkills,
           briefing: runBriefing,
           listenSources,
-          addedTools: {
-            ...sandboxTools(opened),
-            ...(reportBook && { report: reportTool(reportBook) }),
-          },
+          addedTools: sandboxTools(opened),
         });
 
         return runToItsEnd({
@@ -1255,7 +1144,6 @@ export function createAgentFunction(
               : undefined;
           },
           questions,
-          reports: reportBook,
           inputAsked: () => {
             return bridge.inputAsked;
           },
@@ -1278,35 +1166,8 @@ export function createAgentFunction(
               // Slot: thread. The handle to the run's own thread.
               thread: {
                 key: threadKey,
-                ...{ [handleAddressKey]: { agent: ref, thread: threadKey } },
                 end: () => {
                   endsThread = true;
-                },
-                report: async (
-                  type: { name: string; schema?: StandardSchemaV1 },
-                  reported: Record<string, unknown>,
-                ) => {
-                  if (!reportBook) {
-                    throw new Error(
-                      "This run was not started with reports, so it has none to send.",
-                    );
-                  }
-
-                  await sendReport(
-                    reportBook,
-                    type.name,
-                    reported,
-                    async (value) => {
-                      const checked =
-                        await type.schema?.["~standard"].validate(value);
-
-                      return checked?.issues
-                        ?.map((issue) => {
-                          return issue.message;
-                        })
-                        .join("; ");
-                    },
-                  );
                 },
                 listen: async (
                   event: string | { name: string },
@@ -1441,7 +1302,6 @@ export function createAgentFunction(
             return trigger.event === internalEvents.FunctionInvoked;
           }),
           ...(options?.thread !== undefined && { thread: options.thread }),
-          ...(options?.reports && { reports: options.reports }),
         },
         input,
       );

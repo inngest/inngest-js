@@ -51,15 +51,10 @@ export {
 } from "../inbox/events.ts";
 
 /**
- * What every name of the agent layer starts with. An app's own event, report
- * type or listen may not start with it.
+ * What every name of the agent layer starts with. An app's own event or listen
+ * may not start with it.
  */
 export const reservedEventPrefix = "agent/";
-
-/**
- * The one event every report travels as, with its type in the data.
- */
-export const reportWireEvent = "agent/report";
 
 /**
  * The name of the entry a run appends to its thread's log for each run of the
@@ -128,7 +123,6 @@ export type Starter = {
   via?: string;
   target?: string;
   thread?: string;
-  reports?: Record<string, { required?: boolean }>;
 };
 
 export type ThreadEndReason = "dismissed" | "ended" | "idle" | "parent";
@@ -219,12 +213,6 @@ export type ThreadAppendEnd = {
   open?: ThreadOpen;
 
   /**
-   * Every report type the run sent. The notes of them are not ordered
-   * against this append, so the run says it again here.
-   */
-  reported?: string[];
-
-  /**
    * Set by a run that found nothing to read: it is not the thread's last
    * run.
    */
@@ -242,11 +230,6 @@ export type ThreadAppendEnd = {
      * Model turns the job has used so far, over all its runs.
      */
     turns?: number;
-
-    /**
-     * The reports the job has sent so far, by type.
-     */
-    reports?: Record<string, unknown>;
   };
 };
 
@@ -263,11 +246,6 @@ export type ThreadAppendData = AgentRouting & {
    * Set on the last append of a run that completed: the run and its output.
    */
   end?: ThreadAppendEnd;
-
-  /**
-   * Report types a run just sent.
-   */
-  reported?: { run: string; types: string[] };
 
   /**
    * Tokens the run has used since it last said.
@@ -418,11 +396,6 @@ export type AppendMessage =
   | { kind: "sandboxes"; changes: Record<string, ThreadSandboxChange> }
 
   /**
-   * Report types the run just sent.
-   */
-  | { kind: "reported"; run: string; types: string[] }
-
-  /**
    * Tokens the run has used since it last said.
    */
   | { kind: "usage"; input: number; output: number }
@@ -471,9 +444,6 @@ const readers: {
       ? { kind: "sandboxes", changes: data.sandboxes }
       : undefined;
   },
-  reported: (data) => {
-    return data.reported ? { kind: "reported", ...data.reported } : undefined;
-  },
   usage: (data) => {
     return data.usage ? { kind: "usage", ...data.usage } : undefined;
   },
@@ -519,12 +489,11 @@ export const appendDataOf = (
     idle: of("idle"),
     turns: of("turns"),
     sandboxes: of("sandboxes"),
-    reported: of("reported"),
     usage: of("usage"),
     taken: of("taken"),
     end: of("end"),
   };
-  const { started, idle, turns, sandboxes, reported, usage, taken } = found;
+  const { started, idle, turns, sandboxes, usage, taken } = found;
 
   const end = ((): ThreadAppendEnd | undefined => {
     if (!found.end) {
@@ -545,9 +514,6 @@ export const appendDataOf = (
     ...(started && { children: started.children }),
     ...(idle && { idle: idle.ms }),
     ...(sandboxes && { sandboxes: sandboxes.changes }),
-    ...(reported && {
-      reported: { run: reported.run, types: reported.types },
-    }),
     ...(end && { end }),
   };
 };
@@ -931,13 +897,6 @@ export type ThreadState = {
    * What the thread keeps of the agent's sandboxes between runs, by name.
    */
   sandboxes?: Record<string, ThreadSandboxRecord>;
-
-  /**
-   * The report types a job's runs have sent, by run. Kept while a run ends
-   * with work still open, cleared when a run's ending is settled otherwise,
-   * and never added to for a run that is `last` or in `ended`.
-   */
-  reported?: Record<string, string[]>;
 
   /**
    * The thread that started this one, which hears that it is active and

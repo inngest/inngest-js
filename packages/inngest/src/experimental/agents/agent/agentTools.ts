@@ -39,7 +39,6 @@ import {
 import { startability } from "../discovery/functions.ts";
 import { checkAgainstSchema } from "../discovery/inputCheck.ts";
 import { answerQuestion } from "../inbox/answer.ts";
-import { type ReportSpec, reservedReportType } from "../inbox/reports.ts";
 import type { Json, JsonSchema } from "../json.ts";
 import { asksForInput, endsTurn } from "../loop/endsTurn.ts";
 import { reservedEventPrefix } from "../threads/contract.ts";
@@ -482,8 +481,7 @@ export const sandboxAgentTools = (
  * The agent tools sandbox code gets in a `runCode` the agent lists, with no
  * setup: `list_agents`, `start_agent`, `message_agent` and `stop_agent`.
  * They follow the agent's `discovery` as the model's do, and `false` gives
- * none. `reply` is the model's alone: code has no inbox. A run that owes reports also gives code `report`, whatever
- * its `discovery` (see `codeReportTool`).
+ * none. `reply` is the model's alone: code has no inbox.
  */
 export const codeAgentTools = (
   discovery: AgentDiscovery | undefined,

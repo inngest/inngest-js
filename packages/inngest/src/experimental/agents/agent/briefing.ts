@@ -9,7 +9,7 @@
  *   loop and the tools the model has, so it is the same, byte for byte, for
  *   every run of an agent with the same tools, and caches across runs.
  * - `<inngest-situation>`: this run. Who the agent is, who started the
- *   thread, where its final text goes, the reports it owes, how long the run
+ *   thread, where its final text goes, how long the run
  *   stays open, its limits, and what its tools say about themselves (the
  *   `context` of their descriptions).
  *
@@ -41,20 +41,6 @@ export const briefingVersion = 2;
 export type BriefingParty =
   | { kind: "agent"; address: string; thread?: string }
   | { kind: "function"; run: string };
-
-/**
- * EXPERIMENTAL: a report the run owes.
- */
-export interface BriefingReport {
-  type: string;
-  required: boolean;
-  schema?: JsonSchema;
-
-  /**
-   * The addresses of the agents it goes to.
-   */
-  to: string[];
-}
 
 /**
  * EXPERIMENTAL: what the briefing is made from. Every fact is known when the
@@ -90,11 +76,6 @@ export interface BriefingFacts {
    * the run's final text is then the sender's result.
    */
   opener?: BriefingParty & { start: boolean };
-
-  /**
-   * The reports the run owes.
-   */
-  reports: BriefingReport[];
 
   /**
    * Levels of agents still allowed below this one, when limited.
@@ -209,7 +190,7 @@ const runtimeLines = (facts: BriefingFacts): string[] => {
 
   if (has(facts, "start_agent") || has(facts, "message_agent")) {
     lines.push(
-      'Messages from other agents say where they come from: "Message from <agent> (thread <key>): ...", "Report "<type>" from <agent> (thread <key>): ...", "<agent> (thread <key>) finished: ...". A message from outside the agent team has no such line, or says it is from outside the agent team.',
+      'Messages from other agents say where they come from: "Message from <agent> (thread <key>): ...", "<agent> (thread <key>) finished: ...". A message from outside the agent team has no such line, or says it is from outside the agent team.',
     );
   }
 
@@ -257,21 +238,6 @@ const situationLines = (facts: BriefingFacts): string[] => {
         `${starter ? "This run was opened by a message from outside the agent team." : "Nothing in the agent team started this thread; its messages come from outside."} When you end a turn, your last text is saved in the thread and becomes the run's output.${toolsSayWhoReads ? "" : " Whether a person reads it is up to the app that sent the message."}`,
       );
     }
-  }
-
-  for (const report of facts.reports) {
-    const to =
-      report.to.length > 0
-        ? report.to.join(" and ")
-        : "no one (no destination was given)";
-    const data =
-      report.schema === undefined
-        ? ""
-        : `, with data ${shapeOf(report.schema)}`;
-
-    lines.push(
-      `You owe ${to} reports of type "${report.type}" (${report.required ? "required" : "optional"})${data}. Send one whenever you have something to report; you may send several.`,
-    );
   }
 
   if (starter?.kind === "agent") {

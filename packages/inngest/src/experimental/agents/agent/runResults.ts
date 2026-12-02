@@ -81,37 +81,6 @@ export class AgentTimeoutError extends NonRetriableError {
 }
 
 /**
- * Thrown by `report(type)` when the run ended without sending a report of
- * that type.
- */
-export class AgentReportMissingError extends NonRetriableError {
-  constructor(
-    /**
-     * The agent's address.
-     */
-    address: string,
-
-    /**
-     * The report's type name.
-     */
-    public readonly type: string,
-  ) {
-    super(`${address} finished without sending a "${type}" report.`);
-    this.name = "AgentReportMissingError";
-  }
-}
-
-/**
- * The data of a report of an event type: what its schema gives, when it has
- * one.
- */
-export type ReportDataOf<TEvent> = TEvent extends {
-  schema: StandardSchemaV1<unknown, infer TData>;
-}
-  ? TData
-  : Record<string, unknown>;
-
-/**
  * Options of `result()`.
  */
 export interface ResultOptions {

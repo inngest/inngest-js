@@ -95,10 +95,6 @@ type Sender =
   | { kind: "function"; id?: string; key?: string };
 
 // Who sent a message, as the model reads it.
-/**
- * How many times a model that stops while it owes a report is reminded.
- */
-const maxOwedReminders = 2;
 
 const whoOf = (from: Sender | undefined): string => {
   if (from?.kind === "function") {
@@ -127,14 +123,11 @@ const textOfJson = (value: unknown): string => {
  * - `agent/question`: the question, its id, who asked, and a pointer to the
  *   `reply` tool.
  * - `agent/finished`: which agent and thread finished, the outcome (or that
- *   it has not finished and what it waits for), then the output or the error, and the owed reports it never sent when the app has
- *   no KV store.
+ *   it has not finished and what it waits for), then the output or the error.
  * - `agent/thread.ended`: which agent and thread ended without being
  *   dismissed, and why.
  * - `agent/group.joined`: who joined the group and the thread key to reach it
  *   with.
- * - a report (an event of the type the starter asked for, such as
- *   `milestone`): `Report "<type>" from <address> (thread <key>): <data>`.
  * - `agent/answer`: the answer next to the question it answers (`questions`
  *   maps a question's id to its text); `refused` and `timed_out` read as a
  *   plain "no answer" line.
@@ -148,13 +141,7 @@ export const formatEvent = (
   questions?: ReadonlyMap<string, string>,
 ): string => {
   const data = (event.data ?? {}) as Record<string, unknown>;
-  // A report's data is its own, so its sender is beside it.
-  const report =
-    typeof (event as { report?: unknown }).report === "object" &&
-    (event as { report?: unknown }).report !== null;
-  const from = (report ? (event as { from?: unknown }).from : data.from) as
-    | Sender
-    | undefined;
+  const from = data.from as Sender | undefined;
   const where =
     from?.key === undefined ? "" : noticeWording.senderThread(from.key);
   const who = `${whoOf(from)}${where}`;
@@ -185,29 +172,15 @@ export const formatEvent = (
 
   if (event.name === agentFinished.name) {
     const { finished } = noticeWording;
-    const missing = Array.isArray(data.missing) ? data.missing : [];
-    const owed = missing.length > 0 ? finished.owed(missing) : "";
 
     if (data.outcome === "completed") {
-      // What a run reported is its result. What it said last is only that.
-      const reported = Array.isArray(data.reported) ? data.reported : [];
-      const sent = reported.length > 0 ? finished.sent(reported) : "";
-      const label =
-        reported.length > 0 ? finished.lastSaidLabel : finished.outputLabel;
-
       return data.output === undefined || data.output === ""
-        ? finished.completed(who, sent, owed)
-        : finished.completedWith(
-            who,
-            sent,
-            label,
-            textOfJson(data.output),
-            owed,
-          );
+        ? finished.completed(who)
+        : finished.completedWith(who, textOfJson(data.output));
     }
 
     if (data.outcome === "failed") {
-      return finished.failed(who, String(data.error), owed);
+      return finished.failed(who, String(data.error));
     }
 
     if (data.outcome === "needs_input") {
@@ -230,7 +203,7 @@ export const formatEvent = (
       return finished.waiting(who, why || finished.waitsForSomething, last);
     }
 
-    return finished.stopped(who, owed);
+    return finished.stopped(who);
   }
 
   if (event.name === threadWokeEntry) {
@@ -283,10 +256,6 @@ export const formatEvent = (
     }
 
     return answer.answered(about, whoOf(from), textOfJson(data.text));
-  }
-
-  if (report) {
-    return noticeWording.report(event.name, who, JSON.stringify(event.data));
   }
 
   return JSON.stringify({ event: event.name, data: event.data });
@@ -1039,12 +1008,6 @@ export interface AgentLoopWiring {
   };
 
   /**
-   * The report types the run still owes. A model that tries to finish while
-   * this is not empty is reminded and the loop continues.
-   */
-  owed?: () => string[] | Promise<string[]>;
-
-  /**
    * Whether a question already has a reply, so the model spends no turn on it.
    * Filled by the messaging work.
    */
@@ -1450,8 +1413,6 @@ const runLoop = async <TTools extends SandboxTools>(
   let steered = 0;
   // Replies with no tool call that were asked again.
   let noToolCallTurns = 0;
-  // Times the model was reminded of a report it owes.
-  let owedReminders = 0;
   // The summary of the conversation's start, once there is one.
   let compaction: AgentCompaction | undefined = stored?.compaction;
   const compactWith = compactionFor(options.compaction, model.contextWindow);
@@ -1726,28 +1687,6 @@ const runLoop = async <TTools extends SandboxTools>(
       );
     };
 
-    // A model that stops while a report is owed is reminded, up to a few
-    // times, and the loop goes on within `maxTurns` and the budget.
-    const remindOwed = async (): Promise<boolean> => {
-      const owed = (await wiring?.owed?.()) ?? [];
-
-      if (
-        owed.length === 0 ||
-        owedReminders >= maxOwedReminders ||
-        turn >= maxTurns
-      ) {
-        return false;
-      }
-
-      owedReminders += 1;
-      messages.push({
-        role: "user",
-        content: noticeWording.owedReminder(owed),
-      });
-
-      return true;
-    };
-
     // Each reply decides afresh whether the run ends on a question.
     const turnBridge = getAsyncCtxSync()?.execution?.agentBridge;
 
@@ -1773,10 +1712,6 @@ const runLoop = async <TTools extends SandboxTools>(
           content: "Use the tools: every reply must be a tool call.",
         });
         turn -= 1;
-        continue;
-      }
-
-      if (await remindOwed()) {
         continue;
       }
 
@@ -1815,10 +1750,6 @@ const runLoop = async <TTools extends SandboxTools>(
     });
 
     if (endedTurn) {
-      if (await remindOwed()) {
-        continue;
-      }
-
       // Read from the model's reply, which replays the same, so the run's
       // ending says what it asked however many times the run is entered.
       const asked = reply.toolCalls.find((call, index) => {

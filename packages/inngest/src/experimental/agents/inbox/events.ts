@@ -16,7 +16,6 @@ import {
 } from "../../../components/triggers/triggers.ts";
 import type { Renewal, WireGrant } from "../agent/grant.ts";
 import type { Json } from "../json.ts";
-import type { ReportSchemas } from "./reports.ts";
 
 /**
  * What a message carries under the reserved key `"::agents"` when it relies on
@@ -67,19 +66,11 @@ export type SenderData = (
   /**
    * On the message `start()` sends: the key of the thread it opens, and
    * whether the agent has an `invoke()` trigger, so `content` is that
-   * trigger's data and the run's event has its shape. The limits, report
-   * routes it passes down are in the signed grant, under
-   * `data["::agents"]`.
+   * trigger's data and the run's event has its shape. The limits it passes
+   * down are in the signed grant, under `data["::agents"]`.
    */
   thread?: string;
   typed?: boolean;
-
-  /**
-   * On the message `start()` sends: the reports the agent owes, by type, with
-   * the JSON Schema of each and whether it is owed. Where each goes is in the
-   * grant.
-   */
-  reports?: ReportSchemas;
 };
 
 /**
@@ -138,20 +129,6 @@ export type AgentFinishedData = AgentRouting & {
    * The agent and thread that finished.
    */
   from?: SenderData;
-
-  /**
-   * The names of the reports the run owed (`report.required()`) and finished
-   * without sending. An empty list means every owed report was sent. The
-   * starter's SDK sets it when the message reaches the starter's inbox: it
-   * subtracts the reports it took from that child from the ones it owed. It
-   * is not set when the child owed none.
-   */
-  missing?: string[];
-
-  /**
-   * The types of the reports the run sent.
-   */
-  reported?: string[];
 } & FinishedOutcome;
 
 /**
@@ -221,11 +198,6 @@ export type MessageOutcome =
   | {
       status: "completed";
       output?: Json;
-
-      /**
-       * The data of the last report of each type the run sent.
-       */
-      reports?: Record<string, Json>;
     }
   | { status: "failed"; error: string }
   | { status: "stopped" }

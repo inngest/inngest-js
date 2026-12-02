@@ -229,8 +229,7 @@ export const publicCardOf = (announced: AnnouncedCard): AgentCard => {
  * the parts a tool's description has (`does`, `use`, `avoid`), which render
  * into one paragraph the same way: "Does X. Use it when Y. Don't use it when
  * Z." A model choosing an agent in `list_agents` reads that paragraph. There
- * is no `returns`: what an agent gives back is described by its typed reports
- * and schemas.
+ * is no `returns`: what an agent gives back is its final result.
  *
  * @example
  * ```ts

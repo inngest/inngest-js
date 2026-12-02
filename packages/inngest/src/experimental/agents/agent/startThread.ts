@@ -5,8 +5,8 @@
  * returns at once. `result()` waits for the run that takes it, through an
  * inbox opened before the send.
  * The sender rides in `data.from` with the chain depth and the callee's
- * thread. What the callee may do (limits it inherits, report routes, who
- * started it) rides in one signed grant under `data["::agents"]`.
+ * thread. What the callee may do (limits it inherits, who started
+ * it) rides in one signed grant under `data["::agents"]`.
  */
 
 import { getAsyncCtxSync } from "../../../components/execution/als.ts";
@@ -14,13 +14,6 @@ import type { Inngest } from "../../../components/Inngest.ts";
 import { step } from "../../../components/InngestStepTools.ts";
 import type { Context } from "../../../types.ts";
 import type { SenderData } from "../inbox/events.ts";
-import {
-  type AgentReportLine,
-  type ReportSpec,
-  resolveReports,
-  routesOf,
-  schemasOf,
-} from "../inbox/reports.ts";
 import type { Json } from "../json.ts";
 import {
   type RunHandle,
@@ -36,7 +29,6 @@ import {
   parentLine,
   proofOf,
   restrictionLines,
-  routeLine,
   unattachedGrantSeconds,
 } from "./grant.ts";
 import { checkInvoke, childLimits, limitStateOf } from "./limits.ts";
@@ -97,18 +89,6 @@ export interface StartTarget {
    * The thread to start the run on. Default: a new thread with a generated key.
    */
   thread?: string;
-
-  /**
-   * The typed reports the agent is started to owe: event types, or
-   * `{ event, to, if, required }` lines; a spec already resolved (from
-   * `start_agent`) is passed as `resolved`.
-   */
-  reports?: readonly AgentReportLine[];
-
-  /**
-   * Reports already resolved into what travels in the start event.
-   */
-  resolved?: ReportSpec;
 }
 
 /**
@@ -124,14 +104,6 @@ export interface StartedThread<TOutput = unknown>
    * later `result()` keeps waiting for the same run.
    */
   result(options?: ResultOptions): Promise<TOutput>;
-
-  /**
-   * EXPERIMENTAL: waits for the run `start()` began and gives the data of the
-   * report of `type` it sent, typed by the event type's schema. It throws an
-   * `AgentReportMissingError` when the run ended without sending one. See
-   * `RunHandle.report`.
-   */
-  report: RunHandle<TOutput>["report"];
 }
 
 /**
@@ -141,10 +113,7 @@ export interface StartedThread<TOutput = unknown>
 export type StartedThreadPromise<TOutput = unknown> = Promise<
   StartedThread<TOutput>
 > &
-  Pick<
-    StartedThread<TOutput>,
-    "result" | "report" | "stop" | "message" | "ask"
-  >;
+  Pick<StartedThread<TOutput>, "result" | "stop" | "message" | "ask">;
 
 /**
  * Starts the agent.
@@ -184,16 +153,6 @@ export function startThread<TOutput>(
   const key =
     target.thread ??
     relatedKey(target.client, `${target.address}:${ctx.runId}.${n}`, starter);
-  const reports =
-    target.resolved ??
-    (target.reports && target.reports.length > 0
-      ? resolveReports(
-          target.reports,
-          sender.kind === "agent"
-            ? { agent: sender.address, thread: sender.key }
-            : undefined,
-        )
-      : undefined);
   const sessions = {
     agent_session: currentSessions(ctx).agent_session ?? (ctx.runId as string),
     agent_thread: key,
@@ -221,7 +180,6 @@ export function startThread<TOutput>(
         ...(starter.address !== ""
           ? [parentLine(starter.address, starter.key)]
           : []),
-        ...(reports ? routesOf(reports).map(routeLine) : []),
       ],
     });
 
@@ -236,8 +194,6 @@ export function startThread<TOutput>(
           thread: key,
           ...(target.typed && { typed: true }),
           ...(target.via && { via: target.via, target: target.address }),
-          ...(reports &&
-            Object.keys(reports).length > 0 && { reports: schemasOf(reports) }),
         },
         agents: (id) => {
           return proofOf(target.client, grant, id, key);
@@ -255,9 +211,6 @@ export function startThread<TOutput>(
     result(options) {
       return call.result(options);
     },
-    report(type, options) {
-      return call.report(type, options);
-    },
   };
   const started = Promise.all([call]).then(() => {
     return handle;
@@ -265,7 +218,6 @@ export function startThread<TOutput>(
 
   return Object.assign(started, {
     result: handle.result,
-    report: handle.report,
     stop: handle.stop,
     message: handle.message,
     ask: handle.ask,

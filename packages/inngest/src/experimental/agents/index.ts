@@ -29,7 +29,6 @@ export type {
   BriefingOption,
   BriefingParts,
   BriefingParty,
-  BriefingReport,
   BriefingSections,
 } from "./agent/briefing.ts";
 export { briefingFacts, renderBriefing } from "./agent/briefing.ts";
