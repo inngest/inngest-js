@@ -132,7 +132,11 @@ export type {
   SkillSources,
 } from "./skills/skills.ts";
 export { skills } from "./skills/skills.ts";
-export type { ThreadMessage } from "./threads/thread/channel.ts";
+export type {
+  ThreadMessage,
+  ThreadPart,
+  ThreadSender,
+} from "./threads/thread/channel.ts";
 export type { OpenedThread, OpenThreadOptions } from "./threads/thread/open.ts";
 export { openThread } from "./threads/thread/open.ts";
 export type { ThreadStreamEvent } from "./threads/thread/stream.ts";

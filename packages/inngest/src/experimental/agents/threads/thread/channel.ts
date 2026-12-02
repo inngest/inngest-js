@@ -18,15 +18,21 @@ export const threadChannel = (
 export const threadTopic = "thread";
 
 /**
- * What a reader of a thread's stream is given: the text so far of an entry
- * the agent is producing. `entry` is the id the entry has in the thread's
- * log once the thread keeps it, and `done` is set once the text is whole.
+ * A piece of what an agent said in one message: text, or a tool it ran.
  */
-export type ThreadStreamEvent = {
-  entry: string;
-  text: string;
-  done: boolean;
-};
+export type ThreadPart =
+  | { type: "text"; text: string }
+  | {
+      type: "tool";
+      id: string;
+      name: string;
+      status: "running" | "done" | "error";
+    };
+
+/**
+ * Who a message is from, when it is not simply the app's user.
+ */
+export type ThreadSender = { kind: "agent" | "function"; name: string };
 
 /**
  * A message of a thread as a UI shows it. An assistant message that is still
@@ -35,52 +41,134 @@ export type ThreadStreamEvent = {
 export type ThreadMessage = {
   id: string;
   role: "user" | "assistant";
-  text: string;
-  done: boolean;
-};
 
-export type ThreadStreamPart = {
-  entry: string;
-  attempt: number;
-  seq: number;
-  delta: string;
-  done?: boolean;
+  /**
+   * The message's text parts, with a blank line between them.
+   */
+  text: string;
+  parts: ThreadPart[];
+  done: boolean;
+  from?: ThreadSender;
 };
 
 /**
- * Turns a thread's parts into the text of its entries. A replayed part can
- * arrive twice or after a newer one, so an entry's text is its parts in
- * order, whichever order they came in. A retried step says the entry again
- * from the start.
+ * What a reader of a thread's stream is given: an entry the agent is
+ * producing, as far as it has got. `entry` is the id the entry has in the
+ * thread's log once the thread keeps it, and `done` is set once it is whole.
+ */
+export type ThreadStreamEvent = {
+  entry: string;
+  text: string;
+  parts: ThreadPart[];
+  done: boolean;
+};
+
+/**
+ * What is published on a thread's channel. A held one is a piece of an
+ * entry: `part` places it in the entry, as the model call it belongs to and
+ * its place in that call (0 is the call's text, then its tools in order).
+ * `{ changed: true }` is not held: it says the thread's log has changed.
+ */
+export type ThreadStreamPart = {
+  entry: string;
+  part: [turn: number, place: number];
+  attempt: number;
+  seq: number;
+  delta?: string;
+  tool?: { id: string; name: string; status: "running" | "done" | "error" };
+  done?: boolean;
+};
+
+export const threadChanged = { changed: true } as const;
+
+/**
+ * The text of a message's parts.
+ */
+export const textOfParts = (parts: ThreadPart[]): string => {
+  return parts
+    .flatMap((part) => (part.type === "text" && part.text ? [part.text] : []))
+    .join("\n\n");
+};
+
+type HeldPart = {
+  part: [number, number];
+  attempt: number;
+  chunks: string[];
+  tool?: { seq: number; value: NonNullable<ThreadStreamPart["tool"]> };
+};
+
+/**
+ * Turns what a thread publishes into its entries. A replayed piece can
+ * arrive twice or after a newer one, so a part is its pieces in order,
+ * whichever order they came in. A retried step says its part again from the
+ * start.
  */
 export const createThreadReader = () => {
   const entries = new Map<
     string,
-    { attempt: number; parts: string[]; done: boolean }
+    { parts: Map<string, HeldPart>; done: boolean }
   >();
 
   return {
     /**
-     * Takes a part and returns the entry it changed, if it changed one.
+     * Takes a piece and returns the entry it changed, if it changed one.
      */
-    add(part: ThreadStreamPart): ThreadStreamEvent | undefined {
-      let entry = entries.get(part.entry);
-
-      if (!entry || part.attempt > entry.attempt) {
-        entry = { attempt: part.attempt, parts: [], done: false };
-        entries.set(part.entry, entry);
-      }
-
-      if (part.attempt < entry.attempt || entry.parts[part.seq] !== undefined) {
+    add(piece: ThreadStreamPart): ThreadStreamEvent | undefined {
+      if (typeof piece?.entry !== "string" || !Array.isArray(piece.part)) {
         return undefined;
       }
 
-      entry.parts[part.seq] = part.delta;
-      entry.done ||= part.done === true;
+      let entry = entries.get(piece.entry);
+
+      if (!entry) {
+        entry = { parts: new Map(), done: false };
+        entries.set(piece.entry, entry);
+      }
+
+      const key = piece.part.join(".");
+      let held = entry.parts.get(key);
+
+      if (!held || piece.attempt > held.attempt) {
+        held = { part: piece.part, attempt: piece.attempt, chunks: [] };
+        entry.parts.set(key, held);
+      }
+
+      if (piece.attempt < held.attempt) {
+        return undefined;
+      }
+
+      if (piece.tool) {
+        if (held.tool && held.tool.seq >= piece.seq) {
+          return undefined;
+        }
+
+        held.tool = { seq: piece.seq, value: piece.tool };
+      } else {
+        if (held.chunks[piece.seq] !== undefined) {
+          return undefined;
+        }
+
+        held.chunks[piece.seq] = piece.delta ?? "";
+      }
+
+      entry.done ||= piece.done === true;
+
+      const parts = [...entry.parts.values()]
+        .sort((a, b) => a.part[0] - b.part[0] || a.part[1] - b.part[1])
+        .flatMap((part): ThreadPart[] => {
+          if (part.tool) {
+            return [{ type: "tool", ...part.tool.value }];
+          }
+
+          const text = part.chunks.join("");
+
+          return text ? [{ type: "text", text }] : [];
+        });
 
       return {
-        entry: part.entry,
-        text: entry.parts.join(""),
+        entry: piece.entry,
+        text: textOfParts(parts),
+        parts,
         done: entry.done,
       };
     },

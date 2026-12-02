@@ -30,6 +30,7 @@ export default defineConfig({
     "src/remix.ts",
     "src/experimental/agents/index.ts",
     "src/experimental/agents/ui.ts",
+    "src/experimental/agents/uiCore.ts",
     "src/experimental/durable-endpoints/index.ts",
     "src/experimental/durable-endpoints/client.ts",
     "src/sveltekit.ts",

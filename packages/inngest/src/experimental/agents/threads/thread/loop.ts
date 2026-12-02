@@ -17,7 +17,6 @@ import type { Inngest } from "../../../../components/Inngest.ts";
 import type { InngestFunction } from "../../../../components/InngestFunction.ts";
 import { createLoop } from "../../../../components/LoopFunction.ts";
 import { releaseHeld } from "../../../../components/realtime/release.ts";
-import { threadChannel, threadTopic } from "./channel.ts";
 import { internalEvents } from "../../../../helpers/consts.ts";
 import { UnreachableError } from "../../../../helpers/errors.ts";
 import {
@@ -31,6 +30,7 @@ import {
   threadPoke,
 } from "../contract.ts";
 import type { ThreadListen } from "../thread.ts";
+import { threadChanged, threadChannel, threadTopic } from "./channel.ts";
 import { type ReducerInput, stepIds, type ThreadSelf } from "./effects.ts";
 import { defaultIdleMs } from "./lifecycle.ts";
 import { reduce } from "./reduce.ts";
@@ -343,6 +343,19 @@ export const createThreadLoop = (
               );
             }
           }
+        }
+      }
+
+      // Whoever shows the thread reads it again. This is said before the
+      // loop commits, so a reader reads until the version it holds changes.
+      if (held !== state) {
+        try {
+          await client["inngestApi"].publish(
+            { channel: threadChannel(ref, self.key), topics: [threadTopic] },
+            threadChanged,
+          );
+        } catch {
+          // A reader that misses it reads the thread when it next opens it.
         }
       }
 

@@ -8,10 +8,18 @@
 import type { Inngest } from "../../../../components/Inngest.ts";
 import { getClientSubscriptionToken } from "../../../../components/realtime/subscribe/index.ts";
 import type { Realtime } from "../../../../components/realtime/types.ts";
+import type { SenderData } from "../../inbox/events.ts";
 import { agentMessage } from "../../inbox/events.ts";
 import { threadTurnEntry } from "../contract.ts";
-import { type ThreadMessage, threadChannel, threadTopic } from "./channel.ts";
-import { pullThread } from "./loop.ts";
+import {
+  type ThreadMessage,
+  type ThreadPart,
+  type ThreadSender,
+  textOfParts,
+  threadChannel,
+  threadTopic,
+} from "./channel.ts";
+import { pullThreadPast } from "./loop.ts";
 
 /**
  * A thread as a UI needs it: what it holds, and how to hear what comes next.
@@ -19,13 +27,30 @@ import { pullThread } from "./loop.ts";
 export type OpenedThread = {
   thread: string;
   messages: ThreadMessage[];
+
+  /**
+   * Changes whenever the thread does.
+   */
+  version: string;
+
   /**
    * What a browser follows the thread with. It only reads this thread.
    */
   token: Realtime.Subscribe.ClientToken & { channel: string };
 };
 
-// The provider's own blocks: text is whatever says it is text.
+const senderOf = (from: SenderData | undefined): ThreadSender | undefined => {
+  if (from?.kind === "agent") {
+    return { kind: "agent", name: from.address };
+  }
+
+  return from?.kind === "function"
+    ? { kind: "function", name: from.id }
+    : undefined;
+};
+
+// For a turn saved without its parts. The provider's own blocks: text is
+// whatever says it is text.
 const textOf = (content: unknown): string => {
   if (typeof content === "string") {
     return content;
@@ -134,8 +159,8 @@ export const openThread = async (
     });
   }
 
-  const [state, token] = await Promise.all([
-    pullThread(client, agent, thread),
+  const [pulled, token] = await Promise.all([
+    pullThreadPast(client, agent, thread),
     getClientSubscriptionToken(client, {
       channel: threadChannel(ref, thread),
       topics: [threadTopic],
@@ -144,29 +169,43 @@ export const openThread = async (
 
   const messages: ThreadMessage[] = [];
 
-  for (const entry of state.log) {
+  for (const entry of pulled.state?.log ?? []) {
     if (entry.name === agentMessage.name) {
-      const { content } = entry.data as { content?: unknown };
+      const { content, from } = entry.data as {
+        content?: unknown;
+        from?: SenderData;
+      };
+      const text = textOf(content);
+      const sender = senderOf(from);
 
       messages.push({
         id: `in:${entry.seq}`,
         role: "user",
-        text: textOf(content),
+        text,
+        parts: text ? [{ type: "text", text }] : [],
         done: true,
+        ...(sender && { from: sender }),
       });
     } else if (entry.own && entry.name === threadTurnEntry) {
       const turn = entry.data as {
         messages?: { role: string; content: unknown }[];
+        parts?: ThreadPart[];
       };
+      const parts =
+        turn.parts ??
+        (turn.messages ?? []).flatMap(({ role, content }): ThreadPart[] => {
+          const text = role === "assistant" ? textOf(content) : "";
+
+          return text ? [{ type: "text", text }] : [];
+        });
 
       messages.push({
         id: entry.id ?? `own:${entry.seq}`,
         role: "assistant",
-        text: (turn.messages ?? [])
-          .filter(({ role }) => role === "assistant")
-          .map(({ content }) => textOf(content))
-          .join(""),
+        text: textOfParts(parts),
+        parts,
         done: true,
+        from: { kind: "agent", name: ref },
       });
     }
   }
@@ -174,6 +213,7 @@ export const openThread = async (
   return {
     thread: threadIdOf(agent, thread),
     messages,
+    version: pulled.version,
     token: { ...token, channel: threadChannel(ref, thread) },
   };
 };

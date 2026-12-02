@@ -25,9 +25,9 @@ type Part = ThreadStreamPart;
 const batchMs = 100;
 
 /**
- * Publishes a run's parts on its thread's channel, a batch at a time. A batch
- * that cannot be sent is dropped: the stream is a view of work in flight, and
- * the run's result reaches the thread without it.
+ * Publishes a run's parts on its thread's channel, text a batch at a time. A
+ * piece that cannot be sent is dropped: the stream is a view of work in
+ * flight, and the run's result reaches the thread without it.
  */
 export const createStreamWriter = (options: {
   client: Inngest.Any;
@@ -40,32 +40,30 @@ export const createStreamWriter = (options: {
   entry: () => string;
 }) => {
   const { client, channel, attempt } = options;
-  let seq = 0;
+  // A part's pieces are numbered from 0 by whoever writes the part, so a
+  // request that writes it again numbers them the same.
+  const seqs = new Map<string, number>();
   let held: Part | undefined;
+  let last: Part["part"] = [0, 0];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let sending: Promise<void> = Promise.resolve();
 
-  const send = (done: boolean) => {
-    clearTimeout(timer);
-    timer = undefined;
+  const next = (entry: string, part: Part["part"]) => {
+    const key = `${entry}/${part.join(".")}`;
+    const seq = seqs.get(key) ?? 0;
 
-    const part =
-      held ??
-      (done
-        ? { entry: options.entry(), attempt, seq: seq++, delta: "" }
-        : undefined);
-    held = undefined;
+    seqs.set(key, seq + 1);
 
-    if (!part) {
-      return sending;
-    }
+    return seq;
+  };
 
-    // One after another, so what is held of an entry is in order.
+  // One after another, so what is held of an entry is in order.
+  const publish = (piece: Part) => {
     sending = sending.then(async () => {
       try {
         await client["inngestApi"].publish(
-          { channel, topics: [threadTopic], hold: part.entry },
-          done ? { ...part, done } : part,
+          { channel, topics: [threadTopic], hold: piece.entry },
+          piece,
         );
       } catch {
         // Dropped: see above.
@@ -75,18 +73,46 @@ export const createStreamWriter = (options: {
     return sending;
   };
 
+  const send = (done: boolean) => {
+    clearTimeout(timer);
+    timer = undefined;
+
+    const piece =
+      held ??
+      (done
+        ? {
+            entry: options.entry(),
+            part: last,
+            attempt,
+            seq: next(options.entry(), last),
+            delta: "",
+          }
+        : undefined);
+    held = undefined;
+
+    return piece ? publish(done ? { ...piece, done } : piece) : sending;
+  };
+
   return {
-    emit(part: AgentStreamPart) {
+    emit(part: AgentStreamPart, turn: number) {
       const entry = options.entry();
 
-      if (held && held.entry !== entry) {
+      if (held && (held.entry !== entry || held.part[0] !== turn)) {
         void send(false);
       }
+
+      last = [turn, 0];
 
       if (held) {
         held.delta += part.delta;
       } else {
-        held = { entry, attempt, seq: seq++, delta: part.delta };
+        held = {
+          entry,
+          part: last,
+          attempt,
+          seq: next(entry, last),
+          delta: part.delta,
+        };
       }
 
       timer ??= setTimeout(() => {
@@ -95,6 +121,18 @@ export const createStreamWriter = (options: {
     },
     flush(done: boolean) {
       return send(done);
+    },
+    tool(
+      turn: number,
+      index: number,
+      tool: NonNullable<Part["tool"]>,
+    ): Promise<void> {
+      const entry = options.entry();
+      const part: Part["part"] = [turn, index + 1];
+
+      void send(false);
+
+      return publish({ entry, part, attempt, seq: next(entry, part), tool });
     },
   };
 };
