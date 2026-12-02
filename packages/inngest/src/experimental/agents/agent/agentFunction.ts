@@ -1120,7 +1120,7 @@ export function createAgentFunction(
                       address: opening.address,
                       thread: opening.key,
                     }
-                  : { kind: "function" as const, run: opening.id }),
+                  : { kind: "function" as const, run: opening.key }),
                 start: opening.thread !== undefined,
               };
         const runBriefing: RunBriefingFacts = {
