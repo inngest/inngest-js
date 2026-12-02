@@ -264,6 +264,14 @@ export function prepareConnectionConfig(
               systemTraceCtx: msg.systemTraceCtx,
               userTraceCtx: msg.userTraceCtx,
               runId: msg.runId,
+              // connect has no response headers of its own: the ones the
+              // executor reads beyond the fields above travel here.
+              headers: headers[headerKeys.RealtimeRelease]
+                ? {
+                    [headerKeys.RealtimeRelease]:
+                      headers[headerKeys.RealtimeRelease],
+                  }
+                : {},
             });
           },
           url() {
