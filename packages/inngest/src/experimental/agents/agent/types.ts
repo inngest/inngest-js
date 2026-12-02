@@ -266,7 +266,7 @@ export interface AgentFunctionConfig<
 
   /**
    * The model the agent's loop calls: an adapter such as
-   * `anthropic({ model })`, or a function of `{ event, thread }` returning one,
+   * `anthropic({ client, model })`, or a function of `{ event, thread }` returning one,
    * read once at the start of each run. A function of the model's own shape
    * (`(request) => response`) is a model, not a run field, only when wrapped
    * with `agentModel()`. With a `model` and no handler, the agent runs one the

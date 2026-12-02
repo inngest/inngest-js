@@ -696,7 +696,7 @@ export interface AgentLoopOptions<TTools extends SandboxTools = SandboxTools> {
   id?: string;
 
   /**
-   * Calls your model once per turn: `anthropic({ model })` or any function of
+   * Calls your model once per turn: `anthropic({ client, model })` or any function of
    * the model's shape.
    */
   model: AgentModel;
@@ -1840,10 +1840,11 @@ export const buildHandlerLoop = <TTools extends SandboxTools>(
  *
  * @example
  * ```ts
+ * import Anthropic from "@anthropic-ai/sdk";
  * import { agent, anthropic } from "inngest/experimental/agents";
  *
  * const loop = agent.loop({
- *   model: anthropic({ model: "claude-sonnet-5-5" }),
+ *   model: anthropic({ client: new Anthropic(), model: "claude-sonnet-5-5" }),
  *   tools: sandbox.tools.defaults,
  * });
  * const { text } = await loop("Fix the failing test");

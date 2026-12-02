@@ -394,7 +394,6 @@
     "ws": "^8.20.0"
   },
   "peerDependencies": {
-    "@anthropic-ai/sdk": ">=0.60.0",
     "@sveltejs/kit": ">=1.27.3",
     "@vercel/node": ">=2.15.9",
     "aws-lambda": ">=1.0.7",
@@ -409,9 +408,6 @@
     "zod": "^3.25.0 || ^4.0.0"
   },
   "peerDependenciesMeta": {
-    "@anthropic-ai/sdk": {
-      "optional": true
-    },
     "@sveltejs/kit": {
       "optional": true
     },

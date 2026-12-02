@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import Anthropic from "@anthropic-ai/sdk";
 import {
-  type AnthropicClient,
+  type AnthropicClientShape,
   type AnthropicReply,
   anthropic,
   anthropicPrices,
@@ -55,7 +55,7 @@ const main = async () => {
   // The raw replies, for the fixture.
   const raw: AnthropicReply[] = [];
   const sdk = new Anthropic({ maxRetries: 0 });
-  const recording: AnthropicClient = {
+  const recording: AnthropicClientShape = {
     messages: {
       create: async (body, options) => {
         const answer = await sdk.messages.create(body, options);

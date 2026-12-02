@@ -9,7 +9,7 @@ import { z } from "zod/v4";
 import { NonRetriableError } from "../../../components/NonRetriableError.ts";
 import { RetryAfterError } from "../../../components/RetryAfterError.ts";
 import {
-  type AnthropicClient,
+  type AnthropicClientShape,
   type AnthropicOptions,
   type AnthropicReply,
   anthropic,
@@ -37,7 +37,7 @@ type Body = Record<string, any>;
 const fakeClient = (
   replies: (AnthropicReply | Error)[] = [reply()],
 ): {
-  client: AnthropicClient;
+  client: AnthropicClientShape;
   bodies: Body[];
   streamed: number;
 } => {
@@ -90,7 +90,7 @@ const request = (over: Partial<AgentModelRequest> = {}): AgentModelRequest => {
 
 const make = (
   fake: ReturnType<typeof fakeClient>,
-  options: Partial<AnthropicOptions> = {},
+  options: Partial<Omit<AnthropicOptions, "client">> = {},
 ) => {
   return anthropic({
     model: "claude-sonnet-5-5",

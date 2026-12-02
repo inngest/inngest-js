@@ -7,8 +7,8 @@
  * retryable and final, and tool calls both ways. Any other provider keeps
  * implementing `AgentModel` itself.
  *
- * It depends on no package: pass your `@anthropic-ai/sdk` client, or leave it
- * out and the adapter imports the SDK the first time it is called.
+ * It depends on no package: pass your `@anthropic-ai/sdk` client, and the
+ * options are typed from that client's own `messages.create`.
  */
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { NonRetriableError } from "../../../components/NonRetriableError.ts";
@@ -73,38 +73,88 @@ export interface AnthropicReply {
 
 /**
  * The part of an `@anthropic-ai/sdk` client the adapter calls, so any client
- * of the SDK (or a fake in a test) fits.
+ * of the SDK (or a fake in a test) fits. The adapter reads the rest of its types
+ * from the client you pass.
  */
-export interface AnthropicClient {
+export interface AnthropicClientShape {
   messages: {
-    // Deliberate unknown: the SDK types its own params, and method syntax
-    // keeps the parameter bivariant, so a client that takes the SDK's params
-    // fits.
-    create(params: unknown, options?: unknown): Promise<AnthropicReply>;
+    // Deliberate any: method syntax keeps the parameter bivariant, so a
+    // client that takes the SDK's own params fits.
+    // biome-ignore lint/suspicious/noExplicitAny: matched against any client's params
+    create(params: any, options?: any): PromiseLike<AnthropicReply>;
     stream?(
-      params: unknown,
-      options?: unknown,
-    ): { finalMessage(): Promise<AnthropicReply> };
+      // biome-ignore lint/suspicious/noExplicitAny: matched against any client's params
+      params: any,
+      // biome-ignore lint/suspicious/noExplicitAny: matched against any client's params
+      options?: any,
+    ): { finalMessage(): PromiseLike<AnthropicReply> };
   };
 }
 
 /**
- * Options of `anthropic()`.
+ * The params of the client's `messages.create`. An overloaded `create` (the
+ * SDK's) resolves to its last overload, the one that takes the base params.
  */
-export interface AnthropicOptions {
+export type AnthropicParams<C extends AnthropicClientShape> =
+  C["messages"]["create"] extends (params: infer P, ...rest: never[]) => unknown
+    ? P
+    : unknown;
+
+type Loose<P> = unknown extends P ? true : false;
+
+/**
+ * The type of field `K` of the request params `P`, or `Fallback` when `P` is
+ * unknown (a fake client) or has no such field (an older SDK).
+ */
+type Field<P, K extends string, Fallback> = [P] extends [never]
+  ? Fallback
+  : Loose<P> extends true
+    ? Fallback
+    : P extends { [Q in K]?: infer V }
+      ? [Exclude<V, undefined | null>] extends [never]
+        ? Fallback
+        : Exclude<V, undefined | null>
+      : Fallback;
+
+type SystemBlock<P> = Field<P, "system", never> extends infer S
+  ? S extends readonly (infer B)[]
+    ? B
+    : never
+  : never;
+
+type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+
+type EffortOf<P> = Field<
+  Field<P, "output_config", { effort?: Effort }>,
+  "effort",
+  Effort
+>;
+
+type TtlOf<P> = Field<
+  Field<SystemBlock<P>, "cache_control", { ttl?: "5m" | "1h" }>,
+  "ttl",
+  "5m" | "1h"
+>;
+
+/**
+ * Options of `anthropic()`. Where an option is a request field, its type is
+ * the one your client's `messages.create` takes, so `model` and `effort` follow
+ * your SDK version.
+ */
+export interface AnthropicOptions<
+  C extends AnthropicClientShape = AnthropicClientShape,
+> {
   /**
    * The model, such as `"claude-sonnet-5-5"`. It is also the name the call is
    * priced under, so use an ID that `anthropicPrices`
    * names.
    */
-  model: string;
+  model: Field<AnthropicParams<C>, "model", string>;
 
   /**
-   * Your `@anthropic-ai/sdk` client. Default: the adapter makes one (reading
-   * `ANTHROPIC_API_KEY`) the first time it is called, which needs the SDK
-   * installed.
+   * Your `@anthropic-ai/sdk` client, such as `new Anthropic()`.
    */
-  client?: AnthropicClient;
+  client: C;
 
   /**
    * The model's context size in tokens, which a loop that remembers uses to
@@ -113,34 +163,24 @@ export interface AnthropicOptions {
   contextWindow?: number;
 
   /**
-   * The API key of the client the adapter makes. Ignored with `client`.
-   */
-  apiKey?: string;
-
-  /**
-   * The base URL of the client the adapter makes. Ignored with `client`.
-   */
-  baseURL?: string;
-
-  /**
    * The most tokens one reply may have, thinking included. Default 16000. A
    * reply cut off in the middle of a tool call fails the step for good, since
    * a retry would be cut off again: raise this if it happens.
    */
-  maxTokens?: number;
+  maxTokens?: Field<AnthropicParams<C>, "max_tokens", number>;
 
   /**
    * How much the model thinks, sent as `output_config.effort`. Default: the
    * model's own.
    */
-  effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  effort?: EffortOf<AnthropicParams<C>>;
 
   /**
    * The `thinking` request field, such as `{ type: "adaptive", display:
    * "summarized" }`. Default: not sent, which is the model's own default.
    * Thinking blocks and their signatures stay in the history untouched.
    */
-  thinking?: Record<string, unknown>;
+  thinking?: Field<AnthropicParams<C>, "thinking", Record<string, unknown>>;
 
   /**
    * Prompt caching. A breakpoint goes on the system prompt (which caches the
@@ -156,7 +196,7 @@ export interface AnthropicOptions {
    * reads the cached prefix of the one before. Set `compaction` on
    * `agent.loop()` to summarise only near the context limit.
    */
-  cache?: false | { ttl?: "5m" | "1h" };
+  cache?: false | { ttl?: TtlOf<AnthropicParams<C>> };
 
   /**
    * Text added to the last user message after the cache breakpoint, for what
@@ -176,15 +216,13 @@ export interface AnthropicOptions {
   stream?: boolean;
 
   /**
-   * Milliseconds before a call times out. Default: 300000 on the client the
-   * adapter makes, the client's own with `client`.
+   * Milliseconds before a call times out. Default: the client's own.
    */
   timeout?: number;
 
   /**
    * Retries inside the SDK before the step fails and Inngest retries it.
-   * Default: 0 on the client the adapter makes, so every attempt is a step
-   * attempt you can see; the client's own with `client`.
+   * Default: the client's own.
    */
   maxRetries?: number;
 
@@ -192,7 +230,9 @@ export interface AnthropicOptions {
    * More fields for the request body, such as `metadata` or
    * `stop_sequences`. They are applied last.
    */
-  params?: Record<string, unknown>;
+  params?: Loose<AnthropicParams<C>> extends true
+    ? Record<string, unknown>
+    : Partial<AnthropicParams<C>>;
 }
 
 /**
@@ -202,9 +242,11 @@ export interface AnthropicOptions {
  * per model, and thinking and the cache lifetime are part of the prefix), so a
  * call that overrides them does not read what the loop's other calls wrote.
  */
-export type AnthropicOverrides = Partial<
+export type AnthropicOverrides<
+  C extends AnthropicClientShape = AnthropicClientShape,
+> = Partial<
   Pick<
-    AnthropicOptions,
+    AnthropicOptions<C>,
     | "model"
     | "maxTokens"
     | "contextWindow"
@@ -296,7 +338,9 @@ export type AnthropicOutputResponse<TOutput extends StandardSchemaV1> =
  * The model `anthropic()` returns. Hand it to `agent.loop({ model })` as it is,
  * or call it inside a `step.run` for a single reply.
  */
-export interface AnthropicModel extends ModelValue {
+export interface AnthropicModel<
+  C extends AnthropicClientShape = AnthropicClientShape,
+> extends ModelValue {
   /**
    * One reply with a structured `output`.
    */
@@ -315,7 +359,7 @@ export interface AnthropicModel extends ModelValue {
    * option (`params` merges into it), and `undefined` clears one.
    * @param overrides The options to change.
    */
-  with(overrides: AnthropicOverrides): AnthropicModel;
+  with(overrides: AnthropicOverrides<C>): AnthropicModel<C>;
 
   /**
    * The model's context size in tokens.
@@ -772,50 +816,16 @@ const costOf = (
     : {};
 };
 
-type SdkConstructor = new (options: Record<string, unknown>) => AnthropicClient;
-
-const importClient = async (
-  options: AnthropicOptions,
-): Promise<AnthropicClient> => {
-  const name = "@anthropic-ai/sdk";
-  let mod: { default?: SdkConstructor; Anthropic?: SdkConstructor };
-
-  try {
-    mod = await import(name);
-  } catch (cause) {
-    throw new NonRetriableError(
-      `anthropic() could not import @anthropic-ai/sdk (${cause instanceof Error ? cause.message : String(cause)}): install it, or pass your client as \`client\`, which a bundled app must do`,
-      { cause },
-    );
-  }
-
-  const Anthropic = mod.default ?? mod.Anthropic;
-
-  if (!Anthropic) {
-    throw new NonRetriableError(
-      "@anthropic-ai/sdk has no client class to construct: pass your client as `client`",
-    );
-  }
-
-  return new Anthropic({
-    timeout: options.timeout ?? 300_000,
-    maxRetries: options.maxRetries ?? 0,
-    ...(options.apiKey && { apiKey: options.apiKey }),
-    ...(options.baseURL && { baseURL: options.baseURL }),
-  });
-};
-
 /**
  * EXPERIMENTAL: A model for the Anthropic Messages API, with three uses:
  *
- * 1. The loop's model: `model: anthropic({ model })` on an agent or in
+ * 1. The loop's model: `model: anthropic({ client, model })` on an agent or in
  *    `agent.loop()`. The loop runs it inside one step per call.
  * 2. A one-shot call: `claude({ prompt, output })` inside a plain `step.run`
  *    makes a single reply, with `output` (a schema) for a typed one. It is not
  *    a step by itself. It never uses `step.ai`.
  * 3. A variant: `claude.with({ effort, maxTokens, ... })` is the same model
- *    with other options for one loop or one call. `client`, `apiKey` and
- *    `baseURL` cannot change.
+ *    with other options for one loop or one call. `client` cannot change.
  *
  * It reports each call's cost from a built-in price table.
  *
@@ -829,8 +839,7 @@ const importClient = async (
  * - Parallel tool calls come back as `toolCalls`, and the loop's tool results
  *   go back as one user message of `tool_result` blocks.
  *
- * A bundled app (webpack, Next) can't import the SDK when `client` is left
- * out: pass `client`. A conversation with tool calls in its history needs
+ * A conversation with tool calls in its history needs
  * `tools` in each request, so a tool-less loop can't continue one.
  *
  * Keep the loop's `system` string stable: it starts the cached prefix, so a
@@ -854,8 +863,8 @@ const importClient = async (
  * import { agent, anthropic } from "inngest/experimental/agents";
  *
  * const claude = anthropic({
- *   model: "claude-sonnet-5-5",
  *   client: new Anthropic(),
+ *   model: "claude-sonnet-5-5",
  *   cache: { ttl: "1h" },
  * });
  *
@@ -874,11 +883,15 @@ const importClient = async (
  * });
  * ```
  */
-export const anthropic = (options: AnthropicOptions): AnthropicModel => {
-  // Shared by every `with()` of this adapter, so the SDK is imported once.
-  const shared: { client?: AnthropicClient } = { client: options.client };
+export const anthropic = <const C extends AnthropicClientShape>(
+  options: AnthropicOptions<C>,
+): AnthropicModel<C> => {
+  // The internals build the request as a plain object, so they see the
+  // fallback types.
+  const base = options as unknown as AnthropicOptions;
+  const client: AnthropicClientShape = options.client;
 
-  const make = (current: AnthropicOptions): AnthropicModel => {
+  const make = (current: AnthropicOptions): AnthropicModel<C> => {
     const requestOptions = {
       ...(current.timeout !== undefined && { timeout: current.timeout }),
       ...(current.maxRetries !== undefined && {
@@ -892,22 +905,20 @@ export const anthropic = (options: AnthropicOptions): AnthropicModel => {
       let reply: AnthropicReply;
 
       try {
-        shared.client ??= await importClient(options);
-
         const body = buildBody(current, given);
 
         if (streaming) {
-          if (!shared.client.messages.stream) {
+          if (!client.messages.stream) {
             throw new NonRetriableError(
               "anthropic() needs a client with messages.stream for this maxTokens",
             );
           }
 
-          reply = await shared.client.messages
+          reply = await client.messages
             .stream(body, requestOptions)
             .finalMessage();
         } else {
-          reply = await shared.client.messages.create(body, requestOptions);
+          reply = await client.messages.create(body, requestOptions);
         }
       } catch (error) {
         throw sortModelError(error);
@@ -955,19 +966,19 @@ export const anthropic = (options: AnthropicOptions): AnthropicModel => {
     return Object.assign(agentModel(call as unknown as AgentModel), {
       contextWindow: current.contextWindow ?? defaultContextWindow,
       placesBriefing: true as const,
-      with: (overrides: AnthropicOverrides) => {
+      with: (overrides: AnthropicOverrides<C>) => {
         return make({
           ...current,
-          ...overrides,
-          model: overrides.model ?? current.model,
+          ...(overrides as AnthropicOverrides),
+          model: (overrides.model as string | undefined) ?? current.model,
           params:
             "params" in overrides && overrides.params === undefined
               ? undefined
               : { ...current.params, ...overrides.params },
         });
       },
-    }) as AnthropicModel;
+    }) as AnthropicModel<C>;
   };
 
-  return make(options);
+  return make(base);
 };

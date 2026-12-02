@@ -52,11 +52,12 @@ export type { StartedThread } from "./agent/startThread.ts";
 export type { Json, JsonSchema } from "./json.ts";
 export type {
   AnthropicCall,
-  AnthropicClient,
+  AnthropicClientShape,
   AnthropicModel,
   AnthropicOptions,
   AnthropicOutputResponse,
   AnthropicOverrides,
+  AnthropicParams,
   AnthropicReply,
 } from "./loop/anthropic.ts";
 export { anthropic, anthropicPrices } from "./loop/anthropic.ts";
