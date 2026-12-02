@@ -993,14 +993,17 @@ export function createAgentFunction(
           limits,
           questions,
           ...(startMessage.id && { triggerId: startMessage.id }),
-          stream: createStreamWriter({
-            client,
-            channel: threadChannel(`${client.id}/${config.id}`, threadKey),
-            attempt: ctx.attempt,
-            entry: () => {
-              return `${runId}:${keptTurns}`;
-            },
-          }),
+          stream: {
+            ...createStreamWriter({
+              client,
+              channel: threadChannel(`${client.id}/${config.id}`, threadKey),
+              attempt: ctx.attempt,
+              entry: () => {
+                return `${runId}:${keptTurns}`;
+              },
+            }),
+            toolData: config.showToolData === true,
+          },
           history: {
             read: () => {
               return remembered;

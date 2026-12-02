@@ -46,7 +46,7 @@ import {
   threadLapsedEntry,
   threadWokeEntry,
 } from "../threads/contract.ts";
-import type { ThreadPart } from "../threads/thread/channel.ts";
+import type { ThreadPart, ThreadToolPart } from "../threads/thread/channel.ts";
 import {
   type AgentCompaction,
   type AgentCompactionOptions,
@@ -1006,11 +1006,12 @@ export interface AgentLoopWiring {
   stream?: {
     emit: (part: AgentStreamPart, turn: number) => void;
     flush: (done: boolean) => Promise<void>;
-    tool: (
-      turn: number,
-      index: number,
-      tool: { id: string; name: string; status: "running" | "done" | "error" },
-    ) => Promise<void>;
+    tool: (turn: number, index: number, tool: ThreadToolPart) => Promise<void>;
+
+    /**
+     * Whether a tool part says what the tool was called with and returned.
+     */
+    toolData?: boolean;
   };
 
   /**
@@ -1780,11 +1781,12 @@ const runLoop = async <TTools extends SandboxTools>(
     let done: { result: AgentToolResult; run: AgentToolRun<TTools> }[];
 
     await Promise.all(
-      reply.toolCalls.map(({ id: callId, name }, index) => {
+      reply.toolCalls.map(({ id: callId, name, input }, index) => {
         return wiring?.stream?.tool(turn, index, {
           id: callId,
           name,
           status: "running",
+          ...(wiring.stream.toolData && { input }),
         });
       }),
     );
@@ -1804,6 +1806,10 @@ const runLoop = async <TTools extends SandboxTools>(
         id: finished.call.id,
         name: finished.name as string,
         status: finished.isError ? ("error" as const) : ("done" as const),
+        ...(wiring?.stream?.toolData && {
+          input: finished.call.input,
+          output: finished.output,
+        }),
       };
 
       parts.push({ type: "tool", ...tool });

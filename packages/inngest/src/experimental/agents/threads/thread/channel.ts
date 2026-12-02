@@ -27,7 +27,19 @@ export type ThreadPart =
       id: string;
       name: string;
       status: "running" | "done" | "error";
+
+      /**
+       * What the tool was called with and what it returned. Only there for
+       * an agent with `showToolData`.
+       */
+      input?: unknown;
+      output?: unknown;
     };
+
+export type ThreadToolPart = Omit<
+  Extract<ThreadPart, { type: "tool" }>,
+  "type"
+>;
 
 /**
  * Who a message is from, when it is not simply the app's user.
@@ -75,7 +87,7 @@ export type ThreadStreamPart = {
   attempt: number;
   seq: number;
   delta?: string;
-  tool?: { id: string; name: string; status: "running" | "done" | "error" };
+  tool?: ThreadToolPart;
   done?: boolean;
 };
 
