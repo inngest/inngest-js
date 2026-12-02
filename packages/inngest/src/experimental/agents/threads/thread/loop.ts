@@ -17,6 +17,7 @@ import type { Inngest } from "../../../../components/Inngest.ts";
 import type { InngestFunction } from "../../../../components/InngestFunction.ts";
 import { createLoop } from "../../../../components/LoopFunction.ts";
 import { releaseHeld } from "../../../../components/realtime/release.ts";
+import { threadChannel, threadTopic } from "./channel.ts";
 import { internalEvents } from "../../../../helpers/consts.ts";
 import { UnreachableError } from "../../../../helpers/errors.ts";
 import {
@@ -43,18 +44,7 @@ export const threadLoopId = (
   return `${agentId}-thread`;
 };
 
-/**
- * The realtime channel and topic of a thread: what its agent's runs produce
- * as they produce it.
- */
-export const threadChannel = (
-  agent: string, // the agent's address, `"appId/functionId"`
-  thread: string,
-): string => {
-  return `thread:${agent}:${thread}`;
-};
-
-export const threadTopic = "thread";
+export { threadChannel, threadTopic };
 
 const empty = (): ThreadState => {
   return { log: [], taken: 0, seen: [] };

@@ -133,4 +133,4 @@ export type {
 } from "./skills/skills.ts";
 export { skills } from "./skills/skills.ts";
 export type { ThreadStreamEvent } from "./threads/thread/stream.ts";
-export { streamThread } from "./threads/thread/stream.ts";
+export { getThreadToken, streamThread } from "./threads/thread/stream.ts";

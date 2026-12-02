@@ -8,28 +8,22 @@
  */
 
 import type { Inngest } from "../../../../components/Inngest.ts";
-import { subscribe } from "../../../../components/realtime/subscribe/index.ts";
+import {
+  getClientSubscriptionToken,
+  subscribe,
+} from "../../../../components/realtime/subscribe/index.ts";
 import type { AgentStreamPart } from "../../loop/loop.ts";
-import { threadChannel, threadTopic } from "./loop.ts";
+import {
+  createThreadReader,
+  type ThreadStreamEvent,
+  type ThreadStreamPart,
+  threadChannel,
+  threadTopic,
+} from "./channel.ts";
 
-/**
- * What a reader of a thread's stream is given: the text so far of an entry
- * the agent is producing. `entry` is the id the entry has in the thread's
- * log once the thread keeps it, and `done` is set once the text is whole.
- */
-export type ThreadStreamEvent = {
-  entry: string;
-  text: string;
-  done: boolean;
-};
+export type { ThreadStreamEvent };
 
-type Part = {
-  entry: string;
-  attempt: number;
-  seq: number;
-  delta: string;
-  done?: boolean;
-};
+type Part = ThreadStreamPart;
 
 const batchMs = 100;
 
@@ -141,13 +135,7 @@ export async function* streamThread(
     wake?.();
   });
 
-  // A replayed part can arrive twice or after a newer one, so an entry's
-  // text is its parts in order, whichever order they came in. A retried
-  // step says the entry again from the start.
-  const entries = new Map<
-    string,
-    { attempt: number; parts: string[]; done: boolean }
-  >();
+  const reader = createThreadReader();
 
   try {
     while (!signal?.aborted) {
@@ -161,27 +149,30 @@ export async function* streamThread(
         continue;
       }
 
-      let entry = entries.get(next.entry);
+      const event = reader.add(next);
 
-      if (!entry || next.attempt > entry.attempt) {
-        entry = { attempt: next.attempt, parts: [], done: false };
-        entries.set(next.entry, entry);
+      if (event) {
+        yield event;
       }
-
-      if (next.attempt < entry.attempt || entry.parts[next.seq] !== undefined) {
-        continue;
-      }
-
-      entry.parts[next.seq] = next.delta;
-      entry.done ||= next.done === true;
-
-      yield {
-        entry: next.entry,
-        text: entry.parts.join(""),
-        done: entry.done,
-      };
     }
   } finally {
     await subscription.close();
   }
 }
+
+/**
+ * Mints what a browser needs to read a thread's stream. Call it on a server
+ * and hand the result to `followThread()` from `agents/ui`.
+ */
+export const getThreadToken = (
+  client: Inngest.Any,
+  options: {
+    agent: string; // the agent's address, `"appId/functionId"`
+    thread: string;
+  },
+) => {
+  return getClientSubscriptionToken(client, {
+    channel: threadChannel(options.agent, options.thread),
+    topics: [threadTopic],
+  });
+};
