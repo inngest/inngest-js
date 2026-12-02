@@ -244,15 +244,15 @@ export class InngestApi {
     appId: string,
     functionId: string,
     key: string,
-    have?: number, // the version the caller holds: the state is left out when it is still that
+    have?: string, // the version the caller holds, as an earlier read gave it: the state is left out when it is still that
   ): Promise<
     Result<
-      { state?: unknown; version: number; unchanged?: boolean },
+      { state?: unknown; version: string; unchanged?: boolean },
       ErrorResponse
     >
   > {
     const result = await this.req(
-      `/v2/apps/${encodeURIComponent(appId)}/functions/${encodeURIComponent(functionId)}/loop?key=${encodeURIComponent(key)}${have ? `&version=${have}` : ""}`,
+      `/v2/apps/${encodeURIComponent(appId)}/functions/${encodeURIComponent(functionId)}/loop?key=${encodeURIComponent(key)}${have ? `&version=${encodeURIComponent(have)}` : ""}`,
     );
 
     if (result.ok) {
@@ -260,15 +260,17 @@ export class InngestApi {
       const body = (await res.json()) as {
         data?: {
           state?: unknown;
-          version?: string | number;
+          version?: string;
           unchanged?: boolean;
         };
         errors?: { message?: string }[];
       };
 
       if (res.ok) {
-        // The API leaves out a version of 0, and sends any other as a string.
-        return ok({ ...body.data, version: Number(body.data?.version ?? 0) });
+        // The version is opaque: it names one commit of one instance of the
+        // key, and is sent back as given. The API leaves it out until the
+        // first commit.
+        return ok({ ...body.data, version: body.data?.version ?? "" });
       }
 
       return err({

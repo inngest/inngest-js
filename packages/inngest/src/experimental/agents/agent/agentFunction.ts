@@ -499,7 +499,7 @@ export function createAgentFunction(
         // A read pulls the thread's log and cuts it past what this run has
         // pulled. The cut is a step, so a replay sees the same entries.
         let pulled = 0;
-        let version: number | undefined;
+        let version: string | undefined;
         let reads = 0;
         let remembered: Remembered | undefined;
         let before: ThreadBefore = {};
@@ -642,7 +642,7 @@ export function createAgentFunction(
             past: number;
             entries: ThreadEntry[];
             process: string;
-            version?: number;
+            version?: string;
             remembered?: Remembered;
             before?: ThreadBefore;
             open?: ThreadOpen;

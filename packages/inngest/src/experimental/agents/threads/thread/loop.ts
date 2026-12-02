@@ -53,7 +53,7 @@ const committed = async (
   app: string, // the ID of the agent's app
   agentId: string, // the agent's function ID, without the app
   thread: string, // the thread's key
-  have?: number, // the version the caller holds
+  have?: string, // the version the caller holds
 ) => {
   const result = await client["inngestApi"].getLoopState(
     app,
@@ -112,8 +112,8 @@ export const pullThreadPast = async (
   client: Inngest.Any,
   agentId: string, // the agent's function ID, without the app
   thread: string, // the thread's key
-  have?: number, // the version of the last read
-): Promise<{ state?: ThreadState; version: number }> => {
+  have?: string, // the version of the last read
+): Promise<{ state?: ThreadState; version: string }> => {
   const result = await committed(client, client.id, agentId, thread, have);
 
   if (!result.ok) {
