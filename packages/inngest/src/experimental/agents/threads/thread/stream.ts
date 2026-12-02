@@ -8,10 +8,7 @@
  */
 
 import type { Inngest } from "../../../../components/Inngest.ts";
-import {
-  getClientSubscriptionToken,
-  subscribe,
-} from "../../../../components/realtime/subscribe/index.ts";
+import { subscribe } from "../../../../components/realtime/subscribe/index.ts";
 import type { AgentStreamPart } from "../../loop/loop.ts";
 import {
   createThreadReader,
@@ -159,20 +156,3 @@ export async function* streamThread(
     await subscription.close();
   }
 }
-
-/**
- * Mints what a browser needs to read a thread's stream. Call it on a server
- * and hand the result to `followThread()` from `agents/ui`.
- */
-export const getThreadToken = (
-  client: Inngest.Any,
-  options: {
-    agent: string; // the agent's address, `"appId/functionId"`
-    thread: string;
-  },
-) => {
-  return getClientSubscriptionToken(client, {
-    channel: threadChannel(options.agent, options.thread),
-    topics: [threadTopic],
-  });
-};

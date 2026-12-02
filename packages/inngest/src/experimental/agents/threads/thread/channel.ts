@@ -28,6 +28,17 @@ export type ThreadStreamEvent = {
   done: boolean;
 };
 
+/**
+ * A message of a thread as a UI shows it. An assistant message that is still
+ * being written has `done: false`, and keeps its `id` once it is saved.
+ */
+export type ThreadMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  done: boolean;
+};
+
 export type ThreadStreamPart = {
   entry: string;
   attempt: number;
