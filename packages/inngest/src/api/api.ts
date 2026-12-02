@@ -87,12 +87,6 @@ export namespace InngestApi {
      * Hold the message under this key, for subscribers that ask for a replay.
      */
     hold?: string;
-
-    /**
-     * How long everything held under the key is kept from now, in seconds.
-     * Default: as long as the server holds a message.
-     */
-    holdFor?: number;
   }
 
   export interface SendSignalOptions {
@@ -342,9 +336,6 @@ export class InngestApi {
     }
     if (publishOptions.hold) {
       url.searchParams.set("hold", publishOptions.hold);
-    }
-    if (publishOptions.holdFor) {
-      url.searchParams.set("hold_for", String(publishOptions.holdFor));
     }
     for (const topic of publishOptions.topics) {
       url.searchParams.append("topic", topic);

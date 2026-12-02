@@ -2,9 +2,9 @@
  * @module
  * EXPERIMENTAL: a thread's stream. An agent's run publishes what it produces
  * on the thread's realtime channel and asks the channel to hold it under the
- * id of the thread entry it will be. A reader that subscribes with a replay
- * has the entry so far however late it joins, and the entry in the thread's
- * log with the same id is the same thing, kept.
+ * id of the thread entry it will be, and the thread lets it go with the commit
+ * that keeps that entry. A reader that subscribes with a replay has the entry
+ * so far however late it joins, and never finds it in neither place.
  */
 
 import type { Inngest } from "../../../../components/Inngest.ts";
@@ -32,12 +32,6 @@ type Part = {
 };
 
 const batchMs = 100;
-
-/**
- * How long a whole entry stays held, in seconds: long enough for the thread
- * to have kept it, after which a reader finds it in the log.
- */
-const heldOnceDone = 300;
 
 /**
  * Publishes a run's parts on its thread's channel, a batch at a time. A batch
@@ -79,12 +73,7 @@ export const createStreamWriter = (options: {
     sending = sending.then(async () => {
       try {
         await client["inngestApi"].publish(
-          {
-            channel,
-            topics: [threadTopic],
-            hold: part.entry,
-            ...(done && { holdFor: heldOnceDone }),
-          },
+          { channel, topics: [threadTopic], hold: part.entry },
           done ? { ...part, done } : part,
         );
       } catch {

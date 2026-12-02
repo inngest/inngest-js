@@ -20,6 +20,7 @@ import { internalEvents } from "../../../../helpers/consts.ts";
 import { UnreachableError } from "../../../../helpers/errors.ts";
 import {
   parseThreadEvent,
+  type ThreadAppendData,
   type ThreadState,
   threadAppend,
   threadEnd,
@@ -232,6 +233,20 @@ export const createThreadLoop = (
             return { kind: "tick" };
         }
       };
+
+      // What was streamed of an entry is held until the thread has the entry.
+      if (event.name === threadAppend.name) {
+        const { entries = [] } = event.data as ThreadAppendData;
+        const keys = entries.flatMap(({ id }) => (id ? [id] : []));
+
+        if (keys.length > 0) {
+          loop.release({
+            channel: threadChannel(ref, self.key),
+            topic: threadTopic,
+            keys,
+          });
+        }
+      }
 
       let held: ThreadState = state;
 

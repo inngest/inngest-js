@@ -76,6 +76,17 @@ export interface LoopReturnData {
    * removes them when the state commits.
    */
   read?: Record<string, string[]>;
+
+  /**
+   * held realtime messages the executor drops once the state commits.
+   */
+  release?: LoopRelease[];
+}
+
+export interface LoopRelease {
+  channel: string;
+  topic: string;
+  keys: string[];
 }
 
 interface LoopSubscription {
@@ -188,6 +199,12 @@ export interface LoopTools extends FSMTools {
    * removes the subscription with the id.
    */
   unsubscribe(id: string): void;
+
+  /**
+   * EXPERIMENTAL: drops realtime messages that were held until this run's
+   * state has what they stood in for, once that state commits.
+   */
+  release(held: LoopRelease): void;
 }
 
 /**
@@ -227,6 +244,7 @@ export class LoopRun {
     Promise<{ events: { id: string; event: unknown }[]; next: number }>
   >();
   private readonly read = new Map<string, string[]>();
+  private readonly releases: LoopRelease[] = [];
 
   constructor(opts: {
     kind: LoopKind;
@@ -276,6 +294,9 @@ export class LoopRun {
         return this.inbox(id);
       },
       unsubscribe: (id) => this.addUnsubscribe(id),
+      release: (held) => {
+        this.releases.push(held);
+      },
     };
   }
 
@@ -315,6 +336,10 @@ export class LoopRun {
 
     if (this.unsubscriptions.size > 0) {
       data.unsubscribe = [...this.unsubscriptions].sort(compare);
+    }
+
+    if (this.releases.length > 0) {
+      data.release = this.releases;
     }
 
     if (this.read.size > 0) {
