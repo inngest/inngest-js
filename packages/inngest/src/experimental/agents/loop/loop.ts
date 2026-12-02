@@ -382,7 +382,18 @@ export interface AgentUsage {
 /**
  * What the loop hands to your `model` function for one call.
  */
+/**
+ * EXPERIMENTAL: a piece of a reply as the model produces it.
+ */
+export type AgentStreamPart = { type: "text"; delta: string };
+
 export interface AgentModelRequest {
+  /**
+   * EXPERIMENTAL: Called with each piece of the reply as it arrives, when
+   * someone is listening. A model that cannot stream ignores it.
+   */
+  emit?: (part: AgentStreamPart) => void;
+
   /**
    * The system prompt, if the loop has one.
    */
@@ -987,6 +998,16 @@ export interface AgentLoopWiring {
   turnsBefore?: () => number;
 
   /**
+   * EXPERIMENTAL: The thread's stream. `emit` takes a piece of a reply as it
+   * is produced. `flush` sends what is held, and is told when the reply was
+   * the last of the loop's run.
+   */
+  stream?: {
+    emit: (part: AgentStreamPart) => void;
+    flush: (done: boolean) => Promise<void>;
+  };
+
+  /**
    * Records the turn inside the model call's step, so it costs no step of its
    * own. What it returns rides with the reply.
    */
@@ -1529,6 +1550,7 @@ const runLoop = async <TTools extends SandboxTools>(
         const last = turn === maxTurns && options.wrapUp !== undefined;
         const started = Date.now();
         let answer: AgentModelResponse;
+        let done = false;
         let made: AgentCompaction | undefined;
         let summaryUsage: AgentUsage | undefined;
         let sent = messages;
@@ -1571,9 +1593,14 @@ const runLoop = async <TTools extends SandboxTools>(
             ...(last
               ? { toolChoice: "none" as const }
               : toolChoice !== "auto" && { toolChoice }),
+            ...(wiring?.stream && { emit: wiring.stream.emit }),
           });
+          // A reply that calls no tool is the last of this run of the loop.
+          done = answer.toolCalls.length === 0;
         } catch (error) {
           throw sortModelError(error);
+        } finally {
+          await wiring?.stream?.flush(done);
         }
 
         scoreThisStep("agent.model_ms", Date.now() - started);

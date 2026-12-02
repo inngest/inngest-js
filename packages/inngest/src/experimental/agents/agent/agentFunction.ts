@@ -88,6 +88,8 @@ import {
   threadTimer,
   threadTurnEntry,
 } from "../threads/contract.ts";
+import { threadChannel } from "../threads/thread/loop.ts";
+import { createStreamWriter } from "../threads/thread/stream.ts";
 import {
   agentFinishedEvent,
   agentMessageEvent,
@@ -980,6 +982,9 @@ export function createAgentFunction(
         // The loop reads this when it runs, inside the agent, whichever way
         // the app made it. What it remembers is the thread's: each run of the
         // loop is sent to the log as one entry, with how far the run has read.
+        // The loops this run has finished: each is one entry of the thread.
+        let keptTurns = 0;
+
         bridge.wiring = createLoopWiring({
           config,
           inbox: inbox as unknown as Parameters<
@@ -988,12 +993,21 @@ export function createAgentFunction(
           limits,
           questions,
           ...(startMessage.id && { triggerId: startMessage.id }),
+          stream: createStreamWriter({
+            client,
+            channel: threadChannel(`${client.id}/${config.id}`, threadKey),
+            attempt: ctx.attempt,
+            entry: () => {
+              return `${runId}:${keptTurns}`;
+            },
+          }),
           history: {
             read: () => {
               return remembered;
             },
             add: async (turn) => {
               remembered = rememberedWith(remembered, turn);
+              keptTurns += 1;
 
               // A run that stops mid-job says its last turn with its end.
               if (bridge.yielded) {

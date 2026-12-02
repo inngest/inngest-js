@@ -22,6 +22,7 @@ export interface TokenSubscriptionOptions {
   signingKey?: string;
   signingKeyFallback?: string;
   validate?: boolean;
+  replay?: boolean;
 
   //
   // When provided, used for lazy token retrieval instead of env-based lookup
@@ -40,6 +41,7 @@ export class TokenSubscription {
   #signingKey: string | undefined;
   #signingKeyFallback: string | undefined;
   #validate: boolean;
+  #replay: boolean;
   #getSubscriptionToken?: (
     channel: string,
     topics: string[],
@@ -58,6 +60,7 @@ export class TokenSubscription {
     this.#signingKey = options.signingKey;
     this.#signingKeyFallback = options.signingKeyFallback;
     this.#validate = options.validate ?? true;
+    this.#replay = options.replay ?? false;
     this.#getSubscriptionToken = options.getSubscriptionToken;
 
     const channel = this.token.channel;
@@ -101,6 +104,9 @@ export class TokenSubscription {
 
     url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
     url.searchParams.set("token", token);
+    if (this.#replay) {
+      url.searchParams.set("replay", "1");
+    }
 
     return url;
   }

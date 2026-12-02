@@ -239,7 +239,7 @@ export type ThreadAppendEnd = {
  * messages and `appendDataOf` builds it from one.
  */
 export type ThreadAppendData = AgentRouting & {
-  entries?: { name: string; data: unknown }[];
+  entries?: { id?: string; name: string; data: unknown }[];
   taken?: number;
 
   /**
@@ -388,7 +388,7 @@ export type AppendMessage =
   /**
    * Entries of the run's own to keep in the log.
    */
-  | { kind: "turns"; entries: { name: string; data: unknown }[] }
+  | { kind: "turns"; entries: { id?: string; name: string; data: unknown }[] }
 
   /**
    * Changes to what the thread keeps of sandboxes, by name.

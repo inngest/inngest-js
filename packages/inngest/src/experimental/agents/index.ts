@@ -79,6 +79,7 @@ export type {
   AgentModel,
   AgentModelRequest,
   AgentModelResponse,
+  AgentStreamPart,
   AgentToolCall,
   AgentToolResult,
   AgentToolRun,
@@ -131,3 +132,5 @@ export type {
   SkillSources,
 } from "./skills/skills.ts";
 export { skills } from "./skills/skills.ts";
+export type { ThreadStreamEvent } from "./threads/thread/stream.ts";
+export { streamThread } from "./threads/thread/stream.ts";

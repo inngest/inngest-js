@@ -187,6 +187,13 @@ export const createThreadWriter = (options: {
   const { route, runId, send, progress } = options;
 
   let turns = 0;
+
+  // An entry's id is the run and the entry's place among the run's own, so
+  // what the run streams ahead of an entry can name it before it is kept.
+  let entries = 0;
+  const entryId = () => {
+    return `${runId}:${entries++}`;
+  };
   const saidUsed = { input: 0, output: 0 };
   const saidStarted = new Set<string>();
   let held: SandboxChanges | undefined;
@@ -240,7 +247,7 @@ export const createThreadWriter = (options: {
           ...sinceLastSaid(),
           turns: {
             kind: "turns",
-            entries: [{ name: threadTurnEntry, data: turn }],
+            entries: [{ id: entryId(), name: threadTurnEntry, data: turn }],
           },
         }),
       );
@@ -295,7 +302,7 @@ export const createThreadWriter = (options: {
               turns: {
                 kind: "turns",
                 entries: ending.turns.map((turn) => {
-                  return { name: threadTurnEntry, data: turn };
+                  return { id: entryId(), name: threadTurnEntry, data: turn };
                 }),
               },
             }),

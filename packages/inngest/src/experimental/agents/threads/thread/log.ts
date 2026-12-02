@@ -97,7 +97,7 @@ export const arrived = (
  */
 export const turned = (
   state: ThreadState,
-  entries: { name: string; data: unknown }[],
+  entries: { id?: string; name: string; data: unknown }[],
   now: number,
 ): ThreadState => {
   return entries.reduce((held, entry) => {

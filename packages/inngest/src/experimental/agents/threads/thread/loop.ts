@@ -41,6 +41,19 @@ export const threadLoopId = (
   return `${agentId}-thread`;
 };
 
+/**
+ * The realtime channel and topic of a thread: what its agent's runs produce
+ * as they produce it.
+ */
+export const threadChannel = (
+  agent: string, // the agent's address, `"appId/functionId"`
+  thread: string,
+): string => {
+  return `thread:${agent}:${thread}`;
+};
+
+export const threadTopic = "thread";
+
 const empty = (): ThreadState => {
   return { log: [], taken: 0, seen: [] };
 };
