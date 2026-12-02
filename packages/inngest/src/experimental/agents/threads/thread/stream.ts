@@ -12,6 +12,7 @@ import { subscribe } from "../../../../components/realtime/subscribe/index.ts";
 import type { AgentStreamPart } from "../../loop/loop.ts";
 import {
   createThreadReader,
+  readThreadId,
   type ThreadStreamEvent,
   type ThreadStreamPart,
   threadChannel,
@@ -144,19 +145,22 @@ export const createStreamWriter = (options: {
 export async function* streamThread(
   client: Inngest.Any,
   options: {
-    agent: string; // the agent's address, `"appId/functionId"`
+    /**
+     * The thread's id, as `openThread()` returned it.
+     */
     thread: string;
     signal?: AbortSignal;
   },
 ): AsyncGenerator<ThreadStreamEvent> {
-  const { agent, thread, signal } = options;
+  const { signal } = options;
+  const { agent, key } = readThreadId(options.thread);
   const queue: Part[] = [];
   let wake: (() => void) | undefined;
 
   const subscription = await subscribe(
     {
       app: client,
-      channel: threadChannel(agent, thread),
+      channel: threadChannel(`${client.id}/${agent}`, key),
       topics: [threadTopic],
       replay: true,
     },

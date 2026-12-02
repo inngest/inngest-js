@@ -245,13 +245,13 @@
       "import": "./experimental/agents/ui.js",
       "require": "./experimental/agents/ui.cjs"
     },
-    "./experimental/agents/ui/core": {
+    "./experimental/agents/ui/react": {
       "types": {
-        "import": "./experimental/agents/uiCore.d.ts",
-        "require": "./experimental/agents/uiCore.d.cts"
+        "import": "./experimental/agents/ui/react.d.ts",
+        "require": "./experimental/agents/ui/react.d.cts"
       },
-      "import": "./experimental/agents/uiCore.js",
-      "require": "./experimental/agents/uiCore.cjs"
+      "import": "./experimental/agents/ui/react.js",
+      "require": "./experimental/agents/ui/react.cjs"
     },
     "./experimental/durable-endpoints": {
       "types": {

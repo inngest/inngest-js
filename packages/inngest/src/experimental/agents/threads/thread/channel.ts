@@ -186,3 +186,38 @@ export const createThreadReader = () => {
     },
   };
 };
+
+// A thread's id names what keeps the thread and the thread's key there. Its
+// form is not part of the API: callers hand back what they were given.
+const idPrefix = "th_";
+
+export const threadIdOf = (agent: string, key: string): string => {
+  const bytes = new TextEncoder().encode(JSON.stringify(["agent", agent, key]));
+
+  return (
+    idPrefix +
+    btoa(String.fromCharCode(...bytes))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "")
+  );
+};
+
+export const readThreadId = (id: string): { agent: string; key: string } => {
+  try {
+    const text = atob(
+      id.slice(idPrefix.length).replace(/-/g, "+").replace(/_/g, "/"),
+    );
+    const [kind, agent, key] = JSON.parse(
+      new TextDecoder().decode(Uint8Array.from(text, (c) => c.charCodeAt(0))),
+    );
+
+    if (id.startsWith(idPrefix) && kind === "agent" && agent && key) {
+      return { agent, key };
+    }
+  } catch {
+    // Falls through.
+  }
+
+  throw new Error(`"${id}" is not the id of a thread`);
+};
