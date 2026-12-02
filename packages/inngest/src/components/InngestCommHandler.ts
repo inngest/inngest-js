@@ -1,3 +1,4 @@
+import { heldReleases } from "./realtime/release.ts";
 import { z } from "zod/v3";
 import {
   defaultMaxRetries,
@@ -2011,7 +2012,22 @@ export class InngestCommHandler<
         ] as ExecutionResultHandler<ActionResponse>;
 
         try {
-          return await handler(stepOutput);
+          const response = await handler(stepOutput);
+          const held = heldReleases(stepOutput.ctx);
+
+          // Only a response the executor saves takes what was held with it.
+          if (
+            held.length > 0 &&
+            (stepOutput.type === "steps-found" ||
+              stepOutput.type === "function-resolved")
+          ) {
+            response.headers = {
+              ...response.headers,
+              [headerKeys.RealtimeRelease]: stringify(held),
+            };
+          }
+
+          return response;
         } catch (err) {
           this.client[internalLoggerSymbol].error(
             { err },

@@ -16,6 +16,7 @@
 import type { Inngest } from "../../../../components/Inngest.ts";
 import type { InngestFunction } from "../../../../components/InngestFunction.ts";
 import { createLoop } from "../../../../components/LoopFunction.ts";
+import { releaseHeld } from "../../../../components/realtime/release.ts";
 import { internalEvents } from "../../../../helpers/consts.ts";
 import { UnreachableError } from "../../../../helpers/errors.ts";
 import {
@@ -240,7 +241,7 @@ export const createThreadLoop = (
         const keys = entries.flatMap(({ id }) => (id ? [id] : []));
 
         if (keys.length > 0) {
-          loop.release({
+          releaseHeld({
             channel: threadChannel(ref, self.key),
             topic: threadTopic,
             keys,
