@@ -44,21 +44,87 @@ const textOf = (content: unknown): string => {
     .join("");
 };
 
+// A thread's id names what keeps the thread and the thread's key there. Its
+// form is not part of the API: callers hand back what they were given.
+const idPrefix = "th_";
+
+const threadIdOf = (agent: string, key: string): string => {
+  const bytes = new TextEncoder().encode(JSON.stringify(["agent", agent, key]));
+
+  return (
+    idPrefix +
+    btoa(String.fromCharCode(...bytes))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "")
+  );
+};
+
+const readThreadId = (id: string): { agent: string; key: string } => {
+  try {
+    const text = atob(
+      id.slice(idPrefix.length).replace(/-/g, "+").replace(/_/g, "/"),
+    );
+    const [kind, agent, key] = JSON.parse(
+      new TextDecoder().decode(Uint8Array.from(text, (c) => c.charCodeAt(0))),
+    );
+
+    if (id.startsWith(idPrefix) && kind === "agent" && agent && key) {
+      return { agent, key };
+    }
+  } catch {
+    // Falls through.
+  }
+
+  throw new Error(`"${id}" is not the id of a thread`);
+};
+
+export type OpenThreadOptions = {
+  /**
+   * The id an earlier call returned. Without it a new thread is opened, and
+   * `agent` says whose.
+   */
+  thread?: string;
+
+  /**
+   * The agent's function ID, without the app. Needed to open a new thread.
+   * With `thread` it is a check: a thread of another agent is refused.
+   */
+  agent?: string;
+
+  /**
+   * The key of the new thread, for an app that names its own threads.
+   */
+  key?: string;
+
+  /**
+   * A message to send to the thread first.
+   */
+  message?: string;
+};
+
 /**
  * Opens a thread for a UI: sends `message` to it if there is one, then
- * returns its messages and a token to follow it with. Without `thread` it
- * names a new one.
+ * returns its messages and a token to follow it with.
  */
 export const openThread = async (
   client: Inngest.Any,
-  options: {
-    agent: string; // the agent's function ID, without the app
-    thread?: string;
-    message?: string;
-  },
+  options: OpenThreadOptions,
 ): Promise<OpenedThread> => {
-  const { agent, message } = options;
-  const thread = options.thread ?? crypto.randomUUID();
+  const { message } = options;
+  const named = options.thread ? readThreadId(options.thread) : undefined;
+
+  if (named && options.agent && named.agent !== options.agent) {
+    throw new Error(`The thread is not a thread of "${options.agent}"`);
+  }
+
+  const agent = named?.agent ?? options.agent;
+
+  if (!agent) {
+    throw new Error("openThread() needs `thread`, or `agent` for a new thread");
+  }
+
+  const thread = named?.key ?? options.key ?? crypto.randomUUID();
   const ref = `${client.id}/${agent}`;
 
   if (message !== undefined) {
@@ -106,7 +172,7 @@ export const openThread = async (
   }
 
   return {
-    thread,
+    thread: threadIdOf(agent, thread),
     messages,
     token: { ...token, channel: threadChannel(ref, thread) },
   };
