@@ -144,10 +144,10 @@ importers:
         specifier: ^2.1.1
         version: 2.1.1
       '@opentelemetry/api':
-        specifier: ^1.9.0
+        specifier: '>=1.9.0 <1.10.0'
         version: 1.9.0
       '@opentelemetry/auto-instrumentations-node':
-        specifier: '>=0.75.0 <1.0.0'
+        specifier: '>=0.75.0 <0.82.0'
         version: 0.75.0(@opentelemetry/api@1.9.0)(@opentelemetry/core@2.7.1(@opentelemetry/api@1.9.0))
       '@opentelemetry/context-async-hooks':
         specifier: '>=2.0.0 <3.0.0'
