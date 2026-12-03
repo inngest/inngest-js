@@ -13,12 +13,12 @@ import {
   type ThreadState,
 } from "../contract.ts";
 import {
+  followedBy,
   only,
   type Reduced,
   type ReducerInput,
   stepIds,
   type ThreadSelf,
-  then,
 } from "./effects.ts";
 import { settled } from "./settle.ts";
 
@@ -64,7 +64,7 @@ export const runFinished = (
     })
     .filter(awaitsResult);
 
-  return then(
+  return followedBy(
     {
       state: { ...state, taken },
       effects:
