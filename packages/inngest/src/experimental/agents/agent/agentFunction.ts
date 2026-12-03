@@ -103,6 +103,7 @@ import {
 import {
   pulledInbox,
   pullThreadPast,
+  timersKept,
   unreadOf,
 } from "../threads/threadLoop.ts";
 import { schemaProblem } from "../threads/threadTrigger.ts";
@@ -1056,10 +1057,29 @@ export function createAgentFunction(
         // Sets a timer on the thread, or cancels one. The thread rings it,
         // so it outlives the run.
         let timers = 0;
+        const timersHeld = new Set(
+          Object.keys(pokedStateOf(event.data)?.timers ?? {}),
+        );
         const timer = async (
           asked: { name: string; after?: number; note?: string },
           remove?: boolean,
         ) => {
+          // The thread keeps no timer past its limit, so one the run knows
+          // would not be kept is refused here, where the caller hears of it.
+          if (
+            !remove &&
+            !timersHeld.has(asked.name) &&
+            timersHeld.size >= timersKept
+          ) {
+            return false;
+          }
+
+          if (remove) {
+            timersHeld.delete(asked.name);
+          } else {
+            timersHeld.add(asked.name);
+          }
+
           await step.sendEvent(
             `thread:timer:${timers++}`,
             threadTimer.create({

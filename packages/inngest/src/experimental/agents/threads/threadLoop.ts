@@ -10,12 +10,12 @@
 
 import type {
   BatchOptions,
-  Inbox,
   ReadOptions,
 } from "../../../components/inbox/Inbox.ts";
+import { asyncDispose } from "../../../helpers/asyncDispose.ts";
 import type { ThreadEntry } from "./contract.ts";
 
-export { defaultIdleMs } from "./thread/lifecycle.ts";
+export { defaultIdleMs, timersKept } from "./thread/lifecycle.ts";
 export { hasUnread, unreadOf } from "./thread/log.ts";
 export {
   createThreadLoop,

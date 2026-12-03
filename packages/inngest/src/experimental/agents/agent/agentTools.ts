@@ -43,7 +43,7 @@ import type { Json, JsonSchema } from "../json.ts";
 import { asksForInput, endsTurn } from "../loop/endsTurn.ts";
 import { reservedEventPrefix } from "../threads/contract.ts";
 import { sendMessage, threadHandle } from "../threads/thread.ts";
-import { threadExists } from "../threads/threadLoop.ts";
+import { threadExists, timersKept } from "../threads/threadLoop.ts";
 import { trackChild } from "./children.ts";
 import { nextCount } from "./executionCounter.ts";
 import { hasStarted } from "./grant.ts";
@@ -564,7 +564,9 @@ export const wakeTools = {
 
       const name = asked.name?.trim() || timerNameOf(asked.note);
 
-      await threadOfRun().timer({ name, after, note: asked.note });
+      if (!(await threadOfRun().timer({ name, after, note: asked.note }))) {
+        throw new Error(refusalWording.tooManyWakes(timersKept));
+      }
 
       return resultWording.wakeSet(name, asked.in);
     },
