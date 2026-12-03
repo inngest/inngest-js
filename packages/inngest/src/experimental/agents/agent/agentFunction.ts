@@ -999,14 +999,16 @@ export function createAgentFunction(
             add: async (turn) => {
               remembered = rememberedWith(remembered, turn);
 
-              // A run that stops mid-job says its last turn with its end.
-              if (bridge.yielded) {
-                heldTurns.push(turn);
+              // The newest turn is kept back for the run's end, so the end
+              // and the last turn reach the thread as one event. A turn
+              // before it is sent now, unless the run is stopping mid-job.
+              const earlier = bridge.yielded ? [] : heldTurns.splice(0);
 
-                return;
+              heldTurns.push(turn);
+
+              for (const sent of earlier) {
+                await writer.turn(sent);
               }
-
-              await writer.turn(turn);
             },
           },
           ...(config["~oneTurnPerRun"] === true &&
@@ -1141,6 +1143,9 @@ export function createAgentFunction(
           taken,
           endsThread: () => {
             return endsThread;
+          },
+          lastTurns: () => {
+            return heldTurns;
           },
           yielded: () => {
             return bridge.yielded
