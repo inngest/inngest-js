@@ -79,7 +79,7 @@ export type ThreadStreamEvent = {
  * What is published on a thread's channel. A held one is a piece of an
  * entry: `part` places it in the entry, as the model call it belongs to and
  * its place in that call (0 is the call's text, then its tools in order).
- * `{ changed: true }` is not held: it says the thread's log has changed.
+ * A `ThreadChanged` is not held.
  */
 export type ThreadStreamPart = {
   entry: string;
@@ -91,7 +91,10 @@ export type ThreadStreamPart = {
   done?: boolean;
 };
 
-export const threadChanged = { changed: true } as const;
+/**
+ * What a thread says once its log has grown: how far the log has got.
+ */
+export type ThreadChanged = { changed: number };
 
 /**
  * The text of a message's parts.
@@ -140,22 +143,31 @@ export const createThreadReader = () => {
       const key = piece.part.join(".");
       let held = entry.parts.get(key);
 
-      if (!held || piece.attempt > held.attempt) {
-        held = { part: piece.part, attempt: piece.attempt, chunks: [] };
-        entry.parts.set(key, held);
-      }
-
-      if (piece.attempt < held.attempt) {
-        return undefined;
-      }
-
+      // A tool only moves on, whichever try of a step says so: a later
+      // request says "running" again after an earlier one said "done".
       if (piece.tool) {
-        if (held.tool && held.tool.seq >= piece.seq) {
+        held ??= { part: piece.part, attempt: piece.attempt, chunks: [] };
+        entry.parts.set(key, held);
+
+        if (held.tool && held.tool.value.status !== "running") {
+          return undefined;
+        }
+
+        if (held.tool && piece.tool.status === "running") {
           return undefined;
         }
 
         held.tool = { seq: piece.seq, value: piece.tool };
       } else {
+        if (!held || piece.attempt > held.attempt) {
+          held = { part: piece.part, attempt: piece.attempt, chunks: [] };
+          entry.parts.set(key, held);
+        }
+
+        if (piece.attempt < held.attempt) {
+          return undefined;
+        }
+
         if (held.chunks[piece.seq] !== undefined) {
           return undefined;
         }

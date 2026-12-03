@@ -26,7 +26,12 @@ export type { ThreadMessage, ThreadPart, ThreadSender };
 export type OpenedThread = {
   thread: string;
   messages: ThreadMessage[];
-  version: string;
+  seq: number;
+
+  /**
+   * The id the message this call sent has among `messages` once saved.
+   */
+  sent?: string;
   token: Realtime.Subscribe.ClientToken & { channel: string };
 };
 
@@ -87,8 +92,13 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
   const live = new Map<string, ThreadStreamEvent>();
   let id = thread;
   let saved: ThreadMessage[] = [];
-  let sending: ThreadMessage[] = [];
-  let version: string | undefined;
+  // What was sent and is not among the saved yet, and the id each will have
+  // there once the server has taken it.
+  let sending: { message: ThreadMessage; as?: string }[] = [];
+  let sent = 0;
+  let sends: Promise<void> = Promise.resolve();
+  let following = false;
+  let seq = 0;
   let status: "idle" | "loading" | "ready" | "error" = thread
     ? "loading"
     : "idle";
@@ -112,7 +122,11 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
       });
 
     state = {
-      messages: [...saved, ...sending, ...writing],
+      messages: [
+        ...saved,
+        ...sending.map(({ message }) => message),
+        ...writing,
+      ],
       status:
         status === "ready" &&
         (sending.length > 0 || writing.some(({ done }) => !done))
@@ -136,18 +150,24 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
   };
 
   const take = (next: OpenedThread) => {
-    const users = next.messages.filter(({ role }) => role === "user").length;
-
     id = next.thread;
     saved = next.messages;
-    version = next.version;
-    // What was being sent is saved once the thread holds as many of ours.
-    sending = sending.filter(({ id: at }) => Number(at.slice(5)) >= users);
+    seq = next.seq;
+    sending = sending.filter(({ as }) => {
+      return !as || !saved.some((message) => message.id === as);
+    });
+
+    // A read that works is the end of an error.
+    error = undefined;
+
+    if (status === "error") {
+      status = "ready";
+    }
   };
 
   // The thread says it changed before the change can be read, and a
   // finished entry is saved a moment after it is done.
-  const read = async (from: string | undefined, tries: number) => {
+  const read = async (want: number, tries: number) => {
     if (!id || closed) {
       return;
     }
@@ -164,19 +184,21 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
       return done && !saved.some((message) => message.id === entry);
     });
 
-    if ((unsaved || version === from) && tries > 0) {
+    if ((unsaved || seq < want) && tries > 0) {
       reading = setTimeout(() => {
-        read(from, tries - 1).catch(fail);
+        read(want, tries - 1).catch(fail);
       }, readEveryMs);
     }
   };
 
-  const readSoon = () => {
-    const from = version;
+  let wanted = 0;
+
+  const readSoon = (want = 0) => {
+    wanted = Math.max(wanted, want);
 
     clearTimeout(reading);
     reading = setTimeout(() => {
-      read(from, readTries).catch(fail);
+      read(wanted, readTries).catch(fail);
     }, 100);
   };
 
@@ -194,8 +216,13 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
           return;
         }
 
-        if ((message.data as { changed?: unknown })?.changed === true) {
-          readSoon();
+        const { changed } = (message.data ?? {}) as { changed?: unknown };
+
+        if (typeof changed === "number") {
+          // Nothing to read if a read since has it already.
+          if (changed > seq) {
+            readSoon(changed);
+          }
 
           return;
         }
@@ -226,11 +253,14 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
   };
 
   const start = (first: OpenedThread) => {
-    take(first);
     status = "ready";
+    take(first);
     change();
 
-    follow(first.token).catch(fail);
+    if (!following) {
+      following = true;
+      follow(first.token).catch(fail);
+    }
   };
 
   if (thread) {
@@ -252,37 +282,50 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
         listeners.delete(listener);
       };
     },
-    async send(message) {
-      const users = saved.filter(({ role }) => role === "user").length;
+    send(message) {
+      if (!message.trim() || closed) {
+        return Promise.resolve();
+      }
 
-      sending = [
-        ...sending,
-        {
-          id: `sent:${users + sending.length}`,
-          role: "user",
+      const held = {
+        message: {
+          id: `sent:${sent++}`,
+          role: "user" as const,
           text: message,
-          parts: [{ type: "text", text: message }],
+          parts: [{ type: "text" as const, text: message }],
           done: true,
         },
-      ];
+        as: undefined as string | undefined,
+      };
+
+      sending = [...sending, held];
       change();
 
-      try {
-        const next = await open(id, message);
+      // One at a time: the first send of a new thread says which thread the
+      // next one is in.
+      sends = sends.then(async () => {
+        try {
+          const next = await open(id, message);
 
-        if (closed) {
-          return;
-        }
+          if (closed) {
+            return;
+          }
 
-        if (stop) {
-          take(next);
-          change();
-        } else {
+          // Without the id it will have, it is taken as saved.
+          if (next.sent) {
+            held.as = next.sent;
+          } else {
+            sending = sending.filter((other) => other !== held);
+          }
+
           start(next);
+        } catch (caught) {
+          sending = sending.filter((other) => other !== held);
+          fail(caught);
         }
-      } catch (caught) {
-        fail(caught);
-      }
+      });
+
+      return sends;
     },
     close() {
       closed = true;

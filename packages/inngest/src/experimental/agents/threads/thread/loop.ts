@@ -30,7 +30,7 @@ import {
   threadPoke,
 } from "../contract.ts";
 import type { ThreadListen } from "../thread.ts";
-import { threadChanged, threadChannel, threadTopic } from "./channel.ts";
+import { type ThreadChanged, threadChannel, threadTopic } from "./channel.ts";
 import { type ReducerInput, stepIds, type ThreadSelf } from "./effects.ts";
 import { defaultIdleMs } from "./lifecycle.ts";
 import { reduce } from "./reduce.ts";
@@ -346,13 +346,15 @@ export const createThreadLoop = (
         }
       }
 
-      // Whoever shows the thread reads it again. This is said before the
-      // loop commits, so a reader reads until the version it holds changes.
-      if (held !== state) {
+      // Whoever shows the thread reads it again once its log has grown. This
+      // is said before the loop commits, so a reader reads until it has it.
+      const grownTo = held.log.at(-1)?.seq;
+
+      if (grownTo !== undefined && grownTo !== state.log.at(-1)?.seq) {
         try {
           await client["inngestApi"].publish(
             { channel: threadChannel(ref, self.key), topics: [threadTopic] },
-            threadChanged,
+            { changed: grownTo } satisfies ThreadChanged,
           );
         } catch {
           // A reader that misses it reads the thread when it next opens it.

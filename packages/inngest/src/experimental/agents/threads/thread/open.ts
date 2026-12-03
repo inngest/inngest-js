@@ -31,9 +31,14 @@ export type OpenedThread = {
   messages: ThreadMessage[];
 
   /**
-   * Changes whenever the thread does.
+   * How far the thread's log has got.
    */
-  version: string;
+  seq: number;
+
+  /**
+   * The id the message this call sent has among `messages` once saved.
+   */
+  sent?: string;
 
   /**
    * What a browser follows the thread with. It only reads this thread.
@@ -58,8 +63,11 @@ const textOf = (content: unknown): string => {
     return content;
   }
 
+  // Anything else a sender said is shown as it was sent.
   if (!Array.isArray(content)) {
-    return "";
+    return content === undefined || content === null
+      ? ""
+      : JSON.stringify(content);
   }
 
   return content
@@ -119,11 +127,15 @@ export const openThread = async (
   const thread = named?.key ?? options.key ?? crypto.randomUUID();
   const ref = `${client.id}/${agent}`;
 
+  let sent: string | undefined;
+
   if (message !== undefined) {
-    await client.send({
+    const { ids } = await client.send({
       name: agentMessage.name,
       data: { agent: ref, thread, content: message },
     });
+
+    sent = ids[0];
   }
 
   const [pulled, token] = await Promise.all([
@@ -146,7 +158,7 @@ export const openThread = async (
       const sender = senderOf(from);
 
       messages.push({
-        id: `in:${entry.seq}`,
+        id: entry.id ?? `in:${entry.seq}`,
         role: "user",
         text,
         parts: text ? [{ type: "text", text }] : [],
@@ -180,7 +192,8 @@ export const openThread = async (
   return {
     thread: threadIdOf(agent, thread),
     messages,
-    version: pulled.version,
+    seq: pulled.state?.log.at(-1)?.seq ?? 0,
+    ...(sent && { sent }),
     token: { ...token, channel: threadChannel(ref, thread) },
   };
 };
