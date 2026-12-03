@@ -440,11 +440,8 @@ export function createAgentFunction(
   const body: AgentBody<{ model: AgentModel }> =
     bodyOrDefault ?? (config.model ? defaultModelBody : async () => undefined);
   const ref = `${client.id}/${config.id}`;
-  const { triggers, threadLoop, route, ownIdle } = createAgentThread(
-    client,
-    config,
-    ref,
-  );
+  const { triggers, threadLoop, route, ownIdle, sourceSchemas } =
+    createAgentThread(client, config, ref);
 
   const fn = client.createFunction(
     runFunctionOptions(config, ref),
@@ -497,6 +494,13 @@ export function createAgentFunction(
         let openBefore: ThreadOpen | undefined;
         let owedBefore: AwaitedMessage[] = [];
         let offered = pokedStateOf(event.data);
+        const firstEvent = offered?.first;
+        const checked = [
+          ...triggers,
+          ...sourceSchemas(
+            firstEvent && { thread: threadKey, event: firstEvent },
+          ),
+        ];
         const read = async (): Promise<ThreadEntry[]> => {
           const first = reads === 0;
           const from = pulled;
@@ -763,7 +767,7 @@ export function createAgentFunction(
         // typed `start()` against the `invoke()` trigger's). A bad one fails
         // the run for good.
         const startProblem = await schemaProblem(
-          triggers.filter((trigger) => {
+          checked.filter((trigger) => {
             return trigger.event === runEvent.name;
           }),
           runEvent,
@@ -896,7 +900,7 @@ export function createAgentFunction(
             }
 
             return schemaProblem(
-              triggers.filter((trigger) => {
+              checked.filter((trigger) => {
                 return trigger.event === raw.name;
               }),
               raw,

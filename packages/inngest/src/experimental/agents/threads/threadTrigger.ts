@@ -525,7 +525,7 @@ export async function schemaProblem(
   /**
    * The compiled triggers whose event name the event has.
    */
-  triggers: CompiledTrigger[],
+  triggers: { schema?: StandardSchemaV1 }[],
 
   /**
    * The event.

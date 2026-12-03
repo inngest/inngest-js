@@ -7,8 +7,10 @@
  * the poke alone, one live run per thread.
  */
 
+import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Inngest } from "../../../../components/Inngest.ts";
 import type { InngestFunction } from "../../../../components/InngestFunction.ts";
+import { EventType } from "../../../../components/triggers/triggers.ts";
 import { internalEvents } from "../../../../helpers/consts.ts";
 import type { Json } from "../../json.ts";
 import {
@@ -250,7 +252,33 @@ export const createAgentThread = (
     },
   });
 
-  return { triggers, threadLoop, route, ownIdle };
+  // Core checks an event of `triggers` and a placed source against its
+  // schema where the routing function takes it. A source the threads
+  // subscribe to reaches no function of its own, so the run checks it.
+  const sourceSchemas = (
+    started?: Parameters<InboxSourcesFn>[0], // the thread and its first event
+  ): { event: string; schema?: StandardSchemaV1 }[] => {
+    const sources =
+      typeof inboxSources === "function"
+        ? started
+          ? inboxSources(started)
+          : []
+        : staticSources.map((source) => {
+            return typeof source !== "string" && "event" in source
+              ? (source as InboxSource)
+              : { event: source as InboxSource["event"] };
+          });
+
+    return sources.map(({ event }) => {
+      return {
+        event: eventNameOf(event),
+        ...(event instanceof EventType &&
+          event.schema && { schema: event.schema as StandardSchemaV1 }),
+      };
+    });
+  };
+
+  return { triggers, threadLoop, route, ownIdle, sourceSchemas };
 };
 
 /**
