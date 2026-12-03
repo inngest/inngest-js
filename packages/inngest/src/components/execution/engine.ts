@@ -111,7 +111,7 @@ import {
   unseenSteps,
 } from "./inboxState.ts";
 import { isLazyOp, LazyOps } from "./lazyOps.ts";
-import { LoopRun, loopRejectedOps } from "./loop.ts";
+import { type LoopReturnData, LoopRun, loopRejectedOps } from "./loop.ts";
 import { clientProcessorMap } from "./otel/access.ts";
 import {
   type AIMetadata,
@@ -212,6 +212,7 @@ class InngestExecutionEngine
    * set when the function is a loop and this request runs its main handler.
    */
   private loopRun?: LoopRun;
+  private loopResult?: LoopReturnData;
   private middlewareManager: MiddlewareManager;
   /**
    * Close the stream via {@link streamCloseSucceeded}, {@link streamCloseFailed},
@@ -453,6 +454,12 @@ class InngestExecutionEngine
 
               return this._start(() => {
                 span.end();
+                //
+                // A root span dropped by the sampler never reaches the
+                // processor when it ends, so say so explicitly.
+                clientProcessorMap
+                  .get(this.options.client)
+                  ?.clearStartingSpan(span);
                 if (aiMetadataScope) {
                   metadataSpanProcessor.endScope(aiMetadataScope);
                 }
@@ -1447,8 +1454,8 @@ class InngestExecutionEngine
 
         // a loop run ends with a `LoopReturn` opcode in place of a plain 200.
         // the executor fails a loop run that ends without one.
-        if (this.loopRun) {
-          return this.loopReturn(this.loopRun, data);
+        if (this.loopRun && this.loopResult) {
+          return this.loopReturn(this.loopResult, data);
         }
 
         // Terminal. `attachLazyOps` only adds `RunComplete` when lazy ops
@@ -2027,6 +2034,11 @@ class InngestExecutionEngine
 
     runAsPromise(runHandler)
       .then(async (data) => {
+        if (this.loopRun) {
+          const { state } = this.fnArg as unknown as { state?: unknown };
+          this.loopResult = this.loopRun.result(state);
+        }
+
         await this.middlewareManager.onRunComplete(data);
         this.state.setCheckpoint({ type: "function-resolved", data });
       })
@@ -2311,15 +2323,16 @@ class InngestExecutionEngine
    * builds the result that ends a loop run.  it holds one `LoopReturn` opcode
    * with the state the handler left in `ctx.state`.
    */
-  private loopReturn(loopRun: LoopRun, returned: unknown): ExecutionResult {
+  private loopReturn(
+    loopResult: LoopReturnData,
+    returned: unknown,
+  ): ExecutionResult {
     if (returned !== undefined && returned !== null) {
       this.options.client[internalLoggerSymbol].warn(
         { runId: this.fnArg.runId },
         "loop handler returned a value.  the value is dropped.  change `state` to keep data",
       );
     }
-
-    const { state } = this.fnArg as unknown as { state?: unknown };
 
     return {
       type: "steps-found",
@@ -2330,7 +2343,7 @@ class InngestExecutionEngine
           op: StepOpCode.LoopReturn,
           id: hashId(LOOP_RETURN_STEP_ID),
           name: LOOP_RETURN_STEP_ID,
-          data: loopRun.result(state),
+          data: loopResult,
         },
       ],
     };
@@ -2483,6 +2496,13 @@ class InngestExecutionEngine
         loop: this.loopRun.tools,
         defer: this.loopDefer(),
       });
+    }
+
+    fnArg.event = addEventIs(fnArg.event);
+    if (fnArg.events) {
+      fnArg.events = fnArg.events.map((event) => {
+        return addEventIs(event);
+      }) as typeof fnArg.events;
     }
 
     // Aggregate the run's triggering events into its propagated sessions in

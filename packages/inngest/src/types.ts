@@ -290,6 +290,12 @@ export enum StepOpCode {
   DeferAbort = "DeferAbort",
 
   /**
+   * ends one run of a loop.  the data holds the state to commit and the wake,
+   * end, subscribe, and unsubscribe calls from the handler.
+   */
+  LoopReturn = "LoopReturn",
+
+  /**
    * Opens an inbox: the executor writes one pause per source, then saves the
    * open record.
    */
@@ -312,12 +318,6 @@ export enum StepOpCode {
    * read waiting on it and saves a cut at the last message the inbox had.
    */
   SubscribeClose = "SubscribeClose",
-
-  /**
-   * ends one run of a loop.  the data holds the state to commit and the wake,
-   * end, subscribe, and unsubscribe calls from the handler.
-   */
-  LoopReturn = "LoopReturn",
 }
 
 /**
