@@ -10,11 +10,13 @@ import { subscribe } from "../../components/realtime/subscribe/index.ts";
 import type { Realtime } from "../../components/realtime/types.ts";
 import {
   createThreadReader,
+  type ThreadChanged,
   type ThreadMessage,
   type ThreadPart,
   type ThreadSender,
   type ThreadStreamEvent,
   type ThreadStreamPart,
+  textOfParts,
   threadTopic,
 } from "./threads/thread/channel.ts";
 
@@ -82,6 +84,7 @@ export type JoinedThread = {
 
 const readTries = 10;
 const readEveryMs = 300;
+const savedWithinMs = 3000;
 
 /**
  * Shows a thread and talks in it. With `thread` it shows that thread;
@@ -98,6 +101,9 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
   let sent = 0;
   let sends: Promise<void> = Promise.resolve();
   let following = false;
+  // The message for the last run that did not complete, and such runs.
+  let ended: ThreadMessage | undefined;
+  const gone = new Set<string>();
   let seq = 0;
   let status: "idle" | "loading" | "ready" | "error" = thread
     ? "loading"
@@ -149,13 +155,33 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
     }
   };
 
-  const take = (next: OpenedThread) => {
-    id = next.thread;
-    saved = next.messages;
-    seq = next.seq;
+  // What is being sent is saved once its id is among the saved.
+  const settle = () => {
     sending = sending.filter(({ as }) => {
       return !as || !saved.some((message) => message.id === as);
     });
+  };
+
+  const take = (next: OpenedThread) => {
+    id = next.thread;
+
+    // The thread tells of a change before the change can be read, so a read
+    // can be behind what is held, and is then not taken.
+    if (next.seq >= seq) {
+      // What a run that did not complete had said is only known here.
+      const kept = ended && {
+        ...(next.messages.find(({ id: at }) => at === ended?.id) ?? ended),
+        parts: ended.parts,
+        text: ended.text,
+      };
+
+      saved = kept
+        ? [...next.messages.filter(({ id: at }) => at !== kept.id), kept]
+        : next.messages;
+      seq = next.seq;
+    }
+
+    settle();
 
     // A read that works is the end of an error.
     error = undefined;
@@ -165,8 +191,7 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
     }
   };
 
-  // The thread says it changed before the change can be read, and a
-  // finished entry is saved a moment after it is done.
+  // A read is the way back when something the thread said was missed.
   const read = async (want: number, tries: number) => {
     if (!id || closed) {
       return;
@@ -180,26 +205,80 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
 
     change();
 
-    const unsaved = [...live.values()].some(({ entry, done }) => {
-      return done && !saved.some((message) => message.id === entry);
-    });
-
-    if ((unsaved || seq < want) && tries > 0) {
+    if ((unsaved() || seq < want) && tries > 0) {
       reading = setTimeout(() => {
         read(want, tries - 1).catch(fail);
       }, readEveryMs);
     }
   };
 
+  const unsaved = () => {
+    return [...live.values()].some(({ entry, done }) => {
+      return done && !saved.some((message) => message.id === entry);
+    });
+  };
+
   let wanted = 0;
 
-  const readSoon = (want = 0) => {
+  const readSoon = (want = 0, after = 100) => {
     wanted = Math.max(wanted, want);
 
     clearTimeout(reading);
     reading = setTimeout(() => {
-      read(wanted, readTries).catch(fail);
-    }, 100);
+      // Only if it is still owed: the thread may have said it meanwhile.
+      if (unsaved() || seq < wanted) {
+        read(wanted, readTries).catch(fail);
+      }
+    }, after);
+  };
+
+  // What the thread says its log gained is taken as said, with no read.
+  const told = (said: ThreadChanged) => {
+    // Something before this was missed.
+    if (said.from > seq) {
+      readSoon(said.changed);
+
+      return;
+    }
+
+    const added = (said.messages ?? []).filter((message) => {
+      return !saved.some(({ id: at }) => at === message.id);
+    });
+
+    if (added.some(({ role }) => role === "assistant")) {
+      ended = undefined;
+    }
+
+    saved = [...saved.filter(({ id: at }) => at !== ended?.id), ...added];
+
+    if (ended) {
+      saved = [...saved, ended];
+    }
+
+    seq = Math.max(seq, said.changed);
+
+    if (said.ended) {
+      const { run, message } = said.ended;
+      const parts = [...live.values()].flatMap((event) => {
+        return event.entry.startsWith(`${run}:`) &&
+          !saved.some(({ id: at }) => at === event.entry)
+          ? event.parts
+          : [];
+      });
+
+      for (const entry of [...live.keys()]) {
+        if (entry.startsWith(`${run}:`)) {
+          live.delete(entry);
+        }
+      }
+
+      gone.add(run);
+      ended = { ...message, parts, text: textOfParts(parts) };
+      saved = [...saved.filter(({ id: at }) => at !== message.id), ended];
+    }
+
+    settle();
+    change();
   };
 
   const follow = async (token: OpenedThread["token"]) => {
@@ -216,28 +295,29 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
           return;
         }
 
-        const { changed } = (message.data ?? {}) as { changed?: unknown };
+        const said = (message.data ?? {}) as Partial<ThreadChanged>;
 
-        if (typeof changed === "number") {
-          // Nothing to read if a read since has it already.
-          if (changed > seq) {
-            readSoon(changed);
-          }
+        if (typeof said.changed === "number") {
+          told(said as ThreadChanged);
 
           return;
         }
 
         const event = reader.add(message.data as ThreadStreamPart);
 
-        if (!event) {
+        // What is replayed of a run that is known not to have completed is
+        // already shown.
+        if (!event || gone.has(event.entry.split(":")[0] ?? "")) {
           return;
         }
 
         live.set(event.entry, event);
         change();
 
+        // The thread says so when it has the entry: a read is for when
+        // that was missed.
         if (event.done) {
-          readSoon();
+          readSoon(0, savedWithinMs);
         }
       },
       onError: fail,

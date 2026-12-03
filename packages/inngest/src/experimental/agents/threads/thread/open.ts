@@ -8,7 +8,6 @@
 import type { Inngest } from "../../../../components/Inngest.ts";
 import { getClientSubscriptionToken } from "../../../../components/realtime/subscribe/index.ts";
 import type { Realtime } from "../../../../components/realtime/types.ts";
-import type { SenderData } from "../../inbox/events.ts";
 import { agentMessage } from "../../inbox/events.ts";
 import { threadTurnEntry } from "../contract.ts";
 import {
@@ -22,6 +21,7 @@ import {
   threadTopic,
 } from "./channel.ts";
 import { pullThreadPast } from "./loop.ts";
+import { messagesOf } from "./messages.ts";
 
 /**
  * A thread as a UI needs it: what it holds, and how to hear what comes next.
@@ -44,39 +44,6 @@ export type OpenedThread = {
    * What a browser follows the thread with. It only reads this thread.
    */
   token: Realtime.Subscribe.ClientToken & { channel: string };
-};
-
-const senderOf = (from: SenderData | undefined): ThreadSender | undefined => {
-  if (from?.kind === "agent") {
-    return { kind: "agent", name: from.address };
-  }
-
-  return from?.kind === "function"
-    ? { kind: "function", name: from.id }
-    : undefined;
-};
-
-// For a turn saved without its parts. The provider's own blocks: text is
-// whatever says it is text.
-const textOf = (content: unknown): string => {
-  if (typeof content === "string") {
-    return content;
-  }
-
-  // Anything else a sender said is shown as it was sent.
-  if (!Array.isArray(content)) {
-    return content === undefined || content === null
-      ? ""
-      : JSON.stringify(content);
-  }
-
-  return content
-    .map((block: { type?: unknown; text?: unknown }) => {
-      return block?.type === "text" && typeof block.text === "string"
-        ? block.text
-        : "";
-    })
-    .join("");
 };
 
 export type OpenThreadOptions = {
@@ -146,52 +113,9 @@ export const openThread = async (
     }),
   ]);
 
-  const messages: ThreadMessage[] = [];
-
-  for (const entry of pulled.state?.log ?? []) {
-    if (entry.name === agentMessage.name) {
-      const { content, from } = entry.data as {
-        content?: unknown;
-        from?: SenderData;
-      };
-      const text = textOf(content);
-      const sender = senderOf(from);
-
-      messages.push({
-        id: entry.id ?? `in:${entry.seq}`,
-        role: "user",
-        text,
-        parts: text ? [{ type: "text", text }] : [],
-        done: true,
-        ...(sender && { from: sender }),
-      });
-    } else if (entry.own && entry.name === threadTurnEntry) {
-      const turn = entry.data as {
-        messages?: { role: string; content: unknown }[];
-        parts?: ThreadPart[];
-      };
-      const parts =
-        turn.parts ??
-        (turn.messages ?? []).flatMap(({ role, content }): ThreadPart[] => {
-          const text = role === "assistant" ? textOf(content) : "";
-
-          return text ? [{ type: "text", text }] : [];
-        });
-
-      messages.push({
-        id: entry.id ?? `own:${entry.seq}`,
-        role: "assistant",
-        text: textOfParts(parts),
-        parts,
-        done: true,
-        from: { kind: "agent", name: ref },
-      });
-    }
-  }
-
   return {
     thread: threadIdOf(agent, thread),
-    messages,
+    messages: pulled.state ? messagesOf(pulled.state, ref) : [],
     seq: pulled.state?.log.at(-1)?.seq ?? 0,
     ...(sent && { sent }),
     token: { ...token, channel: threadChannel(ref, thread) },

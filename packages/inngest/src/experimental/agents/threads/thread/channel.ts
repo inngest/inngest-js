@@ -61,6 +61,11 @@ export type ThreadMessage = {
   parts: ThreadPart[];
   done: boolean;
   from?: ThreadSender;
+
+  /**
+   * Set on what a run that did not complete had said: why it stopped.
+   */
+  error?: string;
 };
 
 /**
@@ -94,7 +99,23 @@ export type ThreadStreamPart = {
 /**
  * What a thread says once its log has grown: how far the log has got.
  */
-export type ThreadChanged = { changed: number };
+export type ThreadChanged = {
+  /**
+   * How far the log has got, and how far it had got before.
+   */
+  changed: number;
+  from: number;
+
+  /**
+   * What the log gained that a UI shows.
+   */
+  messages?: ThreadMessage[];
+
+  /**
+   * A run that did not complete, as the message that stands for it.
+   */
+  ended?: { run: string; message: ThreadMessage };
+};
 
 /**
  * The text of a message's parts.

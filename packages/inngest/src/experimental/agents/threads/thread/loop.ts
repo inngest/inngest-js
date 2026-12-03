@@ -33,6 +33,7 @@ import type { ThreadListen } from "../thread.ts";
 import { type ThreadChanged, threadChannel, threadTopic } from "./channel.ts";
 import { type ReducerInput, stepIds, type ThreadSelf } from "./effects.ts";
 import { defaultIdleMs } from "./lifecycle.ts";
+import { endedMessage, messageOf } from "./messages.ts";
 import { reduce } from "./reduce.ts";
 
 /**
@@ -346,15 +347,49 @@ export const createThreadLoop = (
         }
       }
 
-      // Whoever shows the thread reads it again once its log has grown. This
-      // is said before the loop commits, so a reader reads until it has it.
-      const grownTo = held.log.at(-1)?.seq;
+      // Whoever shows the thread is told what its log gained, so it need not
+      // read the thread again. This is said before the loop commits.
+      const had = state.log.at(-1)?.seq ?? 0;
+      const has = held.log.at(-1)?.seq ?? 0;
+      const gone =
+        held.last &&
+        held.last.status !== "completed" &&
+        held.last.runId !== state.last?.runId
+          ? held.last
+          : undefined;
 
-      if (grownTo !== undefined && grownTo !== state.log.at(-1)?.seq) {
+      // What a run that did not complete had streamed of an entry the thread
+      // never got is not held any longer.
+      if (gone) {
+        const kept = held.log.filter(({ own, id }) => {
+          return own && id?.startsWith(`${gone.runId}:`);
+        }).length;
+
+        releaseHeld({
+          channel: threadChannel(ref, self.key),
+          topic: threadTopic,
+          keys: [`${gone.runId}:${kept}`],
+        });
+      }
+
+      if (has !== had || gone) {
+        const messages = held.log.flatMap((entry) => {
+          const message = entry.seq > had ? messageOf(entry, ref) : undefined;
+
+          return message ? [message] : [];
+        });
+
         try {
           await client["inngestApi"].publish(
             { channel: threadChannel(ref, self.key), topics: [threadTopic] },
-            { changed: grownTo } satisfies ThreadChanged,
+            {
+              changed: has,
+              from: had,
+              ...(messages.length > 0 && { messages }),
+              ...(gone && {
+                ended: { run: gone.runId, message: endedMessage(gone, ref) },
+              }),
+            } satisfies ThreadChanged,
           );
         } catch {
           // A reader that misses it reads the thread when it next opens it.
