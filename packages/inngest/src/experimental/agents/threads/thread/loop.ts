@@ -16,10 +16,12 @@
 import type { Inngest } from "../../../../components/Inngest.ts";
 import type { InngestFunction } from "../../../../components/InngestFunction.ts";
 import { createLoop } from "../../../../components/LoopFunction.ts";
+import { releaseHeld } from "../../../../components/realtime/release.ts";
 import { internalEvents } from "../../../../helpers/consts.ts";
 import { UnreachableError } from "../../../../helpers/errors.ts";
 import {
   parseThreadEvent,
+  type ThreadAppendData,
   type ThreadState,
   threadAppend,
   threadEnd,
@@ -28,8 +30,10 @@ import {
   threadPoke,
 } from "../contract.ts";
 import type { ThreadListen } from "../thread.ts";
+import { type ThreadChanged, threadChannel, threadTopic } from "./channel.ts";
 import { type ReducerInput, stepIds, type ThreadSelf } from "./effects.ts";
 import { defaultIdleMs } from "./lifecycle.ts";
+import { endedMessage, messageOf } from "./messages.ts";
 import { reduce } from "./reduce.ts";
 
 /**
@@ -40,6 +44,8 @@ export const threadLoopId = (
 ): string => {
   return `${agentId}-thread`;
 };
+
+export { threadChannel, threadTopic };
 
 const empty = (): ThreadState => {
   return { log: [], taken: 0, seen: [] };
@@ -220,6 +226,20 @@ export const createThreadLoop = (
         }
       };
 
+      // What was streamed of an entry is held until the thread has the entry.
+      if (event.name === threadAppend.name) {
+        const { entries = [] } = event.data as ThreadAppendData;
+        const keys = entries.flatMap(({ id }) => (id ? [id] : []));
+
+        if (keys.length > 0) {
+          releaseHeld({
+            channel: threadChannel(ref, self.key),
+            topic: threadTopic,
+            keys,
+          });
+        }
+      }
+
       let held: ThreadState = state;
 
       // An effect that asks something is answered with one more input.
@@ -324,6 +344,58 @@ export const createThreadLoop = (
               );
             }
           }
+        }
+      }
+
+      // Whoever shows the thread is told what its log gained, so it need not
+      // read the thread again. This is said before the loop commits.
+      const had = state.log.at(-1)?.seq ?? 0;
+      const has = held.log.at(-1)?.seq ?? 0;
+      const gone =
+        held.last &&
+        held.last.status !== "completed" &&
+        held.last.runId !== state.last?.runId
+          ? held.last
+          : undefined;
+
+      // What a run that did not complete had streamed of an entry the thread
+      // never got is not held any longer.
+      if (gone) {
+        const kept = held.log.filter(({ own, id }) => {
+          return own && id?.startsWith(`${gone.runId}:`);
+        }).length;
+
+        releaseHeld({
+          channel: threadChannel(ref, self.key),
+          topic: threadTopic,
+          keys: [`${gone.runId}:${kept}`],
+        });
+      }
+
+      if (has !== had || gone) {
+        const messages = held.log.flatMap((entry) => {
+          const message = entry.seq > had ? messageOf(entry, ref) : undefined;
+
+          return message ? [message] : [];
+        });
+
+        try {
+          await client["inngestApi"].publish(
+            { channel: threadChannel(ref, self.key), topics: [threadTopic] },
+            {
+              changed: has,
+              from: had,
+              ...(messages.length > 0 && { messages }),
+              ...(gone && {
+                ended: {
+                  run: gone.runId,
+                  message: endedMessage(gone, ref, has),
+                },
+              }),
+            } satisfies ThreadChanged,
+          );
+        } catch {
+          // A reader that misses it reads the thread when it next opens it.
         }
       }
 

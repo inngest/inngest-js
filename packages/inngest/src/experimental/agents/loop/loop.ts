@@ -46,6 +46,7 @@ import {
   threadLapsedEntry,
   threadWokeEntry,
 } from "../threads/contract.ts";
+import type { ThreadPart, ThreadToolPart } from "../threads/thread/channel.ts";
 import {
   type AgentCompaction,
   type AgentCompactionOptions,
@@ -382,7 +383,18 @@ export interface AgentUsage {
 /**
  * What the loop hands to your `model` function for one call.
  */
+/**
+ * EXPERIMENTAL: a piece of a reply as the model produces it.
+ */
+export type AgentStreamPart = { type: "text"; delta: string };
+
 export interface AgentModelRequest {
+  /**
+   * EXPERIMENTAL: Called with each piece of the reply as it arrives, when
+   * someone is listening. A model that cannot stream ignores it.
+   */
+  emit?: (part: AgentStreamPart) => void;
+
   /**
    * The system prompt, if the loop has one.
    */
@@ -987,6 +999,22 @@ export interface AgentLoopWiring {
   turnsBefore?: () => number;
 
   /**
+   * EXPERIMENTAL: The thread's stream. `emit` takes a piece of a reply as it
+   * is produced. `flush` sends what is held, and is told when the reply was
+   * the last of the loop's run.
+   */
+  stream?: {
+    emit: (part: AgentStreamPart, turn: number) => void;
+    flush: (done: boolean) => Promise<void>;
+    tool: (turn: number, index: number, tool: ThreadToolPart) => Promise<void>;
+
+    /**
+     * Whether a tool part says what the tool was called with and returned.
+     */
+    toolData?: boolean;
+  };
+
+  /**
    * Records the turn inside the model call's step, so it costs no step of its
    * own. What it returns rides with the reply.
    */
@@ -1298,6 +1326,18 @@ export interface Remembered {
  */
 export interface RememberedTurn {
   messages: ModelMessage[];
+
+  /**
+   * What the agent said in this run of the loop, as a UI shows it: the text
+   * of each reply and the tools it ran, in order.
+   */
+  parts?: ThreadPart[];
+
+  /**
+   * Set by the thread's writer: how far into the thread's log the run had
+   * read when it said this.
+   */
+  after?: number;
   replace?: true;
   compaction?: AgentCompaction;
 }
@@ -1417,6 +1457,9 @@ const runLoop = async <TTools extends SandboxTools>(
   let compaction: AgentCompaction | undefined = stored?.compaction;
   const compactWith = compactionFor(options.compaction, model.contextWindow);
 
+  // What this run of the loop said, for whoever shows the thread.
+  const parts: ThreadPart[] = [];
+
   // The question the last reply ended the turn on, if it did.
   let askedNow: string | undefined;
   const finish = async (
@@ -1429,6 +1472,7 @@ const runLoop = async <TTools extends SandboxTools>(
     // A loop given a history of its own replaces what the thread kept.
     await wiring?.history?.add({
       messages: messages.slice(stored?.history.length ?? 0),
+      ...(parts.length > 0 && { parts }),
       ...(options.history !== undefined && { replace: true }),
       ...(compaction && { compaction }),
     });
@@ -1529,6 +1573,7 @@ const runLoop = async <TTools extends SandboxTools>(
         const last = turn === maxTurns && options.wrapUp !== undefined;
         const started = Date.now();
         let answer: AgentModelResponse;
+        let done = false;
         let made: AgentCompaction | undefined;
         let summaryUsage: AgentUsage | undefined;
         let sent = messages;
@@ -1571,9 +1616,18 @@ const runLoop = async <TTools extends SandboxTools>(
             ...(last
               ? { toolChoice: "none" as const }
               : toolChoice !== "auto" && { toolChoice }),
+            ...(wiring?.stream && {
+              emit: (part: AgentStreamPart) => {
+                wiring.stream?.emit(part, turn);
+              },
+            }),
           });
+          // A reply that calls no tool is the last of this run of the loop.
+          done = answer.toolCalls.length === 0;
         } catch (error) {
           throw sortModelError(error);
+        } finally {
+          await wiring?.stream?.flush(done);
         }
 
         scoreThisStep("agent.model_ms", Date.now() - started);
@@ -1655,6 +1709,10 @@ const runLoop = async <TTools extends SandboxTools>(
     said = text || said;
     messages.push(reply.message);
 
+    if (text) {
+      parts.push({ type: "text", text });
+    }
+
     const turnInfo: AgentTurn = {
       turn,
       stepId: modelStep,
@@ -1728,6 +1786,17 @@ const runLoop = async <TTools extends SandboxTools>(
     };
     let done: { result: AgentToolResult; run: AgentToolRun<TTools> }[];
 
+    await Promise.all(
+      reply.toolCalls.map(({ id: callId, name, input }, index) => {
+        return wiring?.stream?.tool(turn, index, {
+          id: callId,
+          name,
+          status: "running",
+          ...(wiring.stream.toolData && { input }),
+        });
+      }),
+    );
+
     if (parallelTools) {
       done = await Promise.all(reply.toolCalls.map(run));
     } else {
@@ -1736,6 +1805,21 @@ const runLoop = async <TTools extends SandboxTools>(
       for (const [index, call] of reply.toolCalls.entries()) {
         done.push(await run(call, index));
       }
+    }
+
+    for (const [index, { run: finished }] of done.entries()) {
+      const tool = {
+        id: finished.call.id,
+        name: finished.name as string,
+        status: finished.isError ? ("error" as const) : ("done" as const),
+        ...(wiring?.stream?.toolData && {
+          input: finished.call.input,
+          output: finished.output,
+        }),
+      };
+
+      parts.push({ type: "tool", ...tool });
+      await wiring?.stream?.tool(turn, index, tool);
     }
 
     toolRuns.push(...done.map(({ run: finished }) => finished));

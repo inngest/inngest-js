@@ -224,6 +224,17 @@ export interface AgentFunctionConfig<
   id: string;
 
   /**
+   * What whoever shows the agent's threads is told.
+   */
+  ui?: {
+    /**
+     * Whether a tool part says what the tool was called with and what it
+     * returned, as well as that it ran. Default true.
+     */
+    toolData?: boolean;
+  };
+
+  /**
    * EXPERIMENTAL, for tests: a run of an agent with no handler of its own
    * makes one model call of a job and a later run carries the job on. By
    * default a run carries a job to its end, and reads what arrives mid-job

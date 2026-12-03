@@ -29,6 +29,8 @@ export default defineConfig({
     "src/redwood.ts",
     "src/remix.ts",
     "src/experimental/agents/index.ts",
+    "src/experimental/agents/ui.ts",
+    "src/experimental/agents/ui/react.ts",
     "src/experimental/durable-endpoints/index.ts",
     "src/experimental/durable-endpoints/client.ts",
     "src/sveltekit.ts",

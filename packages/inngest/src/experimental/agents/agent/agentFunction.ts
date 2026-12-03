@@ -88,6 +88,8 @@ import {
   threadTimer,
   threadTurnEntry,
 } from "../threads/contract.ts";
+import { threadChannel } from "../threads/thread/loop.ts";
+import { createStreamWriter } from "../threads/thread/stream.ts";
 import {
   agentFinishedEvent,
   agentMessageEvent,
@@ -154,7 +156,7 @@ import type { LastRun } from "./recovery.ts";
 import { starterOfKey, taggedKeyAddress } from "./relations.ts";
 import { type AwaitedMessage, runToItsEnd } from "./run/closing.ts";
 import { defaultModelBody } from "./run/defaultBody.ts";
-import { createThreadWriter } from "./run/threadWriter.ts";
+import { createThreadWriter, type HeldTurn } from "./run/threadWriter.ts";
 import {
   createAgentThread,
   passInvocation,
@@ -850,7 +852,7 @@ export function createAgentFunction(
         for (const [id, text] of Object.entries(openBefore?.questions ?? {})) {
           questions.ask(id, text);
         }
-        const heldTurns: RememberedTurn[] = [];
+        const heldTurns: HeldTurn[] = [];
         let turnsCarried = resume?.turns ?? 0;
         let turnsUsed = 0;
 
@@ -1004,6 +1006,9 @@ export function createAgentFunction(
         // The loop reads this when it runs, inside the agent, whichever way
         // the app made it. What it remembers is the thread's: each run of the
         // loop is sent to the log as one entry, with how far the run has read.
+        // The loops this run has finished: each is one entry of the thread.
+        let keptTurns = 0;
+
         bridge.wiring = createLoopWiring({
           config,
           inbox: inbox as unknown as Parameters<
@@ -1012,19 +1017,32 @@ export function createAgentFunction(
           limits,
           questions,
           ...(startMessage.id && { triggerId: startMessage.id }),
+          stream: {
+            ...createStreamWriter({
+              client,
+              channel: threadChannel(`${client.id}/${config.id}`, threadKey),
+              attempt: ctx.attempt,
+              entry: () => {
+                return `${runId}:${keptTurns}`;
+              },
+              after: taken,
+            }),
+            toolData: config.ui?.toolData !== false,
+          },
           history: {
             read: () => {
               return remembered;
             },
             add: async (turn) => {
               remembered = rememberedWith(remembered, turn);
+              keptTurns += 1;
 
               // The newest turn is kept back for the run's end, so the end
               // and the last turn reach the thread as one event. A turn
               // before it is sent now, unless the run is stopping mid-job.
               const earlier = bridge.yielded ? [] : heldTurns.splice(0);
 
-              heldTurns.push(turn);
+              heldTurns.push({ ...turn, after: taken() });
 
               for (const sent of earlier) {
                 await writer.turn(sent);
@@ -1148,7 +1166,7 @@ export function createAgentFunction(
                       address: opening.address,
                       thread: opening.key,
                     }
-                  : { kind: "function" as const, run: opening.id }),
+                  : { kind: "function" as const, run: opening.key }),
                 start: opening.thread !== undefined,
               };
         const runBriefing: RunBriefingFacts = {

@@ -82,6 +82,11 @@ export namespace InngestApi {
 
   export interface PublishOptions extends Subscription {
     runId?: string;
+
+    /**
+     * Hold the message under this key, for subscribers that ask for a replay.
+     */
+    hold?: string;
   }
 
   export interface SendSignalOptions {
@@ -328,6 +333,9 @@ export class InngestApi {
     url.searchParams.set("channel", publishOptions.channel || "");
     if (publishOptions.runId) {
       url.searchParams.set("run_id", publishOptions.runId);
+    }
+    if (publishOptions.hold) {
+      url.searchParams.set("hold", publishOptions.hold);
     }
     for (const topic of publishOptions.topics) {
       url.searchParams.append("topic", topic);

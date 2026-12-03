@@ -187,6 +187,7 @@ export enum headerKeys {
   InngestJobId = "x-inngest-job-id",
   RequestVersion = "x-inngest-req-version",
   RetryAfter = "retry-after",
+  RealtimeRelease = "x-inngest-realtime-release",
   InngestServerKind = "x-inngest-server-kind",
   InngestExpectedServerKind = "x-inngest-expected-server-kind",
   InngestSyncKind = "x-inngest-sync-kind",

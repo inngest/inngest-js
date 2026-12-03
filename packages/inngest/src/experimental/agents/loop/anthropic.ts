@@ -87,7 +87,10 @@ export interface AnthropicClientShape {
       params: any,
       // biome-ignore lint/suspicious/noExplicitAny: matched against any client's params
       options?: any,
-    ): { finalMessage(): PromiseLike<AnthropicReply> };
+    ): {
+      finalMessage(): PromiseLike<AnthropicReply>;
+      on?(event: "text", listener: (delta: string) => void): unknown;
+    };
   };
 }
 
@@ -315,6 +318,12 @@ export interface AnthropicCall {
    * call fails the step, which Inngest retries. The schema describes an object.
    */
   output?: StandardSchemaV1;
+
+  /**
+   * EXPERIMENTAL: Called with each piece of the reply as it arrives. The
+   * loop passes it when the thread is streamed.
+   */
+  emit?: AgentModelRequest["emit"];
 
   /**
    * The call's number, given to a `volatile` function. Default 1.
@@ -907,16 +916,24 @@ export const anthropic = <const C extends AnthropicClientShape>(
       try {
         const body = buildBody(current, given);
 
-        if (streaming) {
+        const emit = given.emit;
+
+        if (streaming || (emit && client.messages.stream)) {
           if (!client.messages.stream) {
             throw new NonRetriableError(
               "anthropic() needs a client with messages.stream for this maxTokens",
             );
           }
 
-          reply = await client.messages
-            .stream(body, requestOptions)
-            .finalMessage();
+          const stream = client.messages.stream(body, requestOptions);
+
+          if (emit) {
+            stream.on?.("text", (delta) => {
+              emit({ type: "text", delta });
+            });
+          }
+
+          reply = await stream.finalMessage();
         } else {
           reply = await client.messages.create(body, requestOptions);
         }
