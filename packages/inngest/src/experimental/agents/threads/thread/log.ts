@@ -12,6 +12,7 @@ import {
   type ThreadEntry,
   type ThreadEvent,
   type ThreadState,
+  threadEndedEntry,
 } from "../contract.ts";
 
 const seenKept = 200;
@@ -21,8 +22,13 @@ const seenKept = 200;
  */
 export const hasUnread = (state: ThreadState): boolean => {
   return state.log.some((entry) => {
-    // A quiet entry is read by a run that is there and never starts one.
-    return !entry.own && entry.seq > state.taken && !isQuiet(entry.data);
+    // The thread's own quiet entry is read by a run that is there and never
+    // starts one. An event from outside always does, whatever its data says.
+    return (
+      !entry.own &&
+      entry.seq > state.taken &&
+      !(entry.name === threadEndedEntry && isQuiet(entry.data))
+    );
   });
 };
 
