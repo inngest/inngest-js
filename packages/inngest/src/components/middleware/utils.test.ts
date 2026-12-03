@@ -41,6 +41,28 @@ describe("stepTypeFromOpCode", () => {
     ).toBe("sendEvent");
   });
 
+  test("StepPlanned with type 'step.sendSignal' returns 'sendSignal' and is not warned about", () => {
+    const warnings: unknown[] = [];
+    const quiet = {
+      ...logger,
+      warn: (...args: unknown[]) => {
+        warnings.push(args);
+      },
+    };
+
+    expect(
+      stepTypeFromOpCode(
+        StepOpCode.StepPlanned,
+        {
+          type: "step.sendSignal",
+          signal: "my-signal",
+        },
+        quiet as never,
+      ),
+    ).toBe("sendSignal");
+    expect(warnings).toEqual([]);
+  });
+
   test("StepPlanned with type 'step.realtime.publish' returns 'realtime.publish'", () => {
     expect(
       stepTypeFromOpCode(
@@ -51,6 +73,24 @@ describe("stepTypeFromOpCode", () => {
         logger,
       ),
     ).toBe("realtime.publish");
+  });
+
+  test.each([
+    [StepOpCode.Subscribe, "subscribe"],
+    [StepOpCode.SubscribeWait, "subscribe.wait"],
+    [StepOpCode.SubscribeClose, "subscribe.close"],
+    [StepOpCode.SubscribeRead, "subscribe.read"],
+  ])("the inbox op %s is %s and is not warned about", (op, type) => {
+    const warnings: unknown[] = [];
+    const quiet = {
+      ...logger,
+      warn: (...args: unknown[]) => {
+        warnings.push(args);
+      },
+    };
+
+    expect(stepTypeFromOpCode(op, undefined, quiet as never)).toBe(type);
+    expect(warnings).toEqual([]);
   });
 
   test("StepPlanned with unknown type returns 'unknown'", () => {

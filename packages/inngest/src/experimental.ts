@@ -98,6 +98,17 @@ export {
 } from "./components/InngestSandbox.ts";
 // Scoring
 export { scoreMiddleware } from "./components/InngestScore.ts";
+// Inboxes (step.subscribe)
+export type {
+  BatchOptions,
+  Inbox,
+  InboxMessage,
+  InboxMessageOf,
+  InboxSources,
+  ReadOptions,
+  UntypedInboxMessage,
+} from "./components/inbox/Inbox.ts";
+export { inboxMiddleware } from "./components/inbox/middleware.ts";
 export type {
   CreateLoopInput,
   LoopContext,

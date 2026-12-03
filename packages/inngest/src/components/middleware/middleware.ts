@@ -253,7 +253,13 @@ export namespace Middleware {
     | "realtime.publish"
     | "run"
     | "sendEvent"
+    | "sendSignal"
     | "sleep"
+    | "subscribe"
+    | "subscribe.close"
+    | "subscribe.message"
+    | "subscribe.read"
+    | "subscribe.wait"
     | "waitForEvent"
     | "waitForSignal"
   >;
