@@ -22,6 +22,12 @@ import {
 type Kind = AppendMessage["kind"];
 
 /**
+ * A turn kept back to be sent later, with how far the run had read when it
+ * was written: that says where the turn sits among what arrived meanwhile.
+ */
+export type HeldTurn = RememberedTurn & { after?: number };
+
+/**
  * The messages of one append: one of a kind at most.
  */
 type Parts = {
@@ -85,7 +91,7 @@ export type RunEnding =
        * The run's last turns, sent with its end: appends are not ordered, and
        * the next run must find them in the log.
        */
-      turns: RememberedTurn[];
+      turns: HeldTurn[];
 
       /**
        * Model turns the job has used so far, over all its runs.
@@ -104,7 +110,7 @@ export type RunEnding =
        * The run's last turn, sent with its end: appends are not ordered, and
        * the next run must find it in the log.
        */
-      turns: RememberedTurn[];
+      turns: HeldTurn[];
 
       /**
        * The run ended its own thread: the thread ends with it.
@@ -140,7 +146,7 @@ export type ThreadWriter = {
    * stands. An append on its own says the run is still going: the run's last
    * turn goes with its end.
    */
-  turn: (turn: RememberedTurn) => Promise<void>;
+  turn: (turn: HeldTurn) => Promise<void>;
 
   /**
    * Says a sandbox changed. While `holdingSandboxes` runs, the change is
@@ -262,7 +268,7 @@ export const createThreadWriter = (options: {
                 name: threadTurnEntry,
                 // How far the run had read says where the turn sits among
                 // what arrived while it was written.
-                data: { ...turn, after: said.taken?.seq },
+                data: { ...turn, after: turn.after ?? said.taken?.seq },
               },
             ],
           },
@@ -337,9 +343,11 @@ export const createThreadWriter = (options: {
         return;
       }
 
+      const said = sinceLastSaid();
+
       await send("thread:end", [
         eventOf({
-          ...sinceLastSaid(),
+          ...said,
           ...(Object.keys(ending.sandboxes).length > 0 && {
             sandboxes: { kind: "sandboxes", changes: ending.sandboxes },
           }),
@@ -347,7 +355,11 @@ export const createThreadWriter = (options: {
             turns: {
               kind: "turns",
               entries: ending.turns.map((turn) => {
-                return { name: threadTurnEntry, data: turn };
+                return {
+                  id: entryId(),
+                  name: threadTurnEntry,
+                  data: { ...turn, after: turn.after ?? said.taken?.seq },
+                };
               }),
             },
           }),

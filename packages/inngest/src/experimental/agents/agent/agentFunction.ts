@@ -156,7 +156,7 @@ import type { LastRun } from "./recovery.ts";
 import { starterOfKey, taggedKeyAddress } from "./relations.ts";
 import { type AwaitedMessage, runToItsEnd } from "./run/closing.ts";
 import { defaultModelBody } from "./run/defaultBody.ts";
-import { createThreadWriter } from "./run/threadWriter.ts";
+import { createThreadWriter, type HeldTurn } from "./run/threadWriter.ts";
 import {
   createAgentThread,
   passInvocation,
@@ -852,7 +852,7 @@ export function createAgentFunction(
         for (const [id, text] of Object.entries(openBefore?.questions ?? {})) {
           questions.ask(id, text);
         }
-        const heldTurns: RememberedTurn[] = [];
+        const heldTurns: HeldTurn[] = [];
         let turnsCarried = resume?.turns ?? 0;
         let turnsUsed = 0;
 
@@ -1042,7 +1042,7 @@ export function createAgentFunction(
               // before it is sent now, unless the run is stopping mid-job.
               const earlier = bridge.yielded ? [] : heldTurns.splice(0);
 
-              heldTurns.push(turn);
+              heldTurns.push({ ...turn, after: taken() });
 
               for (const sent of earlier) {
                 await writer.turn(sent);
