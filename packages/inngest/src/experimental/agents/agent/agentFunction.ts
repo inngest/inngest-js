@@ -919,10 +919,6 @@ export function createAgentFunction(
             return undefined;
           }
 
-          if (raw.name === agentMessageEvent && raw.id?.startsWith("msg:")) {
-            awaited.push({ id: raw.id, seq: entry.seq });
-          }
-
           const sender = (unwrapped.data as { from?: SenderData } | undefined)
             ?.from;
 
@@ -930,27 +926,12 @@ export function createAgentFunction(
             Object.assign(unwrapped, { from: senderFrom(client, sender) });
           }
 
-          if (
-            unwrapped.name === agentFinishedEvent &&
-            typeof sender?.key === "string" &&
-            finishedOutcomeOf(unwrapped.data) !== "waiting" &&
-            finishedOutcomeOf(unwrapped.data) !== "needs_input"
-          ) {
-            settleChild(instance, sender.key);
-          }
+          const question =
+            unwrapped.name === agentQuestionEvent
+              ? (unwrapped.data as AgentQuestionData)
+              : undefined;
 
-          if (unwrapped.name === agentAnswer.name) {
-            const re = answerReOf(unwrapped.data);
-
-            if (typeof re === "string") {
-              questions.answer(re);
-            }
-          }
-
-          if (unwrapped.name === agentQuestionEvent) {
-            const question = unwrapped.data as AgentQuestionData;
-
-            questions.receive(question);
+          if (question) {
             Object.assign(unwrapped, {
               reply: (given: string | { outcome: "refused" }) => {
                 // Marked first: a question that code answered costs the model
@@ -966,7 +947,45 @@ export function createAgentFunction(
             });
           }
 
-          return unwrapped as unknown as AgentMessage;
+          // What the run keeps of a message it was given: nothing is settled
+          // or answered by a message the handler has not read.
+          const handed = () => {
+            if (raw.name === agentMessageEvent && raw.id?.startsWith("msg:")) {
+              awaited.push({ id: raw.id, seq: entry.seq });
+            }
+
+            if (
+              unwrapped.name === agentFinishedEvent &&
+              typeof sender?.key === "string" &&
+              finishedOutcomeOf(unwrapped.data) !== "waiting" &&
+              finishedOutcomeOf(unwrapped.data) !== "needs_input"
+            ) {
+              settleChild(instance, sender.key);
+            }
+
+            if (unwrapped.name === agentAnswer.name) {
+              const re = answerReOf(unwrapped.data);
+
+              if (typeof re === "string") {
+                questions.answer(re);
+              }
+            }
+
+            if (question) {
+              questions.receive(question);
+            }
+          };
+          const message = unwrapped as unknown as AgentMessage;
+
+          // The run holds the entry that woke it whether or not its body
+          // reads the inbox.
+          if (started) {
+            handed();
+
+            return { message };
+          }
+
+          return { message, handed };
         };
 
         // A run holds the entry that woke it whether or not its body reads

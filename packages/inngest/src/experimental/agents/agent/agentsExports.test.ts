@@ -24,6 +24,7 @@ import type {
   SandboxToolNames,
   TriggerEvent,
 } from "../index.ts";
+import type { ThreadInbox } from "../threads/threadLoop.ts";
 
 test("every field of an AgentTypes bag can be named from the entry", () => {
   const client = new Inngest({
@@ -39,7 +40,7 @@ test("every field of an AgentTypes bag can be named from the entry", () => {
   };
 
   const helper = (context: AgentBodyContext<Bag>) => {
-    expectTypeOf(context.inbox).toExtend<Inbox<AgentMessage>>();
+    expectTypeOf(context.inbox).toExtend<ThreadInbox<AgentMessage>>();
     expectTypeOf(context.thread).toHaveProperty("key");
   };
 

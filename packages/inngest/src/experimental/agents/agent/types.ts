@@ -62,6 +62,7 @@ import type {
 } from "../sandboxes/defs.ts";
 import type { SkillSources } from "../skills/skills.ts";
 import type { ThreadHandle, TriggerEvent } from "../threads/thread.ts";
+import type { ThreadInbox } from "../threads/threadLoop.ts";
 import type {
   ThreadKeyConfig,
   ThreadPlace,
@@ -695,9 +696,10 @@ export interface AgentBodyFields<TTypes extends AgentTypes = AgentTypes> {
 
   /**
    * Messages sent to the thread, one per delivery, in order. The first is the
-   * event that started the run.
+   * event that started the run. A read never waits: it returns `null` when
+   * nothing is unread.
    */
-  inbox: Inbox<
+  inbox: ThreadInbox<
     AgentMessage<AgentTypesOf<TTypes>["event"], AgentTypesOf<TTypes>["sources"]>
   >;
 
