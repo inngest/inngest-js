@@ -64,10 +64,12 @@ export type ThreadMessage = {
 
   /**
    * Where a UI got the message: from the thread's saved log, from a reply
-   * still being streamed, or from a user's own send not yet saved. A streamed
-   * reply becomes `"saved"` once the log has it.
+   * still being streamed, or from a user's own send not yet saved. A reply
+   * whose first piece the UI was given was one the server held for it is
+   * `"replayed"`, and stays so as live pieces extend it. A streamed or
+   * replayed reply becomes `"saved"` once the log has it.
    */
-  source?: "saved" | "streamed" | "sending";
+  source?: "saved" | "replayed" | "streamed" | "sending";
 
   /**
    * Where the message sits in the thread, for sorting: a reply sits after
@@ -123,6 +125,11 @@ export type ThreadStreamEvent = {
    * How far into the thread's log the run writing it has read.
    */
   after?: number;
+
+  /**
+   * Set when the first piece of the entry the reader was given was replayed.
+   */
+  replayed?: boolean;
 };
 
 /**
@@ -140,6 +147,12 @@ export type ThreadStreamPart = {
   delta?: string;
   tool?: ThreadToolPart;
   done?: boolean;
+
+  /**
+   * Not published: set by whoever reads it, from the realtime message it
+   * came in, when the server replayed it.
+   */
+  replayed?: boolean;
 };
 
 /**
@@ -188,7 +201,12 @@ type HeldPart = {
 export const createThreadReader = () => {
   const entries = new Map<
     string,
-    { parts: Map<string, HeldPart>; done: boolean; after?: number }
+    {
+      parts: Map<string, HeldPart>;
+      done: boolean;
+      after?: number;
+      replayed: boolean;
+    }
   >();
 
   return {
@@ -203,7 +221,11 @@ export const createThreadReader = () => {
       let entry = entries.get(piece.entry);
 
       if (!entry) {
-        entry = { parts: new Map(), done: false };
+        entry = {
+          parts: new Map(),
+          done: false,
+          replayed: piece.replayed === true,
+        };
         entries.set(piece.entry, entry);
       }
 
@@ -266,6 +288,7 @@ export const createThreadReader = () => {
         parts,
         done: entry.done,
         ...(entry.after !== undefined && { after: entry.after }),
+        ...(entry.replayed && { replayed: true }),
       };
     },
   };

@@ -173,7 +173,7 @@ export async function* streamThread(
       replay: true,
     },
     (message) => {
-      queue.push(message.data as Part);
+      queue.push({ ...(message.data as Part), replayed: message.replayed });
       wake?.();
     },
   );

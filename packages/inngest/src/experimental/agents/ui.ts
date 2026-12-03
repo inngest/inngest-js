@@ -126,7 +126,7 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
           text: event.text,
           parts: event.parts,
           done: event.done,
-          source: "streamed",
+          source: event.replayed ? "replayed" : "streamed",
           // A run that has read past what is saved here has read what is
           // being sent, and its reply sits after that.
           ...(event.after !== undefined &&
@@ -303,7 +303,7 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
       key: token.key,
       apiBaseUrl: token.apiBaseUrl,
       replay: true,
-      onMessage: (message: { data: unknown }) => {
+      onMessage: (message: { data: unknown; replayed?: boolean }) => {
         if (closed) {
           return;
         }
@@ -316,7 +316,10 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
           return;
         }
 
-        const event = reader.add(message.data as ThreadStreamPart);
+        const event = reader.add({
+          ...(message.data as ThreadStreamPart),
+          replayed: message.replayed,
+        });
 
         // What is replayed of a run that is known not to have completed is
         // already shown.

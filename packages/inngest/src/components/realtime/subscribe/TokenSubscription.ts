@@ -259,6 +259,7 @@ export class TokenSubscription {
               runId: msg.run_id,
               kind: "data",
               envId: msg.env_id,
+              replayed: msg.replayed,
             });
           }
 
@@ -277,6 +278,7 @@ export class TokenSubscription {
               runId: msg.run_id,
               kind: "run",
               envId: msg.env_id,
+              replayed: msg.replayed,
             });
           }
 
