@@ -1,4 +1,3 @@
-import { heldReleases } from "./realtime/release.ts";
 import { z } from "zod/v3";
 import {
   defaultMaxRetries,
@@ -83,6 +82,7 @@ import {
   InngestFunction,
 } from "./InngestFunction.ts";
 import { buildWrapRequestChain, type Middleware } from "./middleware/index.ts";
+import { heldReleases } from "./realtime/release.ts";
 import { sdkFeatureObservations } from "./sdkFeatureObservations.ts";
 
 /**
