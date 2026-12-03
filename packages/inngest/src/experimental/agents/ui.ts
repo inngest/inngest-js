@@ -126,6 +126,7 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
           text: event.text,
           parts: event.parts,
           done: event.done,
+          source: "streamed",
           // A run that has read past what is saved here has read what is
           // being sent, and its reply sits after that.
           ...(event.after !== undefined &&
@@ -137,8 +138,12 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
 
     state = {
       messages: inThreadOrder([
-        ...saved,
-        ...sending.map(({ message }) => message),
+        ...saved.map(
+          (message): ThreadMessage => ({ ...message, source: "saved" }),
+        ),
+        ...sending.map(
+          ({ message }): ThreadMessage => ({ ...message, source: "sending" }),
+        ),
         ...writing,
       ]),
       status:

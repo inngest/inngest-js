@@ -63,6 +63,13 @@ export type ThreadMessage = {
   from?: ThreadSender;
 
   /**
+   * Where a UI got the message: from the thread's saved log, from a reply
+   * still being streamed, or from a user's own send not yet saved. A streamed
+   * reply becomes `"saved"` once the log has it.
+   */
+  source?: "saved" | "streamed" | "sending";
+
+  /**
    * Where the message sits in the thread, for sorting: a reply sits after
    * what its run had read, not after what arrived while it was written.
    * Messages are handed over in this order already.
