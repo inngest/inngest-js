@@ -10,8 +10,10 @@ import { subscribe } from "../../components/realtime/subscribe/index.ts";
 import type { Realtime } from "../../components/realtime/types.ts";
 import {
   createThreadReader,
+  inThreadOrder,
   type ThreadChanged,
   type ThreadMessage,
+  type ThreadOrder,
   type ThreadPart,
   type ThreadSender,
   type ThreadStreamEvent,
@@ -124,15 +126,21 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
           text: event.text,
           parts: event.parts,
           done: event.done,
+          // A run that has read past what is saved here has read what is
+          // being sent, and its reply sits after that.
+          ...(event.after !== undefined &&
+            event.after <= seq && {
+              order: [event.after, 1, Number.MAX_SAFE_INTEGER] as ThreadOrder,
+            }),
         };
       });
 
     state = {
-      messages: [
+      messages: inThreadOrder([
         ...saved,
         ...sending.map(({ message }) => message),
         ...writing,
-      ],
+      ]),
       status:
         status === "ready" &&
         (sending.length > 0 || writing.some(({ done }) => !done))

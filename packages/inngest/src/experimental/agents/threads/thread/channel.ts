@@ -63,9 +63,42 @@ export type ThreadMessage = {
   from?: ThreadSender;
 
   /**
+   * Where the message sits in the thread, for sorting: a reply sits after
+   * what its run had read, not after what arrived while it was written.
+   * Messages are handed over in this order already.
+   */
+  order?: ThreadOrder;
+
+  /**
    * Set on what a run that did not complete had said: why it stopped.
    */
   error?: string;
+};
+
+/**
+ * How far into the thread's log a message's author had read, whether it is
+ * a reply, and its own place in the log.
+ */
+export type ThreadOrder = [after: number, reply: 0 | 1, seq: number];
+
+/**
+ * Sorts messages into the order a thread shows them in. One with no order
+ * is not in the thread yet, and stays where it is after the ones that are.
+ */
+export const inThreadOrder = (messages: ThreadMessage[]): ThreadMessage[] => {
+  return messages
+    .map((message, index) => ({ message, index }))
+    .sort((a, b) => {
+      const x = a.message.order;
+      const y = b.message.order;
+
+      if (!x || !y) {
+        return x ? -1 : y ? 1 : a.index - b.index;
+      }
+
+      return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || a.index - b.index;
+    })
+    .map(({ message }) => message);
 };
 
 /**
@@ -78,6 +111,11 @@ export type ThreadStreamEvent = {
   text: string;
   parts: ThreadPart[];
   done: boolean;
+
+  /**
+   * How far into the thread's log the run writing it has read.
+   */
+  after?: number;
 };
 
 /**
@@ -91,6 +129,7 @@ export type ThreadStreamPart = {
   part: [turn: number, place: number];
   attempt: number;
   seq: number;
+  after?: number;
   delta?: string;
   tool?: ThreadToolPart;
   done?: boolean;
@@ -142,7 +181,7 @@ type HeldPart = {
 export const createThreadReader = () => {
   const entries = new Map<
     string,
-    { parts: Map<string, HeldPart>; done: boolean }
+    { parts: Map<string, HeldPart>; done: boolean; after?: number }
   >();
 
   return {
@@ -198,6 +237,10 @@ export const createThreadReader = () => {
 
       entry.done ||= piece.done === true;
 
+      if (typeof piece.after === "number") {
+        entry.after = Math.max(entry.after ?? 0, piece.after);
+      }
+
       const parts = [...entry.parts.values()]
         .sort((a, b) => a.part[0] - b.part[0] || a.part[1] - b.part[1])
         .flatMap((part): ThreadPart[] => {
@@ -215,6 +258,7 @@ export const createThreadReader = () => {
         text: textOfParts(parts),
         parts,
         done: entry.done,
+        ...(entry.after !== undefined && { after: entry.after }),
       };
     },
   };

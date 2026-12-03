@@ -387,7 +387,10 @@ export const createThreadLoop = (
               from: had,
               ...(messages.length > 0 && { messages }),
               ...(gone && {
-                ended: { run: gone.runId, message: endedMessage(gone, ref) },
+                ended: {
+                  run: gone.runId,
+                  message: endedMessage(gone, ref, has),
+                },
               }),
             } satisfies ThreadChanged,
           );

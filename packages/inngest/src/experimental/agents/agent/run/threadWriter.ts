@@ -241,13 +241,23 @@ export const createThreadWriter = (options: {
 
   return {
     turn: async (turn) => {
+      const said = sinceLastSaid();
+
       await send(
         `thread:append:${turns++}`,
         eventOf({
-          ...sinceLastSaid(),
+          ...said,
           turns: {
             kind: "turns",
-            entries: [{ id: entryId(), name: threadTurnEntry, data: turn }],
+            entries: [
+              {
+                id: entryId(),
+                name: threadTurnEntry,
+                // How far the run had read says where the turn sits among
+                // what arrived while it was written.
+                data: { ...turn, after: said.taken?.seq },
+              },
+            ],
           },
         }),
       );

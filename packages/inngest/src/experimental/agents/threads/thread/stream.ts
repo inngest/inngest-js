@@ -39,6 +39,11 @@ export const createStreamWriter = (options: {
    * The id of the thread entry what is emitted now will be part of.
    */
   entry: () => string;
+
+  /**
+   * How far into the thread's log the run has read.
+   */
+  after?: () => number;
 }) => {
   const { client, channel, attempt } = options;
   // A part's pieces are numbered from 0 by whoever writes the part, so a
@@ -59,7 +64,10 @@ export const createStreamWriter = (options: {
   };
 
   // One after another, so what is held of an entry is in order.
-  const publish = (piece: Part) => {
+  const publish = (said: Part) => {
+    const after = options.after?.();
+    const piece = after === undefined ? said : { ...said, after };
+
     sending = sending.then(async () => {
       try {
         await client["inngestApi"].publish(

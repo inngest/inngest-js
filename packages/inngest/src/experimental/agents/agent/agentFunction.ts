@@ -1001,6 +1001,7 @@ export function createAgentFunction(
               entry: () => {
                 return `${runId}:${keptTurns}`;
               },
+              after: taken,
             }),
             toolData: config.ui?.toolData !== false,
           },

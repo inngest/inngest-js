@@ -7,6 +7,7 @@ import type { LastRun } from "../../agent/recovery.ts";
 import { agentMessage, type SenderData } from "../../inbox/events.ts";
 import { type ThreadEntry, threadTurnEntry } from "../contract.ts";
 import {
+  inThreadOrder,
   type ThreadMessage,
   type ThreadPart,
   type ThreadSender,
@@ -68,6 +69,7 @@ export const messageOf = (
       parts: text ? [{ type: "text", text }] : [],
       done: true,
       ...(sender && { from: sender }),
+      order: [entry.seq, 0, entry.seq],
     };
   }
 
@@ -75,6 +77,7 @@ export const messageOf = (
     const turn = entry.data as {
       messages?: { role: string; content: unknown }[];
       parts?: ThreadPart[];
+      after?: number;
     };
     const parts =
       turn.parts ??
@@ -91,6 +94,8 @@ export const messageOf = (
       parts,
       done: true,
       from: { kind: "agent", name: agent },
+      // A turn saved without it sits where the log has it.
+      order: [turn.after ?? entry.seq, 1, entry.seq],
     };
   }
 
@@ -111,8 +116,10 @@ export const endedId = (run: string): string => {
 export const endedMessage = (
   last: Pick<LastRun, "runId" | "status" | "error">,
   agent: string,
-  parts: ThreadPart[] = [],
+  at: number, // the place in the log of what was last there when it ended
 ): ThreadMessage => {
+  const parts: ThreadPart[] = [];
+
   return {
     id: endedId(last.runId),
     role: "assistant",
@@ -120,6 +127,7 @@ export const endedMessage = (
     parts,
     done: true,
     from: { kind: "agent", name: agent },
+    order: [at, 1, at],
     error:
       last.status === "failed"
         ? (last.error ?? "The run failed")
@@ -137,25 +145,17 @@ export const messagesOf = (
 ): ThreadMessage[] => {
   const { last } = state;
   const ended = last && last.status !== "completed" ? last : undefined;
-  const messages: ThreadMessage[] = [];
-  let said = false;
-
-  for (const entry of state.log) {
-    if (ended && !said && entry.ts > ended.at) {
-      messages.push(endedMessage(ended, agent));
-      said = true;
-    }
-
+  const messages = state.log.flatMap((entry) => {
     const message = messageOf(entry, agent);
 
-    if (message) {
-      messages.push(message);
-    }
+    return message ? [message] : [];
+  });
+
+  if (ended) {
+    const before = state.log.filter(({ ts }) => ts <= ended.at).at(-1);
+
+    messages.push(endedMessage(ended, agent, before?.seq ?? 0));
   }
 
-  if (ended && !said) {
-    messages.push(endedMessage(ended, agent));
-  }
-
-  return messages;
+  return inThreadOrder(messages);
 };

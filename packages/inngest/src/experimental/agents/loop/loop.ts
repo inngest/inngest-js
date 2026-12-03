@@ -1332,6 +1332,12 @@ export interface RememberedTurn {
    * of each reply and the tools it ran, in order.
    */
   parts?: ThreadPart[];
+
+  /**
+   * Set by the thread's writer: how far into the thread's log the run had
+   * read when it said this.
+   */
+  after?: number;
   replace?: true;
   compaction?: AgentCompaction;
 }
