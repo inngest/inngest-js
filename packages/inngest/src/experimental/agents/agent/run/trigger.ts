@@ -165,6 +165,10 @@ export const createAgentThread = (
           {
             id: threadRouteId(config.id),
             triggers: routes.map((found) => found.trigger),
+
+            // The agent's middleware, so `thread` reads the event as the
+            // agent's handler would.
+            middleware: [...(config.middleware ?? [])],
           },
           async ({ event, step }) => {
             const named = routes.filter((found) => found.event === event.name);
