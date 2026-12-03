@@ -5,7 +5,7 @@ import { serve } from "../../edge.ts";
 import { stream } from "../../experimental/durable-endpoints/index.ts";
 import { createDefer } from "../../experimental.ts";
 import { ExecutionVersion, headerKeys } from "../../helpers/consts.ts";
-import { Inngest, Middleware } from "../../index.ts";
+import { Inngest, Middleware, RetryAfterError } from "../../index.ts";
 import { createClient } from "../../test/helpers.ts";
 import { type Context, StepMode, StepOpCode } from "../../types.ts";
 import { InngestFunction } from "../InngestFunction.ts";
@@ -1560,6 +1560,7 @@ describe("memoized step wrapStep settlement (#1903)", () => {
     process.on("unhandledRejection", onUnhandled);
     try {
       const result = await fn();
+      await new Promise((resolve) => setTimeout(resolve, 0));
       return { result, unhandled };
     } finally {
       process.off("unhandledRejection", onUnhandled);
@@ -1817,5 +1818,109 @@ describe("memoized step wrapStep settlement (#1903)", () => {
     expect(secondRes.status).toBe(400);
     expect(secondRes.headers.get(headerKeys.NoRetry)).toBe("true");
     expect(await secondRes.text()).toContain("boom");
+  });
+
+  test("preserves NonRetriableError policy when wrapStep throws on memoized step data", async () => {
+    class NonRetriableMiddleware extends Middleware.BaseMiddleware {
+      readonly id = "non-retriable-memoized-step";
+
+      override async wrapStep({ next, stepInfo }: Middleware.WrapStepArgs) {
+        const output = await next();
+        if (stepInfo.memoized) {
+          throw new NonRetriableError("permanent failure");
+        }
+        return output;
+      }
+    }
+
+    const client = new Inngest({
+      id: "app",
+      isDev: true,
+      checkpointing: false,
+      middleware: [NonRetriableMiddleware],
+    });
+
+    const fn = client.createFunction(
+      { id: "fn", triggers: [{ event: "test/event" }] },
+      async ({ step }) => {
+        const a = await step.run("a", () => "a");
+        return step.run("b", () => `${a}b`);
+      },
+    );
+
+    const handler = serve({ client, functions: [fn] });
+    const firstRes = await invokeEdgeV2(handler, {});
+    const [op] = (await firstRes.json()) as Array<{
+      id: string;
+      data: unknown;
+    }>;
+    expect(op).toBeDefined();
+
+    const { result: secondRes, unhandled } = await runWithUnhandledTracking(
+      () =>
+        withTimeout(
+          invokeEdgeV2(handler, {
+            [op!.id]: { type: "data", data: op!.data },
+          }),
+        ),
+    );
+
+    expect(unhandled).toEqual([]);
+    expect(secondRes.status).toBe(400);
+    expect(secondRes.headers.get(headerKeys.NoRetry)).toBe("true");
+    expect(secondRes.headers.get("retry-after")).toBeNull();
+    expect(await secondRes.text()).toContain("permanent failure");
+  });
+
+  test("preserves RetryAfterError policy when wrapStep throws on memoized step data", async () => {
+    class RetryAfterMiddleware extends Middleware.BaseMiddleware {
+      readonly id = "retry-after-memoized-step";
+
+      override async wrapStep({ next, stepInfo }: Middleware.WrapStepArgs) {
+        const output = await next();
+        if (stepInfo.memoized) {
+          throw new RetryAfterError("temporary failure", "30s");
+        }
+        return output;
+      }
+    }
+
+    const client = new Inngest({
+      id: "app",
+      isDev: true,
+      checkpointing: false,
+      middleware: [RetryAfterMiddleware],
+    });
+
+    const fn = client.createFunction(
+      { id: "fn", triggers: [{ event: "test/event" }] },
+      async ({ step }) => {
+        const a = await step.run("a", () => "a");
+        return step.run("b", () => `${a}b`);
+      },
+    );
+
+    const handler = serve({ client, functions: [fn] });
+    const firstRes = await invokeEdgeV2(handler, {});
+    const [op] = (await firstRes.json()) as Array<{
+      id: string;
+      data: unknown;
+    }>;
+    expect(op).toBeDefined();
+
+    const { result: secondRes, unhandled } = await runWithUnhandledTracking(
+      () =>
+        withTimeout(
+          invokeEdgeV2(handler, {
+            [op!.id]: { type: "data", data: op!.data },
+          }),
+        ),
+    );
+
+    expect(unhandled).toEqual([]);
+    expect(secondRes.status).toBe(500);
+    expect(secondRes.headers.get(headerKeys.NoRetry)).toBe("false");
+    expect(secondRes.headers.get("retry-after")).toBe("30");
+    expect(await secondRes.text()).toContain("temporary failure");
   });
 });
