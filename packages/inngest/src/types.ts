@@ -752,6 +752,12 @@ export interface MinimalEventPayload<TData = any> {
   data?: TData;
 
   /**
+   * Any user data associated with the event
+   */
+  // biome-ignore lint/suspicious/noExplicitAny: matches documented user payload shape
+  user?: any;
+
+  /**
    * A specific event schema version
    * (optional)
    */
