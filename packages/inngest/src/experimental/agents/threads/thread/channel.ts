@@ -63,11 +63,10 @@ export type ThreadMessage = {
   from?: ThreadSender;
 
   /**
-   * Where a UI got the message: from the thread's saved log, from a reply
-   * still being streamed, or from a user's own send not yet saved. A reply
-   * whose first piece the UI was given was one the server held for it is
-   * `"replayed"`, and stays so as live pieces extend it. A streamed or
-   * replayed reply becomes `"saved"` once the log has it.
+   * How a UI first got the message, which it stays: read from the thread's
+   * saved log, streamed as it was written, or replayed from what the server
+   * held when the UI joined partway. A user's own send is `"sending"` until
+   * the thread has it.
    */
   source?: "saved" | "replayed" | "streamed" | "sending";
 

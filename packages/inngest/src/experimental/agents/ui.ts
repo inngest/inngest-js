@@ -95,6 +95,13 @@ const savedWithinMs = 3000;
 export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
   const listeners = new Set<() => void>();
   const live = new Map<string, ThreadStreamEvent>();
+  // How each message first got here, which is what its `source` stays.
+  const sources = new Map<string, ThreadMessage["source"]>();
+  const from = (at: string, source: ThreadMessage["source"]) => {
+    if (!sources.has(at)) {
+      sources.set(at, source);
+    }
+  };
   let id = thread;
   let saved: ThreadMessage[] = [];
   // What was sent and is not among the saved yet, and the id each will have
@@ -126,7 +133,7 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
           text: event.text,
           parts: event.parts,
           done: event.done,
-          source: event.replayed ? "replayed" : "streamed",
+          source: sources.get(event.entry),
           // A run that has read past what is saved here has read what is
           // being sent, and its reply sits after that.
           ...(event.after !== undefined &&
@@ -139,7 +146,10 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
     state = {
       messages: inThreadOrder([
         ...saved.map(
-          (message): ThreadMessage => ({ ...message, source: "saved" }),
+          (message): ThreadMessage => ({
+            ...message,
+            source: sources.get(message.id) ?? "saved",
+          }),
         ),
         ...sending.map(
           ({ message }): ThreadMessage => ({ ...message, source: "sending" }),
@@ -177,6 +187,10 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
 
   const take = (next: OpenedThread) => {
     id = next.thread;
+
+    for (const message of next.messages) {
+      from(message.id, "saved");
+    }
 
     // The thread tells of a change before the change can be read, so a read
     // can be behind what is held, and is then not taken.
@@ -246,7 +260,13 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
   };
 
   // What the thread says its log gained is taken as said, with no read.
-  const told = (said: ThreadChanged) => {
+  const told = (said: ThreadChanged, replayed?: boolean) => {
+    for (const message of [...(said.messages ?? []), said.ended?.message]) {
+      if (message) {
+        from(message.id, replayed ? "replayed" : "streamed");
+      }
+    }
+
     // Something before this was missed.
     if (said.from > seq) {
       readSoon(said.changed);
@@ -311,7 +331,7 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
         const said = (message.data ?? {}) as Partial<ThreadChanged>;
 
         if (typeof said.changed === "number") {
-          told(said as ThreadChanged);
+          told(said as ThreadChanged, message.replayed);
 
           return;
         }
@@ -327,6 +347,7 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
           return;
         }
 
+        from(event.entry, event.replayed ? "replayed" : "streamed");
         live.set(event.entry, event);
         change();
 
@@ -410,6 +431,7 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
           // Without the id it will have, it is taken as saved.
           if (next.sent) {
             held.as = next.sent;
+            from(next.sent, "streamed");
           } else {
             sending = sending.filter((other) => other !== held);
           }
