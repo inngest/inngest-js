@@ -9,11 +9,11 @@
 
 import type { AppendMessage, ThreadInput, ThreadState } from "../contract.ts";
 import {
+  followedBy,
   only,
   type Reduced,
   type ReducerInput,
   type ThreadSelf,
-  then,
 } from "./effects.ts";
 import { guard } from "./guards.ts";
 import {
@@ -72,7 +72,7 @@ const written = (
 
     case "end":
       // A run that ended its own thread ends it with its last word.
-      return then(runEnded(self, state, message, now), (held) => {
+      return followedBy(runEnded(self, state, message, now), (held) => {
         return message.close
           ? endThread(self, held, "ended", false)
           : only(held);
@@ -98,7 +98,7 @@ const applied = (
 
     case "append":
       return input.messages.reduce((step, message) => {
-        return then(step, (held) => {
+        return followedBy(step, (held) => {
           return written(self, held, message, now);
         });
       }, only(state));
@@ -176,29 +176,29 @@ export const reduce = (
 
   let step = applied(self, state, input, now);
 
-  step = then(step, (held) => {
+  step = followedBy(step, (held) => {
     return watched(self, held);
   });
 
-  step = then(step, (held) => {
+  step = followedBy(step, (held) => {
     return only(touched(held, input, now));
   });
 
-  step = then(step, (held) => {
+  step = followedBy(step, (held) => {
     return only(rung(held, now));
   });
 
-  step = then(step, (held) => {
+  step = followedBy(step, (held) => {
     return only(lapsed(held, now));
   });
 
-  step = then(step, (held) => {
+  step = followedBy(step, (held) => {
     return hasUnread(held)
       ? offered(held, input, now)
       : rested(self, held, now);
   });
 
-  step = then(step, (held) => {
+  step = followedBy(step, (held) => {
     return cooled(held, now);
   });
 

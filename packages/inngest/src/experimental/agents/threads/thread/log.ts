@@ -12,6 +12,7 @@ import {
   type ThreadEntry,
   type ThreadEvent,
   type ThreadState,
+  threadEndedEntry,
 } from "../contract.ts";
 
 const seenKept = 200;
@@ -21,27 +22,28 @@ const seenKept = 200;
  */
 export const hasUnread = (state: ThreadState): boolean => {
   return state.log.some((entry) => {
-    // A quiet entry is read by a run that is there and never starts one.
-    return !entry.own && entry.seq > state.taken && !isQuiet(entry.data);
+    // The thread's own quiet entry is read by a run that is there and never
+    // starts one. An event from outside always does, whatever its data says.
+    return (
+      !entry.own &&
+      entry.seq > state.taken &&
+      !(entry.name === threadEndedEntry && isQuiet(entry.data))
+    );
   });
 };
 
 /**
- * The entries of a log a run has not read, in the order they were sent. The
- * log is in the order the loop's runs happened, which is not always the order
- * the events were sent in.
+ * The entries of a log a run has not read, in the order they arrived. That is
+ * not always the order they were sent in, but a reader's place in the log is
+ * one `seq`, so it reads in the log's order and never passes an entry by.
  */
 export const unreadOf = (
   state: ThreadState,
   taken: number, // the `seq` the reader has read up to
 ): ThreadEntry[] => {
-  return state.log
-    .filter((entry) => {
-      return !entry.own && entry.seq > taken;
-    })
-    .sort((a, b) => {
-      return a.ts - b.ts || a.seq - b.seq;
-    });
+  return state.log.filter((entry) => {
+    return !entry.own && entry.seq > taken;
+  });
 };
 
 /**

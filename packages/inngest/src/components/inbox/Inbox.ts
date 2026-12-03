@@ -346,7 +346,9 @@ export type UntypedInboxMessage = Omit<EventPayload, "data"> & {
  * ```
  */
 export type InboxMessage<TInbox = Inbox<UntypedInboxMessage>> =
-  TInbox extends Inbox<infer TMessage> ? TMessage : never;
+  // Read off `close()` so it names the messages of anything shaped like an
+  // inbox, such as the one an agent reads its thread through.
+  TInbox extends { close(): Promise<(infer TMessage)[]> } ? TMessage : never;
 
 /**
  * A durable collection of the events that matched the sources of one

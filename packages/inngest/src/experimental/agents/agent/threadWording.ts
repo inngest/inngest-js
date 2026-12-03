@@ -264,6 +264,10 @@ export const refusalWording = {
     return `"${asked}" is not a length of time between 1 second and 30 days. Give a number and a unit, like "5m" or "2h".`;
   },
 
+  tooManyWakes: (kept: number): string => {
+    return `This thread already holds ${kept} wake timers, which is the most it keeps. Cancel one with cancel_wake before setting another.`;
+  },
+
   noThreadToListen:
     "This run has no thread to ask, so it cannot watch for events.",
 };

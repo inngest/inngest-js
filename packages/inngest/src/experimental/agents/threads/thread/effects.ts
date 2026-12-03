@@ -137,7 +137,7 @@ export const only = (state: ThreadState): Reduced => {
 /**
  * One step after another. A step that halted is not followed.
  */
-export const then = (
+export const followedBy = (
   step: Reduced,
   next: (state: ThreadState) => Reduced,
 ): Reduced => {

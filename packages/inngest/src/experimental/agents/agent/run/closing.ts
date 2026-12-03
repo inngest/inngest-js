@@ -53,6 +53,11 @@ export const runToItsEnd = async (run: {
     | { woke: number; turns: RememberedTurn[]; used: number }
     | undefined;
 
+  /**
+   * The run's last turn, which it has not sent: it goes with the run's end.
+   */
+  lastTurns: () => RememberedTurn[];
+
   questions: QuestionBook;
 
   /**
@@ -124,6 +129,7 @@ export const runToItsEnd = async (run: {
       {
         kind: "completed",
         output,
+        turns: run.lastTurns(),
         endsThread: run.endsThread(),
         waiting,
         ...(asked !== undefined && { input: asked }),

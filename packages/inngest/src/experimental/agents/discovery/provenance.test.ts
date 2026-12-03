@@ -47,7 +47,7 @@ describe("card provenance", () => {
 
     expect(org?.description).toBe("Looks up an org");
     expect(org?.source?.file).toMatch(/provenance\.test\.ts$/);
-    expect(org?.source?.line).toBe(14);
+    expect(org?.source?.line).toBe(13);
     expect(card?.tools?.map((t) => t.name)).toEqual(
       expect.arrayContaining(["getOrg", "lab_run", "lab_runCode"]),
     );

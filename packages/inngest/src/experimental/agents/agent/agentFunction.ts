@@ -105,6 +105,7 @@ import {
 import {
   pulledInbox,
   pullThreadPast,
+  timersKept,
   unreadOf,
 } from "../threads/threadLoop.ts";
 import { schemaProblem } from "../threads/threadTrigger.ts";
@@ -442,11 +443,8 @@ export function createAgentFunction(
   const body: AgentBody<{ model: AgentModel }> =
     bodyOrDefault ?? (config.model ? defaultModelBody : async () => undefined);
   const ref = `${client.id}/${config.id}`;
-  const { triggers, threadLoop, route, ownIdle } = createAgentThread(
-    client,
-    config,
-    ref,
-  );
+  const { triggers, threadLoop, route, ownIdle, sourceSchemas } =
+    createAgentThread(client, config, ref);
 
   const fn = client.createFunction(
     runFunctionOptions(config, ref),
@@ -499,6 +497,13 @@ export function createAgentFunction(
         let openBefore: ThreadOpen | undefined;
         let owedBefore: AwaitedMessage[] = [];
         let offered = pokedStateOf(event.data);
+        const firstEvent = offered?.first;
+        const checked = [
+          ...triggers,
+          ...sourceSchemas(
+            firstEvent && { thread: threadKey, event: firstEvent },
+          ),
+        ];
         const read = async (): Promise<ThreadEntry[]> => {
           const first = reads === 0;
           const from = pulled;
@@ -765,7 +770,7 @@ export function createAgentFunction(
         // typed `start()` against the `invoke()` trigger's). A bad one fails
         // the run for good.
         const startProblem = await schemaProblem(
-          triggers.filter((trigger) => {
+          checked.filter((trigger) => {
             return trigger.event === runEvent.name;
           }),
           runEvent,
@@ -898,7 +903,7 @@ export function createAgentFunction(
             }
 
             return schemaProblem(
-              triggers.filter((trigger) => {
+              checked.filter((trigger) => {
                 return trigger.event === raw.name;
               }),
               raw,
@@ -916,10 +921,6 @@ export function createAgentFunction(
             return undefined;
           }
 
-          if (raw.name === agentMessageEvent && raw.id?.startsWith("msg:")) {
-            awaited.push({ id: raw.id, seq: entry.seq });
-          }
-
           const sender = (unwrapped.data as { from?: SenderData } | undefined)
             ?.from;
 
@@ -927,27 +928,12 @@ export function createAgentFunction(
             Object.assign(unwrapped, { from: senderFrom(client, sender) });
           }
 
-          if (
-            unwrapped.name === agentFinishedEvent &&
-            typeof sender?.key === "string" &&
-            finishedOutcomeOf(unwrapped.data) !== "waiting" &&
-            finishedOutcomeOf(unwrapped.data) !== "needs_input"
-          ) {
-            settleChild(instance, sender.key);
-          }
+          const question =
+            unwrapped.name === agentQuestionEvent
+              ? (unwrapped.data as AgentQuestionData)
+              : undefined;
 
-          if (unwrapped.name === agentAnswer.name) {
-            const re = answerReOf(unwrapped.data);
-
-            if (typeof re === "string") {
-              questions.answer(re);
-            }
-          }
-
-          if (unwrapped.name === agentQuestionEvent) {
-            const question = unwrapped.data as AgentQuestionData;
-
-            questions.receive(question);
+          if (question) {
             Object.assign(unwrapped, {
               reply: (given: string | { outcome: "refused" }) => {
                 // Marked first: a question that code answered costs the model
@@ -963,7 +949,45 @@ export function createAgentFunction(
             });
           }
 
-          return unwrapped as unknown as AgentMessage;
+          // What the run keeps of a message it was given: nothing is settled
+          // or answered by a message the handler has not read.
+          const handed = () => {
+            if (raw.name === agentMessageEvent && raw.id?.startsWith("msg:")) {
+              awaited.push({ id: raw.id, seq: entry.seq });
+            }
+
+            if (
+              unwrapped.name === agentFinishedEvent &&
+              typeof sender?.key === "string" &&
+              finishedOutcomeOf(unwrapped.data) !== "waiting" &&
+              finishedOutcomeOf(unwrapped.data) !== "needs_input"
+            ) {
+              settleChild(instance, sender.key);
+            }
+
+            if (unwrapped.name === agentAnswer.name) {
+              const re = answerReOf(unwrapped.data);
+
+              if (typeof re === "string") {
+                questions.answer(re);
+              }
+            }
+
+            if (question) {
+              questions.receive(question);
+            }
+          };
+          const message = unwrapped as unknown as AgentMessage;
+
+          // The run holds the entry that woke it whether or not its body
+          // reads the inbox.
+          if (started) {
+            handed();
+
+            return { message };
+          }
+
+          return { message, handed };
         };
 
         // A run holds the entry that woke it whether or not its body reads
@@ -1013,14 +1037,16 @@ export function createAgentFunction(
               remembered = rememberedWith(remembered, turn);
               keptTurns += 1;
 
-              // A run that stops mid-job says its last turn with its end.
-              if (bridge.yielded) {
-                heldTurns.push(turn);
+              // The newest turn is kept back for the run's end, so the end
+              // and the last turn reach the thread as one event. A turn
+              // before it is sent now, unless the run is stopping mid-job.
+              const earlier = bridge.yielded ? [] : heldTurns.splice(0);
 
-                return;
+              heldTurns.push(turn);
+
+              for (const sent of earlier) {
+                await writer.turn(sent);
               }
-
-              await writer.turn(turn);
             },
           },
           ...(config["~oneTurnPerRun"] === true &&
@@ -1068,10 +1094,29 @@ export function createAgentFunction(
         // Sets a timer on the thread, or cancels one. The thread rings it,
         // so it outlives the run.
         let timers = 0;
+        const timersHeld = new Set(
+          Object.keys(pokedStateOf(event.data)?.timers ?? {}),
+        );
         const timer = async (
           asked: { name: string; after?: number; note?: string },
           remove?: boolean,
         ) => {
+          // The thread keeps no timer past its limit, so one the run knows
+          // would not be kept is refused here, where the caller hears of it.
+          if (
+            !remove &&
+            !timersHeld.has(asked.name) &&
+            timersHeld.size >= timersKept
+          ) {
+            return false;
+          }
+
+          if (remove) {
+            timersHeld.delete(asked.name);
+          } else {
+            timersHeld.add(asked.name);
+          }
+
           await step.sendEvent(
             `thread:timer:${timers++}`,
             threadTimer.create({
@@ -1155,6 +1200,9 @@ export function createAgentFunction(
           taken,
           endsThread: () => {
             return endsThread;
+          },
+          lastTurns: () => {
+            return heldTurns;
           },
           yielded: () => {
             return bridge.yielded
@@ -1300,6 +1348,7 @@ export function createAgentFunction(
       card: config.card,
       description: config.description,
       ...(source && { source }),
+      triggers,
       tools: cardToolsOf(config),
       skills: definedSkills.map((skill) => {
         return { name: skill.name, description: skill.description };

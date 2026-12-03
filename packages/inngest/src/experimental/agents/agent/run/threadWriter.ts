@@ -101,6 +101,12 @@ export type RunEnding =
       output: unknown;
 
       /**
+       * The run's last turn, sent with its end: appends are not ordered, and
+       * the next run must find it in the log.
+       */
+      turns: RememberedTurn[];
+
+      /**
        * The run ended its own thread: the thread ends with it.
        */
       endsThread: boolean;
@@ -131,7 +137,8 @@ export type RunEnding =
 export type ThreadWriter = {
   /**
    * Keeps one run of the loop in the thread's log, and says where the run
-   * stands.
+   * stands. An append on its own says the run is still going: the run's last
+   * turn goes with its end.
    */
   turn: (turn: RememberedTurn) => Promise<void>;
 
@@ -335,6 +342,14 @@ export const createThreadWriter = (options: {
           ...sinceLastSaid(),
           ...(Object.keys(ending.sandboxes).length > 0 && {
             sandboxes: { kind: "sandboxes", changes: ending.sandboxes },
+          }),
+          ...(ending.turns.length > 0 && {
+            turns: {
+              kind: "turns",
+              entries: ending.turns.map((turn) => {
+                return { name: threadTurnEntry, data: turn };
+              }),
+            },
           }),
           end: {
             kind: "end",

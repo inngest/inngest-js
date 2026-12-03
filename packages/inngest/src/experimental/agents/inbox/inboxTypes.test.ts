@@ -28,7 +28,7 @@ describe("inbox", () => {
           const next = await inbox.next();
 
           expectTypeOf(next).toEqualTypeOf<
-            InboxMessage<typeof inbox> | undefined
+            InboxMessage<typeof inbox> | null | undefined
           >();
 
           const timed = await inbox.next({ timeout: "1s" });

@@ -366,7 +366,7 @@ export const createAgents = <TClient extends Inngest.Any>(
       });
       const announcer = announceFunctions.get(client);
 
-      return announcer && hosted.length > 0
+      return announcer
         ? [...hosted, ...functions, announcer]
         : [...hosted, ...functions];
     },

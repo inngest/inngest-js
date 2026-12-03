@@ -25,6 +25,7 @@ import {
 } from "../../../components/sandbox/toolDescription.ts";
 import {
   type AgentTool,
+  schemaOfTriggers,
   toJsonSchema,
   tool,
   triggerSchema,
@@ -563,9 +564,17 @@ export const cardOf = (
      * The agent's tools.
      */
     tools?: AgentCardTool[];
+
+    /**
+     * The triggers that say what the agent accepts, when they are not the
+     * triggers of its function: an agent's own are on its thread.
+     */
+    triggers?: Parameters<typeof schemaOfTriggers>[0];
   },
 ): AnnouncedCard => {
-  const schema = triggerSchema(fn, true);
+  const schema = parts.triggers
+    ? schemaOfTriggers(parts.triggers, true)
+    : triggerSchema(fn, true);
   let input: JsonSchema | undefined;
 
   if (schema) {

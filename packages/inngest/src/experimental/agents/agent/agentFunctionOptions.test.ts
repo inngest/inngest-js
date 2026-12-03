@@ -44,6 +44,7 @@ describe("inbox.next", () => {
 
         expectTypeOf(ended).toEqualTypeOf<
           | NonNullable<Awaited<ReturnType<typeof inbox.take>>>[number]
+          | null
           | undefined
         >();
 
