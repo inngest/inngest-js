@@ -1286,6 +1286,7 @@ export function createAgentFunction(
       card: config.card,
       description: config.description,
       ...(source && { source }),
+      triggers,
       tools: cardToolsOf(config),
       skills: definedSkills.map((skill) => {
         return { name: skill.name, description: skill.description };

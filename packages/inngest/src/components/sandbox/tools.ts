@@ -859,8 +859,16 @@ export const triggerSchema = (
    */
   invokeOnly = false,
 ): StandardSchemaV1 | undefined => {
-  const triggers: { event?: unknown; schema?: StandardSchemaV1 }[] =
-    fn.opts.triggers ?? [];
+  return schemaOfTriggers(fn.opts.triggers ?? [], invokeOnly);
+};
+
+/**
+ * The schema a list of triggers gives the input of whatever they start.
+ */
+export const schemaOfTriggers = (
+  triggers: readonly { event?: unknown; schema?: StandardSchemaV1 }[],
+  invokeOnly = false, // take only the schema of an `invoke()` trigger
+): StandardSchemaV1 | undefined => {
   const typed = triggers
     .map((trigger) => {
       return {
