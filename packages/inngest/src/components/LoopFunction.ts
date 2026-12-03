@@ -367,7 +367,7 @@ const build = <TState extends LoopFunction.State, TKind extends LoopKind>(
 ): LoopFunction<TState, TKind> => {
   const triggers = options?.triggers;
 
-  return new LoopFunction<TState, TKind>(
+  const fn = new LoopFunction<TState, TKind>(
     client,
     kind,
     {
@@ -379,6 +379,12 @@ const build = <TState extends LoopFunction.State, TKind extends LoopKind>(
     } as LoopFunction.Options<TState>,
     handler as Handler.Any,
   );
+
+  for (const mw of fn.opts.middleware ?? []) {
+    mw.onRegister?.({ client, fn });
+  }
+
+  return fn;
 };
 
 /**
