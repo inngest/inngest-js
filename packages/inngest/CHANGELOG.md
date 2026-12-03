@@ -1,5 +1,11 @@
 # inngest
 
+## 4.28.0
+
+### Minor Changes
+
+- [#1884](https://github.com/inngest/inngest-js/pull/1884) [`0e2a0c9a`](https://github.com/inngest/inngest-js/commit/0e2a0c9a025359776cb2f7e380416147a5b04c50) Thanks [@tonyhb](https://github.com/tonyhb)! - Add experimental `createLoop` and `createFSM` to `inngest/experimental`. A loop is a function with one state record per key. Each input for a key is one run, and the handler changes `state` in place. A run can ask for a later run with `loop.wake()`, end the instance with `loop.end()`, and a loop can subscribe to events with `loop.subscribe()`. The SDK now sends the `loop` capability at sync.
+
 ## 4.27.0
 
 ### Minor Changes
