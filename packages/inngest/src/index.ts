@@ -81,6 +81,7 @@ export type {
   EventShape,
   EventTypeToShape,
   HandlerWithTriggers,
+  ReceivedEvent,
 } from "./components/triggers/typeHelpers";
 export {
   isInngest,
