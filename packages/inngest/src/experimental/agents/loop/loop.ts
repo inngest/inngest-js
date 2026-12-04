@@ -34,9 +34,18 @@ import type { IsAny } from "../../../helpers/types.ts";
 import { type BriefingParts, briefingText } from "../agent/briefing.ts";
 import { nextCount } from "../agent/executionCounter.ts";
 import { taggedKeyAddress } from "../agent/relations.ts";
+import { noticeWording } from "../agent/threadWording.ts";
 import type { Json } from "../json.ts";
-import { kv } from "../kv/kv.ts";
-import { historyRecordKey } from "../threads/thread.ts";
+import {
+  agentAnswer,
+  agentFinished,
+  agentMessage,
+  agentQuestion,
+  groupJoinedEntry,
+  threadEndedEntry,
+  threadLapsedEntry,
+  threadWokeEntry,
+} from "../threads/contract.ts";
 import {
   type AgentCompaction,
   type AgentCompactionOptions,
@@ -44,7 +53,7 @@ import {
   withCompaction,
 } from "./context.ts";
 
-import { isTurnEnder } from "./endsTurn.ts";
+import { isInputAsk, isTurnEnder } from "./endsTurn.ts";
 import { sortModelError } from "./modelErrors.ts";
 import { scoreThisStep } from "./scores.ts";
 import { untrustedText } from "./untrustedText.ts";
@@ -86,17 +95,15 @@ type Sender =
   | { kind: "function"; id?: string; key?: string };
 
 // Who sent a message, as the model reads it.
-/**
- * How many times a model that stops while it owes a report is reminded.
- */
-const maxOwedReminders = 2;
 
 const whoOf = (from: Sender | undefined): string => {
   if (from?.kind === "function") {
-    return `function ${from.id ?? "unknown"}`;
+    return noticeWording.functionSender(
+      from.id ?? noticeWording.unknownFunction,
+    );
   }
 
-  return from?.address ?? "an agent";
+  return from?.address ?? noticeWording.unknownSender;
 };
 
 const textOfJson = (value: unknown): string => {
@@ -115,13 +122,12 @@ const textOfJson = (value: unknown): string => {
  *   for its starter's.
  * - `agent/question`: the question, its id, who asked, and a pointer to the
  *   `reply` tool.
- * - `agent/finished`: which agent and thread finished, the outcome, then the
- *   output or the error, and the owed reports it never sent when the app has
- *   no KV store.
+ * - `agent/finished`: which agent and thread finished, the outcome (or that
+ *   it has not finished and what it waits for), then the output or the error.
+ * - `agent/thread.ended`: which agent and thread ended without being
+ *   dismissed, and why.
  * - `agent/group.joined`: who joined the group and the thread key to reach it
  *   with.
- * - a report (an event of the type the starter asked for, such as
- *   `milestone`): `Report "<type>" from <address> (thread <key>): <data>`.
  * - `agent/answer`: the answer next to the question it answers (`questions`
  *   maps a question's id to its text); `refused` and `timed_out` read as a
  *   plain "no answer" line.
@@ -135,16 +141,12 @@ export const formatEvent = (
   questions?: ReadonlyMap<string, string>,
 ): string => {
   const data = (event.data ?? {}) as Record<string, unknown>;
-  // A report's data is its own, so its sender is beside it.
-  const report =
-    typeof (event as { report?: unknown }).report === "object" &&
-    (event as { report?: unknown }).report !== null;
-  const from = (report ? (event as { from?: unknown }).from : data.from) as
-    | Sender
-    | undefined;
-  const where = from?.key === undefined ? "" : ` (thread ${from.key})`;
+  const from = data.from as Sender | undefined;
+  const where =
+    from?.key === undefined ? "" : noticeWording.senderThread(from.key);
+  const who = `${whoOf(from)}${where}`;
 
-  if (event.name === "agent/message") {
+  if (event.name === agentMessage.name) {
     const content = data.content;
 
     if (content === undefined) {
@@ -152,7 +154,7 @@ export const formatEvent = (
     }
 
     if (from) {
-      return `Message from ${whoOf(from)}${where}: ${textOfJson(content)}`;
+      return noticeWording.message(who, textOfJson(content));
     }
 
     // An agent that another agent started works for it, so a message from
@@ -160,63 +162,100 @@ export const formatEvent = (
     const thread = getAsyncCtxSync()?.execution?.agent?.thread;
 
     return thread !== undefined && taggedKeyAddress(thread) !== undefined
-      ? `Message from outside the agent team (not from an agent): ${textOfJson(content)}`
+      ? noticeWording.outsideMessage(textOfJson(content))
       : textOfJson(content);
   }
 
-  if (event.name === "agent/question") {
-    return `Question ${String(data.id)} from ${whoOf(from)}${where}: ${String(data.text)}\nAnswer it with the reply tool, giving the question id ${String(data.id)}.`;
+  if (event.name === agentQuestion.name) {
+    return noticeWording.question(String(data.id), who, String(data.text));
   }
 
-  if (event.name === "agent/finished") {
-    const who = `${whoOf(from)}${where}`;
-    const missing = Array.isArray(data.missing) ? data.missing : [];
-    const owed =
-      missing.length > 0
-        ? ` It never sent the report${missing.length > 1 ? "s" : ""} it owed: ${missing.join(", ")}.`
-        : "";
+  if (event.name === agentFinished.name) {
+    const { finished } = noticeWording;
 
     if (data.outcome === "completed") {
-      return data.output === undefined
-        ? `${who} finished: completed.${owed}`
-        : `${who} finished: completed. Output: ${textOfJson(data.output)}${owed}`;
+      return data.output === undefined || data.output === ""
+        ? finished.completed(who)
+        : finished.completedWith(who, textOfJson(data.output));
     }
 
     if (data.outcome === "failed") {
-      return `${who} finished: failed. Error: ${String(data.error)}${owed}`;
+      return finished.failed(who, String(data.error));
     }
 
-    return `${who} finished: stopped.${owed}`;
+    if (data.outcome === "needs_input") {
+      return finished.needsInput(who, String(data.question ?? ""));
+    }
+
+    if (data.outcome === "waiting") {
+      const on = Array.isArray(data.on) ? data.on : [];
+      const why = [
+        on.includes("answer") ? finished.waitsForAnswer : "",
+        on.includes("agents") ? finished.waitsForAgents : "",
+      ]
+        .filter(Boolean)
+        .join(finished.waitsJoin);
+      const last =
+        data.output === undefined
+          ? ""
+          : finished.lastSaid(textOfJson(data.output));
+
+      return finished.waiting(who, why || finished.waitsForSomething, last);
+    }
+
+    return finished.stopped(who);
   }
 
-  if (event.name === "agent/group.joined") {
+  if (event.name === threadWokeEntry) {
+    return noticeWording.woke(String(data.name ?? ""), String(data.note ?? ""));
+  }
+
+  if (event.name === threadLapsedEntry) {
+    return noticeWording.lapsed(
+      Array.isArray(data.agents) ? data.agents.map(String) : [],
+      typeof data.input === "string" ? data.input : undefined,
+    );
+  }
+
+  if (event.name === threadEndedEntry) {
+    const why =
+      data.reason === "idle"
+        ? noticeWording.ended.idle
+        : noticeWording.ended.itself;
+
+    return noticeWording.ended.notice(who, why);
+  }
+
+  if (event.name === groupJoinedEntry) {
     const joined = data as {
       name?: unknown;
       agent?: unknown;
       thread?: unknown;
     };
 
-    return `${String(joined.agent)} (thread ${String(joined.thread)}) joined your group "${String(joined.name)}". You can reach it with message_agent or ask_agent.`;
+    return noticeWording.groupJoined(
+      String(joined.agent),
+      String(joined.thread),
+      String(joined.name),
+    );
   }
 
-  if (event.name === "agent/answer") {
+  if (event.name === agentAnswer.name) {
     const id = String(data.re);
     const asked = questions?.get(id);
-    const about = asked === undefined ? `question ${id}` : `"${asked}"`;
+    const { answer } = noticeWording;
+    const about =
+      asked === undefined ? answer.aboutId(id) : answer.aboutText(asked);
 
     if (data.outcome === "refused") {
-      return `No answer to ${about}: ${whoOf(from)} refused.`;
+      return answer.refused(about, whoOf(from));
     }
 
     if (data.outcome === "timed_out") {
-      return `No answer to ${about}: ${whoOf(from)} did not answer in time.`;
+      return answer.timedOut(about, whoOf(from));
     }
 
-    return `Answer to ${about} from ${whoOf(from)}: ${textOfJson(data.text)}`;
-  }
-
-  if (report) {
-    return `Report "${event.name}" from ${whoOf(from)}${where}: ${JSON.stringify(event.data)}`;
+    return answer.answered(about, whoOf(from), textOfJson(data.text));
   }
 
   return JSON.stringify({ event: event.name, data: event.data });
@@ -657,7 +696,7 @@ export interface AgentLoopOptions<TTools extends SandboxTools = SandboxTools> {
   id?: string;
 
   /**
-   * Calls your model once per turn: `anthropic({ model })` or any function of
+   * Calls your model once per turn: `anthropic({ client, model })` or any function of
    * the model's shape.
    */
   model: AgentModel;
@@ -844,9 +883,17 @@ export type AgentLoopResult<TTools extends SandboxTools = AnyTools> =
  */
 export interface AgentLoopResultBase<TTools extends SandboxTools = AnyTools> {
   /**
-   * The text of the last model reply.
+   * The text of the last model reply that had any: a last reply of tool
+   * calls alone does not empty it.
    */
   text: string;
+
+  /**
+   * EXPERIMENTAL: the question the model ended its turn on with
+   * `request_input`, for whoever the agent works for. A run that ends with
+   * it set ends as `needs_input`; a later loop in the same run clears it.
+   */
+  asked?: string;
 
   /**
    * How many model calls the loop made.
@@ -926,6 +973,20 @@ export interface AgentLoopWiring {
   drain?: (call: { turn: number }) => Promise<AgentEvent[]>;
 
   /**
+   * Asked before each model call after the first, with the model calls this
+   * call of the loop has made. `true` ends the loop with `end: "stop"` so the
+   * run can end and a later run carry the job on. `used` adds the turns
+   * earlier runs of the job made.
+   */
+  yieldNow?: (turns: number, used: number) => boolean;
+
+  /**
+   * The model calls earlier runs of the job made, which count towards
+   * `maxTurns`. Asked once per call of the loop.
+   */
+  turnsBefore?: () => number;
+
+  /**
    * Records the turn inside the model call's step, so it costs no step of its
    * own. What it returns rides with the reply.
    */
@@ -938,16 +999,13 @@ export interface AgentLoopWiring {
   observeTurn?: (turn: AgentTurn, recorded: unknown) => Promise<void>;
 
   /**
-   * The agent, as `"appId/functionId"`: the history is kept under its own key
-   * on the thread, so two agents sharing a thread key each remember their own.
+   * The history the thread keeps for the agent: read when a loop starts
+   * without one of its own, and added to when it ends.
    */
-  agent?: string;
-
-  /**
-   * The report types the run still owes. A model that tries to finish while
-   * this is not empty is reminded and the loop continues.
-   */
-  owed?: () => string[] | Promise<string[]>;
+  history?: {
+    read: () => Remembered | undefined;
+    add: (turn: RememberedTurn) => Promise<void>;
+  };
 
   /**
    * Whether a question already has a reply, so the model spends no turn on it.
@@ -1226,13 +1284,21 @@ export const addTools = <TTools extends SandboxTools>(
   return { ...own, ...extra };
 };
 
-// The thread KV key an agent's model history is kept under.
-const historyKeyOf = (agent: string | undefined) => {
-  return kv.key<Remembered>(historyRecordKey(agent ?? ""));
-};
-
-interface Remembered {
+/**
+ * What a thread remembers of an agent's talk with its model.
+ */
+export interface Remembered {
   history: ModelMessage[];
+  compaction?: AgentCompaction;
+}
+
+/**
+ * What one run of the loop adds to what a thread remembers: the messages since
+ * the history it read, or with `replace` the whole history.
+ */
+export interface RememberedTurn {
+  messages: ModelMessage[];
+  replace?: true;
   compaction?: AgentCompaction;
 }
 
@@ -1321,16 +1387,18 @@ const runLoop = async <TTools extends SandboxTools>(
   // A loop in an agent picks up what the thread's earlier runs left, unless it
   // was given a history of its own. A loop outside an agent has no thread to
   // keep it on.
-  const remembering = wiring?.agent !== undefined;
   const stored =
-    remembering && options.history === undefined
-      ? ((await kv.thread.get(historyKeyOf(wiring?.agent))) as
-          | Remembered
-          | undefined)
-      : undefined;
+    options.history === undefined ? wiring?.history?.read() : undefined;
+  // A run that carries on a job an earlier run left mid-way has nothing new to
+  // say: the kept history ends with tool results the model has not seen.
+  const resumes =
+    options.history === undefined &&
+    isEvents(batch) &&
+    batch.length === 0 &&
+    stored?.history.at(-1)?.role === "tool";
   const messages: ModelMessage[] = [
     ...(options.history ?? stored?.history ?? []),
-    { role: "user", content: prompt },
+    ...(resumes ? [] : [{ role: "user" as const, content: prompt }]),
   ];
   const usage: AgentUsage = { input: 0, output: 0 };
   const toolRuns: AgentToolRun<TTools>[] = [];
@@ -1338,16 +1406,19 @@ const runLoop = async <TTools extends SandboxTools>(
   // The `onTurn` calls in flight: not awaited between turns, awaited at the end.
   const hooks: Promise<void>[] = [];
   let text = "";
+  // The last reply that said anything: a last reply of tool calls alone
+  // leaves the loop's text as what the model last said.
+  let said = "";
   // Messages folded in since the last model call.
   let steered = 0;
   // Replies with no tool call that were asked again.
   let noToolCallTurns = 0;
-  // Times the model was reminded of a report it owes.
-  let owedReminders = 0;
   // The summary of the conversation's start, once there is one.
   let compaction: AgentCompaction | undefined = stored?.compaction;
   const compactWith = compactionFor(options.compaction, model.contextWindow);
 
+  // The question the last reply ended the turn on, if it did.
+  let askedNow: string | undefined;
   const finish = async (
     end: AgentLoopEnd,
     turns: number,
@@ -1355,26 +1426,17 @@ const runLoop = async <TTools extends SandboxTools>(
   ): Promise<AgentLoopResult<TTools>> => {
     await Promise.allSettled(hooks);
 
-    if (remembering) {
-      try {
-        await kv.thread.set(historyKeyOf(wiring?.agent), {
-          history: messages,
-          ...(compaction && { compaction }),
-        } as Remembered as never);
-      } catch (error) {
-        // The ledger KV store holds 128 KB per thread: a history past it is
-        // not kept, and the run does not fail for it.
-        if (!/past the limit of \d+ bytes/.test(String(error))) {
-          throw error;
-        }
-
-        logHookError("remember", error);
-      }
-    }
+    // A loop given a history of its own replaces what the thread kept.
+    await wiring?.history?.add({
+      messages: messages.slice(stored?.history.length ?? 0),
+      ...(options.history !== undefined && { replace: true }),
+      ...(compaction && { compaction }),
+    });
 
     return {
-      text,
+      text: text || said,
       end,
+      ...(askedNow !== undefined && { asked: askedNow }),
       ...(reason !== undefined && { reason }),
       turns,
       noToolCallTurns,
@@ -1388,7 +1450,16 @@ const runLoop = async <TTools extends SandboxTools>(
     } as AgentLoopResult<TTools>;
   };
 
-  for (let turn = 1; turn <= maxTurns; turn += 1) {
+  const turnsBefore = wiring?.turnsBefore?.() ?? 0;
+
+  for (let turn = turnsBefore + 1; turn <= maxTurns; turn += 1) {
+    if (
+      turn > turnsBefore + 1 &&
+      wiring?.yieldNow?.(turn - 1 - turnsBefore, turn - 1)
+    ) {
+      return finish("stop", turn - 1);
+    }
+
     if (await options.stop?.({ turn, runs: toolRuns })) {
       return finish("stop", turn - 1);
     }
@@ -1406,7 +1477,7 @@ const runLoop = async <TTools extends SandboxTools>(
     // A question that already has a reply costs the model no turn.
     for (const event of taken) {
       const questionId =
-        event.name === "agent/question"
+        event.name === agentQuestion.name
           ? (event.data as { id?: unknown } | null)?.id
           : undefined;
 
@@ -1581,6 +1652,7 @@ const runLoop = async <TTools extends SandboxTools>(
     }
 
     text = reply.text ?? "";
+    said = text || said;
     messages.push(reply.message);
 
     const turnInfo: AgentTurn = {
@@ -1615,27 +1687,14 @@ const runLoop = async <TTools extends SandboxTools>(
       );
     };
 
-    // A model that stops while a report is owed is reminded, up to a few
-    // times, and the loop goes on within `maxTurns` and the budget.
-    const remindOwed = async (): Promise<boolean> => {
-      const owed = (await wiring?.owed?.()) ?? [];
+    // Each reply decides afresh whether the run ends on a question.
+    const turnBridge = getAsyncCtxSync()?.execution?.agentBridge;
 
-      if (
-        owed.length === 0 ||
-        owedReminders >= maxOwedReminders ||
-        turn >= maxTurns
-      ) {
-        return false;
-      }
+    if (turnBridge) {
+      turnBridge.inputAsked = undefined;
+    }
 
-      owedReminders += 1;
-      messages.push({
-        role: "user",
-        content: `You still owe a ${owed.join(" and a ")} report. Send it with the report tool before you finish.`,
-      });
-
-      return true;
-    };
+    askedNow = undefined;
 
     if (reply.toolCalls.length === 0) {
       onTurn(options.onTurn);
@@ -1653,10 +1712,6 @@ const runLoop = async <TTools extends SandboxTools>(
           content: "Use the tools: every reply must be a tool call.",
         });
         turn -= 1;
-        continue;
-      }
-
-      if (await remindOwed()) {
         continue;
       }
 
@@ -1695,8 +1750,21 @@ const runLoop = async <TTools extends SandboxTools>(
     });
 
     if (endedTurn) {
-      if (await remindOwed()) {
-        continue;
+      // Read from the model's reply, which replays the same, so the run's
+      // ending says what it asked however many times the run is entered.
+      const asked = reply.toolCalls.find((call, index) => {
+        return isInputAsk(tools[call.name]) && !done[index]?.run.isError;
+      });
+      const bridge = getAsyncCtxSync()?.execution?.agentBridge;
+
+      const question = (asked?.input as { question?: unknown } | undefined)
+        ?.question;
+
+      askedNow =
+        typeof question === "string" && question !== "" ? question : undefined;
+
+      if (bridge) {
+        bridge.inputAsked = askedNow;
       }
 
       return finish("done", turn);
@@ -1772,10 +1840,11 @@ export const buildHandlerLoop = <TTools extends SandboxTools>(
  *
  * @example
  * ```ts
+ * import Anthropic from "@anthropic-ai/sdk";
  * import { agent, anthropic } from "inngest/experimental/agents";
  *
  * const loop = agent.loop({
- *   model: anthropic({ model: "claude-sonnet-5-5" }),
+ *   model: anthropic({ client: new Anthropic(), model: "claude-sonnet-5-5" }),
  *   tools: sandbox.tools.defaults,
  * });
  * const { text } = await loop("Fix the failing test");

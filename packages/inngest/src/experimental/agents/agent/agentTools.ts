@@ -6,14 +6,16 @@
  * a message in its inbox. A model agent can therefore never deadlock on
  * another agent.
  *
- * - `start_agent({ address, input?, attach? })`: starts an agent on a new
- *   thread; with `attach` it ends when the model's run does.
- * - `stop_agent({ thread })`: stops the run of a thread the model started.
+ * - `start_agent({ address, input? })`: starts an agent on a new thread.
+ * - `message_agent({ thread, content })`: sends a message to a thread the model
+ *   started.
+ * - `stop_agent({ thread })`: ends a thread the model started for good.
  *
- * Sandbox code gets the same two plus `agent_result({ thread })`, which waits
- * for the run's end: code waits, so nothing it started lands in an inbox.
+ * Sandbox code gets `start_agent` and `stop_agent`. What an agent it started sends back
+ * reaches the model as a message, as for one the model started.
  */
 
+import ms, { type StringValue } from "ms";
 import { z } from "zod/v4";
 import { getAsyncCtxSync } from "../../../components/execution/als.ts";
 import type { Inngest } from "../../../components/Inngest.ts";
@@ -37,30 +39,14 @@ import {
 import { startability } from "../discovery/functions.ts";
 import { checkAgainstSchema } from "../discovery/inputCheck.ts";
 import { answerQuestion } from "../inbox/answer.ts";
-import { agentAskTimeout, agentQuestion } from "../inbox/events.ts";
-import {
-  noteOwes,
-  owesRecord,
-  type ReportSpec,
-  requiredReports,
-  reservedReportType,
-} from "../inbox/reports.ts";
 import type { Json, JsonSchema } from "../json.ts";
-import { kv } from "../kv/kv.ts";
-import { endsTurn } from "../loop/endsTurn.ts";
-import {
-  sendMessage,
-  threadHandle,
-  threadSessions,
-} from "../threads/thread.ts";
+import { asksForInput, endsTurn } from "../loop/endsTurn.ts";
+import { reservedEventPrefix } from "../threads/contract.ts";
+import { sendMessage, threadHandle } from "../threads/thread.ts";
+import { threadExists, timersKept } from "../threads/threadLoop.ts";
 import { trackChild } from "./children.ts";
 import { nextCount } from "./executionCounter.ts";
-import {
-  type Grant,
-  grantOfExecution,
-  proofOf,
-  renewalOfExecution,
-} from "./grant.ts";
+import { hasStarted } from "./grant.ts";
 import {
   type CompiledListenSource,
   listenFilter,
@@ -69,9 +55,8 @@ import {
 } from "./listenSources.ts";
 import { agentOfKey, relationOf } from "./relations.ts";
 import type { RunFieldContext } from "./runField.ts";
-import { AgentStoppedError } from "./runResults.ts";
-import { senderOf } from "./sender.ts";
-import { type StartedThread, startThread } from "./startThread.ts";
+import { startThread } from "./startThread.ts";
+import { refusalWording, resultWording, toolWording } from "./threadWording.ts";
 
 /**
  * Options of the agent tools.
@@ -82,12 +67,8 @@ export interface AgentToolSetOptions extends DiscoveryToolSetOptions {}
  * The tools that start, message and stop agents.
  */
 type AgentActionToolSet = {
-  start_agent: AgentTool<
-    { address: string; input?: Json; attach?: boolean },
-    { thread: string }
-  >;
+  start_agent: AgentTool<{ address: string; input?: Json }, { thread: string }>;
   message_agent: AgentTool<{ thread: string; content: Json }, { ok: true }>;
-  ask_agent: AgentTool<{ thread: string; question: string }, { id: string }>;
   stop_agent: AgentTool<{ thread: string }, { ok: true }>;
   reply: AgentTool<{ to: string; text: string }, { ok: true }>;
 };
@@ -102,9 +83,7 @@ const clientOf = (): Inngest.Any => {
   const client = getAsyncCtxSync()?.app as unknown as Inngest.Any | undefined;
 
   if (!client) {
-    throw new Error(
-      "The agent tools must be called inside an Inngest function",
-    );
+    throw new Error(refusalWording.outsideFunction);
   }
 
   return client;
@@ -114,79 +93,26 @@ const executionOf = () => {
   const execution = getAsyncCtxSync()?.execution;
 
   if (!execution) {
-    throw new Error(
-      "The agent tools must be called inside an Inngest function",
-    );
+    throw new Error(refusalWording.outsideFunction);
   }
 
   return execution;
 };
 
-/**
- * The threads sandbox code started in one execution, by key, so that
- * `agent_result` reads the invoke `start()` made: a run that finished first
- * is never missed. A replay starts them again, in the same order, from the
- * journal.
- */
-const startedBySandbox = new WeakMap<object, Map<string, StartedThread>>();
-
-const reportsInput = z
-  .array(
-    z.object({
-      type: z.string().describe("The report's type name, such as `milestone`."),
-      schema: z
-        .any()
-        .optional()
-        .describe("A JSON Schema of the report's data."),
-      required: z
-        .boolean()
-        .optional()
-        .describe(
-          "Whether the agent must send this report before it finishes. Default true; set false for a report it may skip.",
-        ),
-    }),
-  )
-  .optional()
-  .describe(
-    'Typed reports the agent should send back to you. Each arrives in your inbox as a `Report "<type>"` message. A type name does not start with `agent/` or `inngest/`.',
-  );
-
 const startInput = z.object({
-  address: z.string().describe("The agent's address, `app/agent`."),
-  input: z
-    .any()
-    .optional()
-    .describe(
-      "What to give the agent: the input its card describes, or the text or JSON to send it as a message.",
-    ),
-  reports: reportsInput,
-  attach: z
-    .boolean()
-    .optional()
-    .describe(
-      "Whether the agent ends when your run ends. Default false: it carries on by itself, and tells you how it ended if your thread is still there.",
-    ),
+  address: z.string().describe(toolWording.start_agent.input.address),
+  input: z.any().optional().describe(toolWording.start_agent.input.input),
 });
 
 const stopInput = z.object({
-  thread: z.string().describe("The thread key `start_agent` returned."),
+  thread: z.string().describe(toolWording.threadKey),
 });
 
-const startAgent = (options: AgentToolSetOptions, via?: "start_agent") => {
-  return async ({
-    address,
-    input,
-    reports,
-    attach,
-  }: {
-    address: string;
-    input?: Json;
-    reports?: { type: string; schema?: JsonSchema; required?: boolean }[];
-    attach?: boolean;
-  }) => {
+const startAgent = (options: AgentToolSetOptions) => {
+  return async ({ address, input }: { address: string; input?: Json }) => {
     const execution = executionOf();
     const client = clientOf();
-    const card = await findCard(address, options, "start");
+    const card = await findCard(address, options);
     const prepared = card.input
       ? await prepareInput(options.discovery, {
           card: publicCardOf(card),
@@ -199,7 +125,11 @@ const startAgent = (options: AgentToolSetOptions, via?: "start_agent") => {
 
       if (problem) {
         throw new Error(
-          `${problem}. "${address}" takes ${JSON.stringify(card.input)}. Nothing was started.`,
+          refusalWording.inputMismatch(
+            problem,
+            address,
+            JSON.stringify(card.input),
+          ),
         );
       }
     }
@@ -213,37 +143,6 @@ const startAgent = (options: AgentToolSetOptions, via?: "start_agent") => {
       throw new Error(status.reason);
     }
 
-    // The model's reports go back to the model: the starter's own thread.
-    let resolved: ReportSpec | undefined;
-
-    if (reports && reports.length > 0) {
-      const self = senderOf(execution);
-
-      if (self.kind !== "agent") {
-        throw new Error("Only an agent can ask for reports");
-      }
-
-      resolved = Object.fromEntries(
-        reports.map((report) => {
-          if (reservedReportType(report.type)) {
-            throw new Error(
-              `The report type "${report.type}" is reserved: a type name is not empty, has no "*" and does not start with "agent/" or "inngest/".`,
-            );
-          }
-
-          return [
-            report.type,
-            {
-              ...(report.schema && { schema: report.schema }),
-              // A report the model asks for is owed unless it says otherwise.
-              ...(report.required !== false && { required: true as const }),
-              to: [{ agent: self.address, thread: self.key }],
-            },
-          ];
-        }),
-      );
-    }
-
     const slash = address.indexOf("/");
     const started = await startThread(
       {
@@ -251,108 +150,80 @@ const startAgent = (options: AgentToolSetOptions, via?: "start_agent") => {
         id: address.slice(slash + 1),
         address,
         typed: card.input !== undefined,
-        via,
-        ...(resolved && { resolved }),
+        via: "start_agent",
       },
       card.input ? prepared : (prepared ?? ""),
-      attach === undefined ? {} : { attach },
     );
 
-    if (via === "start_agent") {
-      trackChild(execution.instance, started.key);
-    }
-
-    // What the child owes is kept in this thread's state, which its reports and
-    // its end are read against. Sandbox code calls this inside a step's
-    // callback, where thread state cannot be written, so the note waits until
-    // the run is outside a step.
-    const self = execution.agent;
-
-    if (self?.ref && resolved) {
-      await noteOwes(
-        execution.instance,
-        execution.executingStep !== undefined,
-        owesRecord(kv.thread, self.ref),
-        started.key,
-        requiredReports(resolved),
-      );
-    }
-
-    if (via === undefined) {
-      const threads = startedBySandbox.get(execution.instance) ?? new Map();
-
-      threads.set(started.key, started);
-      startedBySandbox.set(execution.instance, threads);
-    }
+    trackChild(execution.instance, started.key);
 
     return { thread: started.key };
   };
 };
 
 /**
- * Refuses a thread the calling agent may not reach: only its parent (the
- * thread that started it) and its children (threads it started, in any run).
- * The relation is read from the thread keys alone.
+ * Refuses a thread the calling agent may not reach: only its children
+ * (threads it started, in any run). The relation is read from the thread keys
+ * alone.
  */
-const checkReach = (
-  tool: string,
-  thread: string,
-): { address?: string; grant?: Grant } => {
-  const execution = executionOf();
-  const self = execution.agent;
+const checkReach = (tool: string, thread: string): void => {
+  const self = executionOf().agent;
 
   if (!self?.ref) {
-    throw new Error(`${tool} can only be used by an agent`);
+    throw new Error(refusalWording.agentsOnly(tool));
   }
 
-  const reach = relationOf(clientOf(), self.thread, thread);
+  if (relationOf(clientOf(), self.thread, thread)?.relation !== "child") {
+    throw new Error(refusalWording.unreachable(thread, tool));
+  }
+};
 
-  if (reach !== undefined) {
-    return { address: reach.address };
+/**
+ * Refuses a thread the caller started in an earlier run that has since ended,
+ * so a model hears it rather than sending to nobody.
+ */
+const checkThere = async (tool: string, thread: string) => {
+  const execution = executionOf();
+  const self = execution.agent;
+  const agent = agentOfKey(thread);
+
+  if (
+    !self ||
+    !agent ||
+    hasStarted(execution.instance, thread) ||
+    relationOf(clientOf(), self.thread, thread)?.relation !== "child"
+  ) {
+    return;
   }
 
-  // A thread started with a key of its own has no tag, but the grant its
-  // start carried names its starter, so the run that start created can reach it.
-  const grant = grantOfExecution(execution.instance);
-
-  if (grant?.par && grant.par.key === thread && grant.sub === self.thread) {
-    return { address: grant.par.address, grant };
-  }
-
-  throw new Error(
-    `You can't reach thread "${thread}" with ${tool}. You can reach the thread that started you and threads you started with start_agent, by the thread key start_agent gave you.`,
+  const there = await step.run(
+    `thread:${thread}:there:${nextCount(execution.instance, "thread.there")}`,
+    () => {
+      return threadExists(clientOf(), agent, thread);
+    },
   );
+
+  if (!there) {
+    throw new Error(refusalWording.ended(tool, thread));
+  }
 };
 
 const stopAgent = async ({ thread }: { thread: string }) => {
-  // The thread's run record is the target agent's own, whose address starts
-  // the key.
   checkReach("stop_agent", thread);
 
-  await threadHandle(
-    clientOf(),
-    agentOfKey(thread) ?? executionOf().agent?.ref ?? "",
-    thread,
-  ).stop();
+  await threadHandle(clientOf(), agentOfKey(thread) ?? "", thread).dismiss();
 
   return { ok: true as const };
 };
 
 const messageInput = z.object({
-  thread: z.string().describe("The thread key `start_agent` returned."),
-  content: z
-    .any()
-    .describe("The text or JSON to send. The agent reads it as a message."),
-});
-
-const askInput = z.object({
-  thread: z.string().describe("The thread key `start_agent` returned."),
-  question: z.string().describe("The question."),
+  thread: z.string().describe(toolWording.threadKey),
+  content: z.any().describe(toolWording.message_agent.input.content),
 });
 
 const replyInput = z.object({
-  to: z.string().describe("The ID of the question you are answering."),
-  text: z.string().describe("Your answer."),
+  to: z.string().describe(toolWording.reply.input.to),
+  text: z.string().describe(toolWording.reply.input.text),
 });
 
 /**
@@ -364,9 +235,7 @@ const addressOfThread = (thread: string): string => {
   const address = colon < 0 ? "" : thread.slice(0, colon);
 
   if (!address.includes("/")) {
-    throw new Error(
-      `"${thread}" is not a thread key start_agent returned, so no agent can be reached through it.`,
-    );
+    throw new Error(refusalWording.notAThreadKey(thread));
   }
 
   return address;
@@ -379,83 +248,14 @@ const messageAgent = async ({
   thread: string;
   content: Json;
 }) => {
-  // A parent's address comes from the key that names it; any other thread's
-  // agent leads its key.
-  const reach = checkReach("message_agent", thread);
-  const address = reach.address ?? addressOfThread(thread);
-  const { grant } = reach;
+  checkReach("message_agent", thread);
 
-  // A message that relies on the grant carries it with a proof made for this
-  // message, so a copy of the grant cannot be used for another.
-  await sendMessage(clientOf(), address, thread, content, {
-    ...(grant && {
-      agents: (id: string) => {
-        return proofOf(
-          clientOf(),
-          grant,
-          id,
-          thread,
-          renewalOfExecution(executionOf().instance),
-        );
-      },
-    }),
+  await checkThere("message_agent", thread);
+  await sendMessage(clientOf(), addressOfThread(thread), thread, content, {
+    unread: true,
   });
 
   return { ok: true as const };
-};
-
-const askAgent = async ({
-  thread,
-  question,
-}: {
-  thread: string;
-  question: string;
-}) => {
-  const reach = checkReach("ask_agent", thread);
-  const agent = reach.address ?? addressOfThread(thread);
-  const execution = executionOf();
-  const self = execution.agent;
-
-  if (!self?.ref) {
-    throw new Error("ask_agent can only be used by an agent");
-  }
-
-  const n = nextCount(execution.instance, "ask");
-  const id = `ask:${execution.ctx.runId}.${n}`;
-
-  execution.agentBridge?.questions?.ask(id, question);
-
-  // The question and the clock on it go out together. Nothing waits: the
-  // answer, or `timed_out`, arrives as an `agent/answer` message.
-  await step.sendEvent(`${id}:send`, [
-    agentQuestion.create(
-      {
-        agent,
-        thread,
-        id,
-        text: question,
-        from: senderOf(execution),
-        ...(reach.grant && {
-          "::agents": proofOf(
-            clientOf(),
-            reach.grant,
-            id,
-            thread,
-            renewalOfExecution(execution.instance),
-          ),
-        }),
-      },
-      { meta: { sessions: threadSessions(thread) }, id },
-    ),
-    agentAskTimeout.create({
-      id,
-      agent: self.ref,
-      thread: self.thread,
-      timeout: "1h",
-    }),
-  ]);
-
-  return { id };
 };
 
 const replyTo = async ({ to, text }: { to: string; text: string }) => {
@@ -463,9 +263,7 @@ const replyTo = async ({ to, text }: { to: string; text: string }) => {
   const found = questions?.question(to);
 
   if (!questions || !found) {
-    throw new Error(
-      `No question "${to}" is waiting for you. Answer a question by the ID it came with.`,
-    );
+    throw new Error(refusalWording.noQuestion(to));
   }
 
   questions.markReplied(to);
@@ -474,68 +272,11 @@ const replyTo = async ({ to, text }: { to: string; text: string }) => {
   return { ok: true as const };
 };
 
-/**
- * What a model reads about `start_agent`.
- */
-const startDescription: ToolDescriptionParts = {
-  does: "Starts another agent on a new thread to work on its own. It returns the new thread's key at once and does not wait: the agent's reports, questions and final result reach you later as messages.",
-  use: "to hand off work that another agent does (`describe_agent` shows the input it takes). Ask for `reports` if you want updates while it works; a report you ask for is required unless you set `required: false`",
-  avoid:
-    "to wait for an agent: end your turn instead, and its result reaches you as a message",
-  context:
-    "Agents you start run on their own. Their reports, questions and final results reach you as messages, so you never need to ask them for status: to wait for them, end your turn. A report needs no answer.",
-};
-
-/**
- * What sandbox code reads about `start_agent`: code has no inbox, so it
- * waits for a result with `agent_result`.
- */
-const codeStartDescription: ToolDescriptionParts = {
-  does: "Starts another agent on a new thread and returns at once with the thread's key. It does not wait.",
-  use: "to hand off work that another agent does; `describe_agent` shows the input it takes",
-  avoid:
-    "to get the agent's result: call `agent_result` with the thread key for that",
-};
-
-const stopDescription: ToolDescriptionParts = {
-  does: "Stops the run of an agent you started, or the agent that started you, by its thread key. You get the agent's outcome as a message.",
-  use: "when its work is no longer needed",
-  avoid:
-    "to end your own turn or to wait: for that, end your turn or call `wait`",
-};
-
-const codeStopDescription: ToolDescriptionParts = {
-  does: "Stops the run of an agent this code started, by its thread key.",
-  use: "when its work is no longer needed",
-};
-
-const messageDescription: ToolDescriptionParts = {
-  does: "Sends a message to an agent you started, or the agent that started you, by its thread key. It returns at once; any answer comes later as a message.",
-  use: "to give new information or change what you asked for",
-  avoid:
-    "to ask for status, to acknowledge a report, or to send your own final result: results and reports arrive on their own, and your final result goes to whoever started you when you finish",
-  context:
-    "With `ask_agent` and `stop_agent`, it reaches only the thread that started you and threads you started, by their thread keys. No other thread can be reached.",
-};
-
-const askDescription: ToolDescriptionParts = {
-  does: "Asks an agent you started, or the agent that started you, a question that needs an answer. It returns the question's ID at once. The answer arrives later as a message that names the ID, or a message saying there was none within an hour.",
-  use: "when you can't go on without the answer",
-  avoid: "when no answer is needed: use `message_agent` for that",
-};
-
-const replyDescription: ToolDescriptionParts = {
-  does: "Answers a question another agent asked you, by the question's ID. It returns at once.",
-  use: "only for a question that arrived with an ID and has no answer yet",
-  avoid:
-    "to send your result, a report or an update: your result reaches whoever started you when you finish, and reports go through `report`",
-};
-
 const okOutput = z.object({ ok: z.literal(true) });
 const threadOutput = z.object({ thread: z.string() });
 
 /**
- * `start_agent` and `stop_agent` for a model.
+ * `start_agent`, `message_agent` and `stop_agent` for a model.
  *
  * - `start_agent({ address, input? })`: checks the agent can be started (not
  *   paused, archived or gone) and that `input` fits the card's `input`, then
@@ -543,9 +284,10 @@ const threadOutput = z.object({ thread: z.string() });
  *   agent without an `invoke()` trigger takes `input` as the content of an
  *   `agent/message`. When the run ends, the model gets an `agent/finished`
  *   message.
- * - `stop_agent({ thread })`: cancels the run of a thread started with
- *   `start_agent`; the model then gets an `agent/finished` message with
- *   outcome `stopped`.
+ * - `message_agent({ thread, content })`: sends a message to a thread started
+ *   with `start_agent`.
+ * - `stop_agent({ thread })`: ends a thread started with `start_agent` for
+ *   good.
  */
 export const agentToolSet = (
   options: AgentToolSetOptions = {},
@@ -555,41 +297,33 @@ export const agentToolSet = (
   return {
     start_agent: tool({
       id: "start_agent",
-      description: startDescription,
+      description: toolWording.start_agent.description,
       group: true,
       input: startInput,
       output: threadOutput,
-      run: startAgent(options, "start_agent"),
+      run: startAgent(options),
     }),
-    ...relativeTools,
+    ...childTools,
     reply: replyTool,
   };
 };
 
 /**
- * `message_agent`, `ask_agent` and `stop_agent`: the tools that reach the
- * threads related to the caller's (its starter and its children).
+ * `message_agent` and `stop_agent`: the tools that reach the threads the caller
+ * started.
  */
-const relativeTools = {
+const childTools = {
   message_agent: tool({
     id: "message_agent",
-    description: messageDescription,
+    description: toolWording.message_agent.description,
     group: true,
     input: messageInput,
     output: okOutput,
     run: messageAgent,
   }),
-  ask_agent: tool({
-    id: "ask_agent",
-    description: askDescription,
-    group: true,
-    input: askInput,
-    output: z.object({ id: z.string() }),
-    run: askAgent,
-  }),
   stop_agent: tool({
     id: "stop_agent",
-    description: stopDescription,
+    description: toolWording.stop_agent.description,
     group: true,
     input: stopInput,
     output: okOutput,
@@ -604,7 +338,7 @@ const relativeTools = {
  */
 export const replyTool: AgentToolSet["reply"] = tool({
   id: "reply",
-  description: replyDescription,
+  description: toolWording.reply.description,
   group: true,
   input: replyInput,
   output: okOutput,
@@ -615,26 +349,20 @@ export const replyTool: AgentToolSet["reply"] = tool({
  * What the model reads for `wait` in the SDK's own handler, which wakes the
  * model for the next message.
  */
-export const waitDescription: ToolDescriptionParts = {
-  does: "Ends your turn on purpose. You are woken when the next message arrives.",
-  use: "when you have nothing to do until a message arrives, such as while agents you started are working",
-  avoid:
-    "to end a turn by calling some other tool: a reply without a tool call also ends your turn",
-};
+export const waitDescription: ToolDescriptionParts =
+  toolWording.wait.description;
 
 /**
  * What the model reads for `wait` in a handler of the agent's own, whose code
  * decides whether the model runs again.
  */
-export const handlerWaitDescription: ToolDescriptionParts = {
-  does: "Ends your turn on purpose. Your last text goes back to your agent's code.",
-  use: "when you have nothing more to do",
-};
+export const handlerWaitDescription: ToolDescriptionParts =
+  toolWording.wait.handlerDescription;
 
 /**
  * What `wait` gives back, kept in the history as the call's result.
  */
-export const waitResult = "Waiting. You'll be woken when a message arrives.";
+export const waitResult = resultWording.waiting;
 
 /**
  * EXPERIMENTAL: `wait({ reason? })`: ends the model's turn on purpose. Once it
@@ -647,14 +375,11 @@ export const waitResult = "Waiting. You'll be woken when a message arrives.";
 const makeWait = (description: ToolDescriptionParts, result: string) => {
   return endsTurn(
     tool({
-      id: "wait",
+      id: "stay_quiet",
       description,
       group: true,
       input: z.object({
-        reason: z
-          .string()
-          .optional()
-          .describe("Why you are waiting, in a few words."),
+        reason: z.string().optional().describe(toolWording.wait.input.reason),
       }),
       run: async () => {
         return result;
@@ -669,25 +394,58 @@ export const waitTool = makeWait(waitDescription, waitResult);
  * `wait` for a handler of the agent's own: the same tool, with a description
  * that promises no wake-up.
  */
-export const handlerWaitTool = makeWait(handlerWaitDescription, "Turn ended.");
+export const handlerWaitTool = makeWait(
+  handlerWaitDescription,
+  resultWording.turnEnded,
+);
+
+/**
+ * EXPERIMENTAL: `request_input({ question })`: asks whoever the agent works
+ * for a question and ends the model's turn. The run ends as `needs_input`,
+ * its thread keeps the question as `open.input`, and its starter hears it.
+ */
+const makeInput = (description: ToolDescriptionParts, result: string) => {
+  return asksForInput(
+    tool({
+      id: "request_input",
+      description,
+      group: true,
+      input: z.object({
+        question: z.string().describe(toolWording.input.input.question),
+      }),
+      run: async () => {
+        return result;
+      },
+    }) as unknown as AgentTool<{ question: string }, string>,
+  );
+};
+
+export const inputTool = makeInput(
+  toolWording.input.description,
+  resultWording.inputAsked,
+);
+
+/**
+ * `request_input` for a handler of the agent's own: the same tool, with a
+ * description that promises no wake-up.
+ */
+export const handlerInputTool = makeInput(
+  toolWording.input.handlerDescription,
+  resultWording.turnEnded,
+);
 
 /**
  * The agent tools a model agent starts a run with. Discovery is opt-in: a
- * `discovery` of `true` or options gives `list_agents`, `describe_agent`,
- * `start_agent`, `message_agent`, `ask_agent` and `stop_agent`. Without it,
- * a run another agent started still gets
- * `message_agent`, `ask_agent` and `stop_agent`, which reach only its
- * relatives. `reply` is not here: the loop adds it once a question arrives.
+ * `discovery` of `true` or options gives `list_agents`, `start_agent`,
+ * `message_agent` and `stop_agent`; without it there are none. `reply` is not
+ * here: the loop adds it once a question arrives.
  * @param discovery The definition's `discovery`.
- * @param related Whether the thread has relatives to reach (a starting
- * agent).
  */
 export const agentToolsFor = (
   discovery: AgentDiscovery | undefined,
-  related = false,
 ): Record<string, AgentTool> => {
   if (!discoveryOptionsOf(discovery)) {
-    return related ? { ...relativeTools } : {};
+    return {};
   }
 
   const { reply: _reply, ...actions } = agentToolSet({ discovery });
@@ -696,86 +454,34 @@ export const agentToolsFor = (
 };
 
 /**
- * The tools sandbox code gets: `start_agent` and `stop_agent` as for a model,
- * plus `agent_result({ thread })`, which waits for the run to end and gives
- * `{ outcome, output | error }`. It waits (the script exits and runs again from
- * its journal) on the invoke that started the run, so a run that finished
- * first is never missed.
+ * The tools sandbox code gets: `start_agent` and `stop_agent` as for a model.
+ * None waits: what an agent the code started sends back reaches the model as
+ * a message.
  */
 export const sandboxAgentTools = (
   options: AgentToolSetOptions = {},
-): Record<"start_agent" | "stop_agent" | "agent_result", SandboxTool> => {
+): Record<"start_agent" | "stop_agent", SandboxTool> => {
   return {
     start_agent: tool.group({
-      description: codeStartDescription,
+      description: toolWording.start_agent.codeDescription,
       input: startInput,
       output: threadOutput,
       run: startAgent(options),
     }),
     stop_agent: tool.group({
-      description: codeStopDescription,
+      description: toolWording.stop_agent.codeDescription,
       input: stopInput,
       output: okOutput,
       run: stopAgent,
-    }),
-    agent_result: tool.group({
-      description: {
-        does: "Waits for an agent this code started to finish and gives its outcome: `completed` with `output`, `failed` with `error`, or `stopped`.",
-        use: "once the code needs the agent's result",
-      },
-      input: z.object({
-        thread: z.string().describe("The thread key `start_agent` returned."),
-      }),
-      output: z.union([
-        z.object({
-          outcome: z.literal("completed"),
-          output: z.any().optional(),
-        }),
-        z.object({ outcome: z.literal("failed"), error: z.string() }),
-        z.object({ outcome: z.literal("stopped") }),
-      ]),
-      waits: true,
-      run: async ({ thread }: { thread: string }) => {
-        const started = startedBySandbox
-          .get(executionOf().instance)
-          ?.get(thread);
-
-        if (!started) {
-          throw new Error(
-            `This script did not start a thread "${thread}" with start_agent.`,
-          );
-        }
-
-        try {
-          const output = await started.result();
-
-          return {
-            outcome: "completed" as const,
-            ...(output !== undefined && { output: output as Json }),
-          };
-        } catch (error) {
-          if (error instanceof AgentStoppedError) {
-            return { outcome: "stopped" as const };
-          }
-
-          return {
-            outcome: "failed" as const,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
-      },
     }),
   };
 };
 
 /**
  * The agent tools sandbox code gets in a `runCode` the agent lists, with no
- * setup: `list_agents`, `describe_agent`, `start_agent`, `message_agent`,
- * `stop_agent` and the waiting `agent_result`. They follow the agent's
- * `discovery` as the model's do, and `false` gives none. `ask_agent` and
- * `reply` are the model's alone: their answers arrive as messages, and code
- * has no inbox. A run that owes reports also gives code `report`, whatever
- * its `discovery` (see `codeReportTool`).
+ * setup: `list_agents`, `start_agent`, `message_agent` and `stop_agent`.
+ * They follow the agent's `discovery` as the model's do, and `false` gives
+ * none. `reply` is the model's alone: code has no inbox.
  */
 export const codeAgentTools = (
   discovery: AgentDiscovery | undefined,
@@ -793,41 +499,13 @@ export const codeAgentTools = (
   } as Record<string, SandboxTool>;
 };
 
-/**
- * what a model reads about `listen`.  the text lists the events of the
- * agent's `listen` list, so the model knows what its thread can watch.
- */
-const listenDescription = (
-  sources: readonly CompiledListenSource[],
-): ToolDescriptionParts => {
-  return {
-    does: `Asks your thread to watch for an event and bring it to you as a message when it happens. It returns once your thread has the subscription, and does not wait for the event itself. Your thread can watch these events and no others: ${listenSourcesText(sources)}.`,
-    use: 'to watch something while you carry on: `listen({ event: "<event name>", where: { "data.number": 412 } })` brings you only the events whose `data.number` is 412',
-    avoid:
-      "to wait for the event: end your turn instead, and the event reaches you as a message when it arrives",
-    context:
-      "Your thread keeps the subscription, not this run, so the watch outlives you: it survives this run ending and is still there for the runs after it. Watched events arrive as messages like any other. Your thread decides which events of a name it may bring you, and you can only narrow that.",
-  };
-};
-
-const unlistenDescription: ToolDescriptionParts = {
-  does: "Asks your thread to stop watching an event it was watching.",
-  use: "when what you were watching for has happened, or is no longer wanted",
-  avoid: "for an event you never asked your thread to watch",
-};
-
 const listenInput = z.object({
-  event: z.string().describe("The name of the event to watch for."),
+  event: z.string().describe(toolWording.listen.input.event),
   where: z
     .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
     .optional()
-    .describe(
-      'Which of those events to bring you, as paths into the event and the values they must have: `{ "data.number": 412 }`. Left out, every event of that name your thread is allowed to watch reaches you.',
-    ),
-  reason: z
-    .string()
-    .optional()
-    .describe("Why you are watching for it, in a few words."),
+    .describe(toolWording.listen.input.where),
+  reason: z.string().optional().describe(toolWording.listen.input.reason),
 });
 
 /**
@@ -837,12 +515,78 @@ const threadOfRun = () => {
   const held = getAsyncCtxSync()?.execution?.agentBridge?.thread;
 
   if (!held) {
-    throw new Error(
-      "This run has no thread to ask, so it cannot watch for events.",
-    );
+    throw new Error(refusalWording.noThreadToListen);
   }
 
   return held;
+};
+
+const wakeLimits = { min: 1000, max: 30 * 24 * 60 * 60 * 1000 };
+
+/**
+ * A timer's name when the model gave none: the start of its note.
+ */
+const timerNameOf = (note: string): string => {
+  return (
+    note
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 40) || "timer"
+  );
+};
+
+/**
+ * EXPERIMENTAL: the model's `wake` and `cancel_wake` tools.
+ *
+ * `wake({ in, note, name? })` asks the thread to wake the agent after a
+ * length of time. The thread keeps the timer, so no run waits for it.
+ */
+export const wakeTools = {
+  wake: tool({
+    id: "wake",
+    description: toolWording.wake.description,
+    group: true,
+    input: z.object({
+      in: z.string().describe(toolWording.wake.input.in),
+      note: z.string().describe(toolWording.wake.input.note),
+      name: z.string().optional().describe(toolWording.wake.input.name),
+    }),
+    run: async (asked) => {
+      const after = ms(asked.in as StringValue);
+
+      if (
+        typeof after !== "number" ||
+        !(after >= wakeLimits.min && after <= wakeLimits.max)
+      ) {
+        throw new Error(refusalWording.badWakeTime(asked.in));
+      }
+
+      const name = asked.name?.trim() || timerNameOf(asked.note);
+
+      if (!(await threadOfRun().timer({ name, after, note: asked.note }))) {
+        throw new Error(refusalWording.tooManyWakes(timersKept));
+      }
+
+      return resultWording.wakeSet(name, asked.in);
+    },
+  }) as unknown as AgentTool<
+    { in: string; note: string; name?: string },
+    string
+  >,
+  cancel_wake: tool({
+    id: "cancel_wake",
+    description: toolWording.cancel_wake.description,
+    group: true,
+    input: z.object({
+      name: z.string().describe(toolWording.cancel_wake.input.name),
+    }),
+    run: async (asked) => {
+      await threadOfRun().timer({ name: asked.name }, true);
+
+      return resultWording.wakeCancelled(asked.name);
+    },
+  }) as unknown as AgentTool<{ name: string }, string>,
 };
 
 /**
@@ -867,7 +611,7 @@ export const createListenTools = (
 } => {
   const listen = tool({
     id: "listen",
-    description: listenDescription(sources),
+    description: toolWording.listen.description(listenSourcesText(sources)),
     group: true,
     input: listenInput,
     run: async (asked) => {
@@ -882,14 +626,14 @@ export const createListenTools = (
       });
 
       return recorded
-        ? `Your thread is watching for ${asked.event}. It will reach you as a message.`
-        : `Your thread did not confirm the watch for ${asked.event}, so treat it as not set up and try again.`;
+        ? resultWording.listening(asked.event)
+        : resultWording.listenUnconfirmed(asked.event);
     },
   }) as unknown as AgentTool<z.infer<typeof listenInput>, string>;
 
   const unlisten = tool({
     id: "unlisten",
-    description: unlistenDescription,
+    description: toolWording.unlisten.description,
     group: true,
     input: listenInput.omit({ reason: true }),
     run: async (asked) => {
@@ -904,8 +648,8 @@ export const createListenTools = (
       );
 
       return dropped
-        ? `Your thread has stopped watching for ${asked.event}.`
-        : `Your thread did not confirm that it stopped watching for ${asked.event}.`;
+        ? resultWording.unlistened(asked.event)
+        : resultWording.unlistenUnconfirmed(asked.event);
     },
   }) as unknown as AgentTool<
     Omit<z.infer<typeof listenInput>, "reason">,

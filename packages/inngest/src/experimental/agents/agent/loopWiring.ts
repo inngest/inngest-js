@@ -4,13 +4,8 @@
  * they fold from and the record of each turn.
  */
 
-import { getAsyncCtxSync } from "../../../components/execution/als.ts";
 import type { QuestionBook } from "../inbox/questionBook.ts";
-import { owedReports, type ReportBook } from "../inbox/reports.ts";
-import type { Reader } from "../inbox/threadInbox.ts";
 import type { AgentEvent, AgentLoopWiring, AgentTurn } from "../loop/loop.ts";
-import type { ThreadRecord } from "../threads/thread.ts";
-import type { threadRecorder } from "../threads/threadState.ts";
 import type { LimitState } from "./limits.ts";
 import type { AgentFunctionConfig } from "./types.ts";
 
@@ -24,11 +19,11 @@ export const createLoopWiring = (options: {
   /**
    * The handler's own inbox.
    */
-  inbox: Pick<Reader<AgentEvent>, "drain" | "~fold">;
+  inbox: {
+    take: (options: { timeout: 0 }) => Promise<AgentEvent[] | null | undefined>;
+  };
 
   limits: LimitState;
-  recorder: ReturnType<typeof threadRecorder>;
-  threadKey: string;
 
   /**
    * The questions of this run.
@@ -42,58 +37,31 @@ export const createLoopWiring = (options: {
   triggerId?: string;
 
   /**
-   * The reports the run was started with, if any.
+   * The history the thread keeps for the agent.
    */
-  reports?: ReportBook;
+  history: NonNullable<AgentLoopWiring["history"]>;
 
-  /**
-   * The agent, as `"appId/functionId"`: its history is its own on the thread.
-   */
-  agent: string;
-
-  /**
-   * Whether a turn is recorded inside its model step (a store), so a replay
-   * does not write it again. The ledger cannot be written inside a step: the
-   * turn is recorded after it.
-   */
-  recordInStep?: boolean;
+  yieldNow?: AgentLoopWiring["yieldNow"];
+  turnsBefore?: AgentLoopWiring["turnsBefore"];
 }): AgentLoopWiring => {
-  // The agent function closes the run's thread copies on every way out of the
-  // body, so they may keep a background reader from here on.
-  const instance = getAsyncCtxSync()?.execution?.instance;
-
-  if (instance) {
-  }
-
-  const {
-    inbox,
-    limits,
-    recorder,
-    threadKey,
-    questions,
-    triggerId,
-    reports,
-    agent,
-    recordInStep = true,
-  } = options;
+  const { inbox, limits, questions, triggerId, history } = options;
 
   return {
-    agent,
-    async drain({ turn }) {
+    history,
+    ...(options.yieldNow && { yieldNow: options.yieldNow }),
+    ...(options.turnsBefore && { turnsBefore: options.turnsBefore }),
+    async drain() {
       // The handler's inbox. The run's trigger is the handler's to give.
-      const taken: AgentEvent[] = (
-        await (inbox["~fold"]?.(turn) ?? inbox.drain())
-      ).filter((event) => {
-        return !triggerId || event.id !== triggerId;
-      });
+      const taken = ((await inbox.take({ timeout: 0 })) ?? []).filter(
+        (event) => {
+          return !triggerId || event.id !== triggerId;
+        },
+      );
 
       // An answer is shown once; a second or late one is dropped.
       return taken.filter((event) => {
         return questions.admit(event);
       });
-    },
-    async owed() {
-      return owedReports(reports);
     },
     answered(id: string) {
       return questions.isReplied(id);
@@ -104,22 +72,11 @@ export const createLoopWiring = (options: {
     questionArrived() {
       return questions.hasReceived();
     },
-    ...(recordInStep && {
-      async recordTurn(turn: AgentTurn) {
-        const next = await recorder.turn(turn, threadKey);
-
-        return { usage: next.usage, restarts: next.restarts ?? 0 };
-      },
-    }),
-    async observeTurn(turn: AgentTurn, recorded: unknown) {
-      // A turn recorded inside its step came back with the reply, also on a
-      // replay. One from before that is recorded now.
-      const kept = recorded as
-        | { usage: ThreadRecord["usage"]; restarts: number }
-        | undefined;
-      const next = kept ? recorder.observe(kept) : await recorder.turn(turn);
-
-      limits.used = { ...next.usage };
+    async observeTurn(turn: AgentTurn) {
+      limits.used = {
+        input: (limits.used?.input ?? 0) + (turn.usage?.input ?? 0),
+        output: (limits.used?.output ?? 0) + (turn.usage?.output ?? 0),
+      };
     },
   };
 };

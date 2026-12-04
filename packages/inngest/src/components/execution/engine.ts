@@ -2364,6 +2364,19 @@ class InngestExecutionEngine
       fnId: fn.id(this.options.client.id),
       initialState: fn.initialState,
       request: this.options.loop,
+      runId: this.options.runId,
+      fetchInbox: async (runId, inboxId) => {
+        const res = await this.options.client["inngestApi"].getLoopInbox(
+          runId,
+          inboxId,
+        );
+        if (!res.ok) {
+          throw new Error(
+            `failed to read loop inbox "${inboxId}": ${res.error?.error}`,
+          );
+        }
+        return res.value;
+      },
       isInStep: () => Boolean(this.state.executingStep),
     });
   }
@@ -2468,6 +2481,13 @@ class InngestExecutionEngine
       group: createGroupTools({ experimentStepRun }),
       defer,
     } as unknown as Context.Any;
+
+    fnArg.event = addEventIs(fnArg.event);
+    if (fnArg.events) {
+      fnArg.events = fnArg.events.map((event) => {
+        return addEventIs(event);
+      }) as typeof fnArg.events;
+    }
 
     if (this.loopRun) {
       Object.assign(fnArg, {

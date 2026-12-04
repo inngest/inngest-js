@@ -116,6 +116,8 @@ export type {
   UntypedInboxMessage,
 } from "./components/inbox/Inbox.ts";
 export { inboxMiddleware } from "./components/inbox/middleware.ts";
+
+// Loops
 export type {
   CreateLoopInput,
   LoopContext,

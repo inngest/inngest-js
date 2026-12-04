@@ -33,7 +33,7 @@ export interface AgentFunctionOptions<
   /**
    * Limits the steps that run at once, across threads or per key (per tenant,
    * say). It never lets two runs of one thread live at once: the singleton
-   * does that. A run waiting for its next message holds no concurrency.
+   * does that.
    */
   concurrency?: InngestFunction.Options["concurrency"];
 

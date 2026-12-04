@@ -16,14 +16,12 @@ import {
 } from "../../../components/triggers/triggers.ts";
 import type { Renewal, WireGrant } from "../agent/grant.ts";
 import type { Json } from "../json.ts";
-import type { LentMachine } from "../sandboxes/defs.ts";
-import type { ReportSchemas } from "./reports.ts";
 
 /**
  * What a message carries under the reserved key `"::agents"` when it relies on
  * a grant: the grant, and a proof made for this event and target. A start
- * always carries it; a message sent to an unattached child by its starter may
- * carry a `renew`.
+ * always carries it; a message sent to a child by its starter may carry a
+ * `renew`.
  */
 export type GrantData = {
   grant?: WireGrant;
@@ -68,33 +66,11 @@ export type SenderData = (
   /**
    * On the message `start()` sends: the key of the thread it opens, and
    * whether the agent has an `invoke()` trigger, so `content` is that
-   * trigger's data and the run's event has its shape. The limits, report
-   * routes and lend it passes down are in the signed grant, under
-   * `data["::agents"]`.
+   * trigger's data and the run's event has its shape. The limits it passes
+   * down are in the signed grant, under `data["::agents"]`.
    */
   thread?: string;
   typed?: boolean;
-
-  /**
-   * On the message `start()` sends: the reports the agent owes, by type, with
-   * the JSON Schema of each and whether it is owed. Where each goes is in the
-   * grant.
-   */
-  reports?: ReportSchemas;
-
-  /**
-   * On the message `start()` or `start_agent` sends to an attached child:
-   * the run ID of the parent. The child is cancelled by the `agent/parent.ended`
-   * event of that run. The grant carries the same run ID, signed.
-   */
-  parent_run?: string;
-
-  /**
-   * On the message `start()` sends when it lends the child tools or sandboxes:
-   * what is lent, by sandbox name. The grant holds a digest of it, so a child
-   * refuses a `lent` that does not match.
-   */
-  lent?: Record<string, LentMachine>;
 };
 
 /**
@@ -115,8 +91,7 @@ export const agentMessage = eventType("agent/message", {
 });
 
 /**
- * The data of `agent/question`: a question a waiting `ask()` or a model's
- * `ask_agent` sent. The sender is `data.from` when it is set.
+ * The data of `agent/question`: a question a waiting `ask()` sent. The sender is `data.from` when it is set.
  */
 export type AgentQuestionData = AgentRouting & {
   from?: SenderData;
@@ -154,27 +129,30 @@ export type AgentFinishedData = AgentRouting & {
    * The agent and thread that finished.
    */
   from?: SenderData;
+} & FinishedOutcome;
 
-  /**
-   * Set on the report of an attached child that was stopped. A run that is
-   * live on the thread reads it; it never starts a run, so a child cancelled
-   * because its parent ended does not wake the parent's thread.
-   */
-  quiet?: true;
+/**
+ * What a run that ended to wait left open: an answer to a question it asked,
+ * or agents it started.
+ */
+export type WaitingOn = "answer" | "agents";
 
-  /**
-   * The names of the reports the run owed (`report.required()`) and finished
-   * without sending. An empty list means every owed report was sent. The
-   * starter's SDK sets it when the message reaches the starter's inbox: it
-   * subtracts the reports it took from that child from the ones it owed. It
-   * is not set when the child owed none.
-   */
-  missing?: string[];
-} & (
-    | { outcome: "completed"; output?: Json }
-    | { outcome: "failed"; error: string }
-    | { outcome: "stopped" }
-  );
+/**
+ * How a run ended, as its starter hears it. `TOutput` is what the run
+ * returned: JSON once it has been sent.
+ */
+export type FinishedOutcome<TOutput = Json> =
+  | { outcome: "completed"; output?: TOutput }
+  | { outcome: "failed"; error: string }
+  | { outcome: "stopped" }
+
+  // The run ended, and the thread is not done: it waits for an answer to
+  // a question the run asked, or for agents the run started.
+  | { outcome: "waiting"; on: WaitingOn[]; output?: TOutput }
+
+  // The run ended, and the thread is not done: it asked whoever it works for
+  // a question, and goes on when they answer.
+  | { outcome: "needs_input"; question: string; output?: TOutput };
 
 /**
  * A question for an agent's inbox, answered with `msg.reply(answer)`.
@@ -198,25 +176,6 @@ export const agentFinished = eventType("agent/finished", {
 });
 
 /**
- * The data of `agent/parent.ended`: the run that ended for good.
- */
-export type AgentParentEndedData = {
-  /**
-   * The ID of the run that ended: completed, failed after its retries, or
-   * cancelled.
-   */
-  run_id: string;
-};
-
-/**
- * Sent once when a run that started attached children ends for good. Each
- * attached child is cancelled by it, matched on its `parent_run`.
- */
-export const agentParentEnded = eventType("agent/parent.ended", {
-  schema: staticSchema<AgentParentEndedData>(),
-});
-
-/**
  * The data of `agent/message.result`: how the run that took a message ended,
  * sent once for each message so its sender can match `async.data.id`.
  */
@@ -236,37 +195,20 @@ export type AgentMessageResultData = {
  * How the run that took a message ended.
  */
 export type MessageOutcome =
-  | { status: "completed"; output?: Json }
+  | {
+      status: "completed";
+      output?: Json;
+    }
   | { status: "failed"; error: string }
-  | { status: "stopped" };
+  | { status: "stopped" }
+
+  // The run ended by asking the sender a question: the answer is the next
+  // message to the thread.
+  | { status: "needs_input"; question: string };
 
 /**
  * Tells the sender of a message how the run that took it ended.
  */
 export const agentMessageResult = eventType("agent/message.result", {
   schema: staticSchema<AgentMessageResultData>(),
-});
-
-/**
- * The data of `agent/ask.timeout`: a question a model asked with `ask_agent`,
- * and the thread to tell when nobody answers it in time.
- */
-export type AgentAskTimeoutData = AgentRouting & {
-  /**
-   * The question's ID.
-   */
-  id: string;
-
-  /**
-   * How long to wait for the answer, such as `"1h"`.
-   */
-  timeout: string;
-};
-
-/**
- * Starts the clock on a question a model asked. Internal: the function that
- * handles it sends the `timed_out` answer.
- */
-export const agentAskTimeout = eventType("agent/ask.timeout", {
-  schema: staticSchema<AgentAskTimeoutData>(),
 });

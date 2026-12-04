@@ -190,7 +190,7 @@ export class InboxMiddleware extends Middleware.BaseMiddleware {
           );
         },
         batch: (op, read) => {
-          const name = read.drain ? "drain" : "nextBatch";
+          const name = "take";
 
           statements.set(op, name);
           noted(name, op);

@@ -29,7 +29,6 @@ export type {
   BriefingOption,
   BriefingParts,
   BriefingParty,
-  BriefingReport,
   BriefingSections,
 } from "./agent/briefing.ts";
 export { briefingFacts, renderBriefing } from "./agent/briefing.ts";
@@ -45,6 +44,7 @@ export type {
 export type { RunField, RunFieldContext } from "./agent/runField.ts";
 export type { ResultOptions } from "./agent/runResults.ts";
 export {
+  AgentNeedsInputError,
   AgentStoppedError,
   AgentTimeoutError,
 } from "./agent/runResults.ts";
@@ -52,11 +52,12 @@ export type { StartedThread } from "./agent/startThread.ts";
 export type { Json, JsonSchema } from "./json.ts";
 export type {
   AnthropicCall,
-  AnthropicClient,
+  AnthropicClientShape,
   AnthropicModel,
   AnthropicOptions,
   AnthropicOutputResponse,
   AnthropicOverrides,
+  AnthropicParams,
   AnthropicReply,
 } from "./loop/anthropic.ts";
 export { anthropic, anthropicPrices } from "./loop/anthropic.ts";

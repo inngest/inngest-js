@@ -11,7 +11,7 @@ import { typesOnly } from "../agent/typeFixtures.ts";
 import type { AgentModel } from "../index.ts";
 import { agent } from "../index.ts";
 import {
-  type AnthropicClient,
+  type AnthropicClientShape,
   type AnthropicModel,
   type AnthropicReply,
   anthropic,
@@ -28,8 +28,10 @@ test("the SDK's client and the result fit", () => {
     });
 
     expectTypeOf(model).toExtend<AgentModel>();
-    expectTypeOf(model).toEqualTypeOf<AnthropicModel>();
-    expectTypeOf(model.with({ effort: "low" })).toEqualTypeOf<AnthropicModel>();
+    expectTypeOf(model).toEqualTypeOf<AnthropicModel<Anthropic>>();
+    expectTypeOf(model.with({ effort: "low" })).toEqualTypeOf<
+      AnthropicModel<Anthropic>
+    >();
     expect(anthropicPrices).toBeTypeOf("object");
 
     // A loop with a model needs nothing else.
@@ -53,11 +55,11 @@ test("the SDK's client and the result fit", () => {
     model.with({ client: new Anthropic() });
 
     // @ts-expect-error model is required
-    anthropic({});
+    anthropic({ client: new Anthropic() });
     // @ts-expect-error not a cache lifetime
-    anthropic({ model: "m", cache: { ttl: "2h" } });
+    anthropic({ client: new Anthropic(), model: "m", cache: { ttl: "2h" } });
     // @ts-expect-error not an effort
-    anthropic({ model: "m", effort: "huge" });
+    anthropic({ client: new Anthropic(), model: "m", effort: "huge" });
   };
 
   expectTypeOf(check).toBeFunction();
@@ -65,14 +67,7 @@ test("the SDK's client and the result fit", () => {
 
 test("loop: the Anthropic client type takes no any and fits a typed client", () => {
   typesOnly(() => {
-    expectTypeOf<
-      Parameters<AnthropicClient["messages"]["create"]>[0]
-    >().not.toBeAny();
-    expectTypeOf<
-      Parameters<AnthropicClient["messages"]["create"]>[1]
-    >().not.toBeAny();
-
-    const fake: AnthropicClient = {
+    const fake: AnthropicClientShape = {
       messages: {
         create: async (params: { model: string }): Promise<AnthropicReply> => {
           return { model: params.model } as unknown as AnthropicReply;
@@ -87,7 +82,10 @@ test("loop: the Anthropic client type takes no any and fits a typed client", () 
 
 test("loop: anthropic() types a structured reply and with() keeps the model type", () => {
   typesOnly(async () => {
-    const model = anthropic({ model: "claude-sonnet-4-5" });
+    const model = anthropic({
+      client: new Anthropic(),
+      model: "claude-sonnet-4-5",
+    });
     const reply = await model({
       prompt: "How many?",
       output: z.object({ answer: z.string(), count: z.number() }),

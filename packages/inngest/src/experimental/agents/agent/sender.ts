@@ -6,7 +6,7 @@
 
 import type { getAsyncCtxSync } from "../../../components/execution/als.ts";
 import type { SenderData } from "../inbox/events.ts";
-import { wakingEvent } from "../threads/wakingEvent.ts";
+import { wakingEvent } from "../threads/thread.ts";
 
 /**
  * The execution a sender is read from.

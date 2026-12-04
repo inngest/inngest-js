@@ -45,7 +45,7 @@ describe("composition", () => {
     agents.agent(
       {
         id: "lead",
-        triggers: { event: order, thread: "event.data.id" },
+        triggers: { event: order, thread: (event) => event.data.id },
         sandboxes: { work: workbench },
       },
       async ({ event, inbox }) => {
@@ -78,7 +78,7 @@ describe("composition", () => {
 
   test("an agent's result type is what its body returns", () => {
     const lead = agents.agent(
-      { id: "lead2", triggers: order, thread: "event.data.id" },
+      { id: "lead2", triggers: order, thread: (event) => event.data.id },
       async () => {
         return { ok: true as const };
       },

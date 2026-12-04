@@ -3,6 +3,7 @@
  * Type tests for the loop: the shape of its result, its options, and the
  * names that are gone. The closures hold type-only code that never runs.
  */
+import Anthropic from "@anthropic-ai/sdk";
 import { expectTypeOf, test } from "vitest";
 import { z } from "zod/v4";
 import { tool } from "../../../components/sandbox/tools.ts";
@@ -169,7 +170,10 @@ test("loop: the model field takes anthropic() or any function of the model shape
     createAgents(null as never).agent({
       id: "a",
       triggers: [{ event: "x/y" }],
-      model: entry.anthropic({ model: "claude-sonnet-5-5" }),
+      model: entry.anthropic({
+        client: new Anthropic(),
+        model: "claude-sonnet-5-5",
+      }),
     });
   };
 
@@ -305,7 +309,7 @@ test("loop: a budget end carries a reason and no other end does", () => {
     agents.agent(
       { id: "loop-3", triggers: [created], model },
       async ({ inbox, loop }) => {
-        const result = await loop(await inbox.drain());
+        const result = await loop((await inbox.take()) ?? []);
 
         if (result.end === "budget") {
           expectTypeOf(result.reason).toBeString();

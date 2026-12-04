@@ -3,9 +3,8 @@
  * EXPERIMENTAL: agent discovery. Every agent has a card that says what it does
  * and what it accepts. An app announces its cards in `agents/registered`
  * events when the app syncs with Inngest and, as a fallback, from a cron
- * function every 6 hours, and `list_agents` and
- * `describe_agent` read the newest card of each agent of the last 24 hours
- * back, so agents find each other across apps of one environment without
+ * function every 6 hours, and `list_agents` reads the newest card of each
+ * agent of the last 24 hours back, so agents find each other across apps of one environment without
  * naming each other in code. The agents of the caller's own app are found at
  * once, from their definitions.
  */
@@ -26,6 +25,7 @@ import {
 } from "../../../components/sandbox/toolDescription.ts";
 import {
   type AgentTool,
+  schemaOfTriggers,
   toJsonSchema,
   tool,
   triggerSchema,
@@ -34,7 +34,7 @@ import type { Context } from "../../../types.ts";
 import { limitStateOf } from "../agent/limits.ts";
 import { cardsAreSigned, signCards } from "../agent/relations.ts";
 import type { Json, JsonSchema } from "../json.ts";
-import { wakingEvent } from "../threads/wakingEvent.ts";
+import { wakingEvent } from "../threads/thread.ts";
 import type { AgentCardTool } from "./cardTools.ts";
 import { type AppFunctions, readAppFunctions } from "./functions.ts";
 import {
@@ -140,21 +140,9 @@ export interface AgentCard {
   skills?: AgentCardSkill[];
 
   /**
-   * Prose labels of the problem domains the agent handles, such as
-   * `"pipeline failures"` or `"deployment readiness"` — when to pick this
-   * agent, not what tools it has. Always present on a published card: given
-   * in `card.capabilities`, or derived from `card.tags` when absent (logged
-   * as a warning at definition time, since a derived list is worse than an
-   * authored one).
-   */
-  capabilities: string[];
-
-  /**
    * Authorization labels from the card, such as `"sdk"` or `"billing"`. Used
    * only by the policy filter (`discovery.agents`' `{ tags }`); nothing
-   * matches a free-text query against them. Routing — finding the right
-   * agent for a job — reads `capabilities` and `description` instead, so a
-   * tag added for findability never silently widens who may reach the agent.
+   * matches a free-text query against them, and a model never sees them.
    */
   tags?: string[];
 
@@ -170,15 +158,14 @@ export interface AgentCard {
    * `lab_run`), with their descriptions, and in dev mode where each was
    * defined. Lists the tools written in the definition: a `tools` or
    * `sandboxes` that is a function of the run, and the tools of an MCP
-   * server, are not listed. Not in `list_agents`; `describe_agent` has it.
+   * server, are not listed. Not in `list_agents`.
    */
   tools?: AgentCardTool[];
 
   /**
    * How to work with the agent once you've picked it: what to give it, how
-   * it expects to be asked. Free prose, optional. Appears only in the full
-   * card from `describe_agent`, not in the roster `list_agents` returns —
-   * by the time you're reading it you've already chosen this agent.
+   * it expects to be asked. Free prose, optional. Not in the roster
+   * `list_agents` returns.
    */
   instructions?: string;
 
@@ -211,7 +198,7 @@ export interface AgentCard {
  * itself — the card is identical for every reader; the roster computed from
  * it is not. This is the shape kept in bookkeeping (`cardsOf`, `currentCards`,
  * `agents/registered`'s `cards`) and consumed by `mayUse`/`matchesDiscovery`;
- * `describe_agent` and `list_agents` strip `share`/`explicit` back off before
+ * `list_agents` strips `share`/`explicit` back off before
  * answering, since a reader is never shown why it was let through.
  */
 export interface AnnouncedCard extends AgentCard {
@@ -243,8 +230,7 @@ export const publicCardOf = (announced: AnnouncedCard): AgentCard => {
  * the parts a tool's description has (`does`, `use`, `avoid`), which render
  * into one paragraph the same way: "Does X. Use it when Y. Don't use it when
  * Z." A model choosing an agent in `list_agents` reads that paragraph. There
- * is no `returns`: what an agent gives back is described by its typed reports
- * and schemas.
+ * is no `returns`: what an agent gives back is its final result.
  *
  * @example
  * ```ts
@@ -275,7 +261,6 @@ export type AgentCardDescription =
  *     use: "when the question is about how a product works",
  *     avoid: "for account or billing questions",
  *   },
- *   capabilities: ["docs questions"],
  *   tags: ["docs", "research"],
  *   share: "team",
  *   effects: "read",
@@ -288,8 +273,8 @@ export interface AgentCardConfig {
    * `AgentCardDescription`). The card stores and announces the rendered
    * string. Without it the card uses the function's own `description` option.
    *
-   * A model choosing between agents reads this and little else, so write it
-   * for that choice. `does` says what the agent produces. `use` names the
+   * A model choosing between agents in `list_agents` reads this and little
+   * else, so write it for that choice. `does` says what the agent produces. `use` names the
    * work it suits, as a clause that finishes "Use it ...". `avoid` names the
    * tempting wrong job, as a clause that finishes "Don't use it ...". These
    * follow the clause rules of a tool's `description`. The common mistake is
@@ -299,28 +284,11 @@ export interface AgentCardConfig {
   description?: AgentCardDescription;
 
   /**
-   * Short prose labels of the problem domains the agent handles — when to
-   * pick it, not what tools it has: `["pipeline failures", "deployment
-   * readiness"]`, not `["run_tests", "deploy"]` (those are tool names, not
-   * capabilities). This is what a model matches against when choosing an
-   * agent in `list_agents`, alongside `description`.
-   *
-   * Optional here; always present on the published card. Without it, the
-   * card derives `capabilities` from `tags` and a warning is logged at
-   * definition time naming the agent, since a derived capability list is
-   * worse than an authored one — write this yourself when you can.
-   */
-  capabilities?: string[];
-
-  /**
    * Authorization labels, in lower-case words agreed across the agents of
    * the environment: `["research"]`, `["billing", "refunds"]`. Used only by
    * the policy filter: a `{ tags }` entry in `discovery.agents` needs the
-   * card to have every tag it lists, exactly as spelled. Not used to find
-   * the agent — `list_agents` never matches a query against tags, and
-   * routing reads `capabilities`/`description` instead — so a tag added here
-   * for authorization never doubles as something that makes the agent easier
-   * to stumble onto. Spell tags the same way on every agent that shares a
+   * card to have every tag it lists, exactly as spelled. A model never sees
+   * them, so a tag never makes the agent easier to stumble onto. Spell tags the same way on every agent that shares a
    * role: `"research"` on one and `"researcher"` on another will not match
    * one filter.
    */
@@ -353,9 +321,8 @@ export interface AgentCardConfig {
   /**
    * How to work with the agent once picked: what to give it, how it expects
    * to be asked, such as `"Give me a repo and a time range."`. Free prose,
-   * optional. Published in the full card `describe_agent` returns; left out
-   * of the roster `list_agents` returns, since it only matters once you've
-   * already chosen the agent.
+   * optional. Published on the card; left out of the roster `list_agents`
+   * returns.
    */
   instructions?: string;
 
@@ -398,8 +365,8 @@ export interface AgentCardConfig {
 
 /**
  * EXPERIMENTAL: the `discovery` field of an agent's definition. Discovery is
- * opt-in: with no `discovery` (or `false`) the model gets no `list_agents`,
- * `describe_agent` or `start_agent`, and no shared tools from other apps
+ * opt-in: with no `discovery` (or `false`) the model gets no `list_agents`
+ * or `start_agent`, and no shared tools from other apps
  * (the agent's own card is still published). `true` turns them on with the
  * defaults, as do the options: `{ prepare }` fills part of the input of a
  * call to another agent from the host, and `agents` and `tools` filter what
@@ -424,8 +391,8 @@ export type AgentDiscoveryOptions = {
   }) => Record<string, Json> | Promise<Record<string, Json>>;
 
   /**
-   * EXPERIMENTAL: the agents the model can see (`list_agents`,
-   * `describe_agent`) and may start (`start_agent`). Any entry may match;
+   * EXPERIMENTAL: the agents the model can see (`list_agents`)
+   * and may start (`start_agent`). Any entry may match;
    * the fields of one filter object must all match. Default: the agent's
    * own app plus read-only agents of other apps,
    * `[{ app: "self" }, { effects: "read" }]` (still subject to `share`).
@@ -476,14 +443,12 @@ export const discoveryOptionsOf = (
 };
 
 /**
- * What `list_agents` returns for each agent: the roster entry. Carries
- * `capabilities` (the routing signal) instead of `tags` (the authorization
- * label, which nothing uses for finding), and never `instructions` (the full
- * card from `describe_agent` has that).
+ * What `list_agents` returns for each agent: the roster entry. Carries the
+ * `input` a start takes, and never `tags` or `instructions`.
  */
 export type AgentSummary = Pick<
   AgentCard,
-  "address" | "description" | "capabilities" | "skills" | "effects" | "paused"
+  "address" | "description" | "input" | "skills" | "effects" | "paused"
 >;
 
 /**
@@ -601,13 +566,15 @@ export const cardOf = (
     tools?: AgentCardTool[];
 
     /**
-     * Where to log a warning when `capabilities` is derived from `tags`.
-     * Absent for a shared tool's card, which has no `capabilities`.
+     * The triggers that say what the agent accepts, when they are not the
+     * triggers of its function: an agent's own are on its thread.
      */
-    logger?: { warn: (obj: Record<string, unknown>, msg: string) => void };
+    triggers?: Parameters<typeof schemaOfTriggers>[0];
   },
 ): AnnouncedCard => {
-  const schema = triggerSchema(fn, true);
+  const schema = parts.triggers
+    ? schemaOfTriggers(parts.triggers, true)
+    : triggerSchema(fn, true);
   let input: JsonSchema | undefined;
 
   if (schema) {
@@ -633,25 +600,12 @@ export const cardOf = (
             avoid: given.avoid,
           });
 
-  let capabilities = config.capabilities;
-
-  if ((!capabilities || capabilities.length === 0) && parts.kind !== "tool") {
-    capabilities = config.tags ?? [];
-    parts.logger?.warn(
-      { agent: `${app}/${agentId}` },
-      capabilities.length > 0
-        ? `Agent "${app}/${agentId}" has no card.capabilities, so they were derived from card.tags. Write capabilities yourself: a derived list is worse than an authored one.`
-        : `Agent "${app}/${agentId}" has no card.capabilities and no card.tags to derive them from, so its card.capabilities is empty. A model cannot find this agent by what it does; write capabilities.`,
-    );
-  }
-
   return {
     ...(parts.kind === "tool" && { kind: "tool" as const }),
     address: `${app}/${agentId}`,
     ...(description !== undefined && { description }),
     ...(input && { input }),
     ...(parts.skills && parts.skills.length > 0 && { skills: parts.skills }),
-    capabilities: capabilities ?? [],
     ...(config.tags && config.tags.length > 0 && { tags: config.tags }),
     ...(parts.source && { source: parts.source }),
     ...(parts.tools && parts.tools.length > 0 && { tools: parts.tools }),
@@ -1031,8 +985,8 @@ export const summaryOf = (card: AnnouncedCard): AgentSummary => {
   return {
     address: card.address,
     ...(card.description !== undefined && { description: card.description }),
+    ...(card.input && { input: card.input }),
     ...(card.skills && { skills: card.skills }),
-    capabilities: card.capabilities,
     effects: card.effects,
     ...(card.paused && { paused: true }),
   };
@@ -1123,35 +1077,26 @@ export const discoverCards = async (
 
 /**
  * Whether the caller's `discovery.agents` filter lets it find a card: the
- * lists that the chain of starting agents passed down (every one must match),
- * and the agent's own list or the default.
+ * agent's own list or the default, whoever started it.
  */
 export const allowsAgent = (
   card: AnnouncedCard,
   options: DiscoveryToolSetOptions = {},
 ): boolean => {
   const { appId } = callerOf();
-  const instance = getAsyncCtxSync()?.execution?.instance;
-  const state = instance ? limitStateOf(instance, undefined) : undefined;
-  const chain = state?.limits.discovery?.agents ?? [];
   const own = discoveryOptionsOf(options.discovery)?.agents;
-  const lists = [...chain, own ?? defaultDiscovery];
 
-  return lists.every((list) => {
-    return matchesDiscovery(card, list, { appId });
-  });
+  return matchesDiscovery(card, own ?? defaultDiscovery, { appId });
 };
 
 /**
  * The one error every refusal of `findCard` throws, whatever the reason: an
  * unknown address, one not shared with the caller's app, and one its
- * `discovery.agents` filter rejects all read the same. Asking about an agent
- * that is not shared with you must be indistinguishable from asking about
- * one that does not exist at all — any wording that differs between those
+ * `discovery.agents` filter rejects all read the same. Starting an agent
+ * that is not shared with you must be indistinguishable from starting one
+ * that does not exist at all — any wording that differs between those
  * two (such as naming the agent back, or saying "may not start it" instead
- * of "is not shared") leaks that the agent exists by omission. `purpose` no
- * longer changes the wording; it is kept so a caller can log the two cases
- * apart on its own side without that distinction ever reaching the model.
+ * of "is not shared") leaks that the agent exists by omission.
  */
 const notShared = (address: string): Error => {
   return new Error(
@@ -1168,7 +1113,6 @@ const notShared = (address: string): Error => {
 export const findCard = async (
   address: string,
   options: DiscoveryToolSetOptions = {},
-  _purpose: "describe" | "start" = "describe",
 ): Promise<AnnouncedCard> => {
   const { appId } = callerOf();
   const cards = await discoverCards(options);
@@ -1249,11 +1193,10 @@ export interface AgentRoster {
 }
 
 /**
- * `list_agents` and `describe_agent`.
+ * `list_agents`.
  */
 export type DiscoveryToolSet = {
   list_agents: AgentTool<Record<string, never>, AgentRoster>;
-  describe_agent: AgentTool<{ address: string }, AgentCard>;
 };
 
 /**
@@ -1266,7 +1209,7 @@ const listOutput = z.object({
     z.object({
       address: z.string(),
       description: z.string().optional(),
-      capabilities: z.array(z.string()),
+      input: z.record(z.string(), z.any()).optional(),
       skills: z
         .array(z.object({ name: z.string(), description: z.string() }))
         .optional(),
@@ -1277,11 +1220,8 @@ const listOutput = z.object({
 });
 
 /**
- * The two tools that let an agent find other agents without naming them in
- * code.
- *
- * - `list_agents()`: every agent the caller can currently see.
- * - `describe_agent({ address })`: the whole card of one.
+ * The tool that lets an agent find other agents without naming them in code:
+ * `list_agents()`, every agent the caller can currently see.
  *
  * An agent is visible to its own app, and to any app when its card says
  * `share: "team"`.
@@ -1294,7 +1234,7 @@ export const discoveryToolSet = (
       id: "list_agents",
       group: true,
       description: {
-        does: "Lists every agent you can start right now, with what each does. Agents you can't start, and you yourself, are never listed. Returns the whole list; there is no paging and no search.",
+        does: "Lists every agent you can start right now, with what each does and, when it takes a typed input, the input a start takes. Agents you can't start, and you yourself, are never listed. Returns the whole list; there is no paging and no search.",
         use: "to find an agent for a piece of work",
         avoid:
           "to decide an agent doesn't exist from an old answer: the list can change while you run, so list again",
@@ -1306,7 +1246,7 @@ export const discoveryToolSet = (
         const { appId } = callerOf();
         const cards = await discoverCards(options);
         // The agent that calls is never one of the agents it can find. Naming
-        // its own address in `describe_agent` or `start_agent` still works.
+        // its own address in `start_agent` still works.
         const self = getAsyncCtxSync()?.execution?.agent?.ref;
 
         return {
@@ -1323,20 +1263,6 @@ export const discoveryToolSet = (
             })
             .map(summaryOf),
         };
-      },
-    }),
-    describe_agent: tool({
-      id: "describe_agent",
-      group: true,
-      description: {
-        does: "Shows one agent's whole card: what it does, its skills, its instructions and the input a start takes. It refuses an agent that isn't shared with you.",
-        use: "before `start_agent` when you don't know the input an agent takes",
-      },
-      input: z.object({
-        address: z.string().describe("The agent's address, `app/agent`."),
-      }),
-      run: async ({ address }: { address: string }) => {
-        return publicCardOf(await findCard(address, options));
       },
     }),
   };

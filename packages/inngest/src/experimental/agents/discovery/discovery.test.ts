@@ -13,7 +13,6 @@ import * as agentsApi from "../agent/agents.ts";
 import { createAgents } from "../agent/agents.ts";
 import { agentToolSet } from "../agent/agentTools.ts";
 import { signCards } from "../agent/relations.ts";
-import { memoryKvAdapter, setAppKvStore } from "../kv/kv.ts";
 import {
   type AnnouncedCard,
   addressOf,
@@ -39,7 +38,6 @@ const client = new Inngest({ id: testClientId });
 const signedData = (app: string, cards: AnnouncedCard[]) => {
   return { app, cards, sig: signCards({ id: app } as Inngest.Any, cards) };
 };
-setAppKvStore(client.id, memoryKvAdapter());
 const agents = createAgents(client);
 
 const docs = agents.agent(
@@ -98,7 +96,6 @@ const card = (over: Partial<AnnouncedCard> & { address: string }) => {
   return {
     share: "private",
     effects: "write",
-    capabilities: [],
     ...over,
   } as AnnouncedCard;
 };
@@ -161,8 +158,6 @@ describe("an agent's card", () => {
       description: "Answers questions about the docs",
       input: expect.objectContaining({ required: ["question"] }),
       tags: ["docs", "support"],
-      // No card.capabilities was given, so it is derived from tags.
-      capabilities: ["docs", "support"],
       share: "team",
       owner: "docs-team",
       effects: "read",
@@ -176,45 +171,7 @@ describe("an agent's card", () => {
       address: `${testClientId}/secret`,
       share: "private",
       effects: "write",
-      // No capabilities and no tags to derive them from.
-      capabilities: [],
     });
-  });
-
-  test("a card without capabilities derives them from tags, and warns", () => {
-    const warn = vi.spyOn(client[internalLoggerSymbol], "warn");
-
-    const derived = agents.agent(
-      { id: "derives-caps", card: { tags: ["billing", "refunds"] } },
-      async () => {
-        return null;
-      },
-    );
-
-    expect(derived.card.capabilities).toEqual(["billing", "refunds"]);
-    expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({ agent: `${testClientId}/derives-caps` }),
-      expect.stringContaining("capabilities"),
-    );
-    warn.mockRestore();
-  });
-
-  test("a card with its own capabilities uses them, not the tags", () => {
-    const made = agents.agent(
-      {
-        id: "has-caps",
-        card: {
-          capabilities: ["billing questions"],
-          tags: ["billing"],
-        },
-      },
-      async () => {
-        return null;
-      },
-    );
-
-    expect(made.card.capabilities).toEqual(["billing questions"]);
-    expect(made.card.tags).toEqual(["billing"]);
   });
 
   test("the description falls back to the function's own description", () => {
@@ -626,12 +583,9 @@ describe("the tools", () => {
     vi.restoreAllMocks();
   });
 
-  test("list_agents never lists the agent that calls, which can still describe itself", async () => {
+  test("list_agents never lists the agent that calls", async () => {
     const result = await runTools(
-      [
-        { name: "list_agents", input: {} },
-        { name: "describe_agent", input: { address: `${testClientId}/docs` } },
-      ],
+      [{ name: "list_agents", input: {} }],
       {
         functions: async () => {
           return new Map([["docs", { paused: false, archived: false }]]);
@@ -642,9 +596,6 @@ describe("the tools", () => {
 
     expect(listed(result)).not.toContain(`${testClientId}/docs`);
     expect(listed(result)).toContain("other-app/docs");
-    expect((result as { data: unknown[] }).data[1]).toMatchObject({
-      address: `${testClientId}/docs`,
-    });
   });
 
   test("list_agents returns everyone visible, with no query to narrow it, and says so", async () => {
@@ -670,15 +621,9 @@ describe("the tools", () => {
     expect(roster.cacheScope).toBe("private");
   });
 
-  test("list_agents and describe_agent show a description in parts as one paragraph", async () => {
+  test("list_agents shows a description in parts as one paragraph", async () => {
     const result = await runTools(
-      [
-        { name: "list_agents", input: {} },
-        {
-          name: "describe_agent",
-          input: { address: `${testClientId}/triage` },
-        },
-      ],
+      [{ name: "list_agents", input: {} }],
       {
         functions: async () => {
           return new Map([["triage", { paused: false, archived: false }]]);
@@ -696,10 +641,6 @@ describe("the tools", () => {
         return a.address === `${testClientId}/triage`;
       })?.description,
     ).toBe(triageText);
-    expect(data[1]).toMatchObject({
-      address: `${testClientId}/triage`,
-      description: triageText,
-    });
   });
 
   test("list_agents lists same-app agents and shared ones of other apps", async () => {
@@ -740,54 +681,35 @@ describe("the tools", () => {
     expect(listed(result)).not.toContain("other-app/special");
   });
 
-  test("discovery.agents decides what is listed and described", async () => {
-    const result = await runTools(
-      [
-        { name: "list_agents", input: {} },
-        { name: "describe_agent", input: { address: "other-app/docs" } },
-        { name: "describe_agent", input: { address: "other-app/writer" } },
-      ],
-      {
-        functions: everyone,
-        discovery: { agents: [{ tags: ["sdk"] }, "other-app/special"] },
-      },
-    );
-    const [, refused, allowed] = (result as { data: unknown[] }).data;
+  test("discovery.agents decides what is listed", async () => {
+    const result = await runTools([{ name: "list_agents", input: {} }], {
+      functions: everyone,
+      discovery: { agents: [{ tags: ["sdk"] }, "other-app/special"] },
+    });
 
     expect(listed(result).sort()).toEqual([
       "other-app/special",
       "other-app/writer",
     ]);
-    expect(JSON.stringify(refused)).toMatch(/is shared with you/);
-    expect(JSON.stringify(allowed)).toMatch(/other-app\/writer/);
   });
 
-  test("describe_agent gives the whole card; an unshared address reads like an unknown one", async () => {
-    const result = await runTools(
-      [
-        { name: "describe_agent", input: { address: "other-app/docs" } },
-        { name: "describe_agent", input: { address: "other-app/hidden" } },
-        { name: "describe_agent", input: { address: "other-app/nope" } },
-      ],
-      {
-        functions: async () => {
-          return new Map([
-            ["docs", { paused: false, archived: false }],
-            ["hidden", { paused: false, archived: false }],
-          ]);
-        },
+  test("a list entry shows the input a start takes and no roster inputs", async () => {
+    const result = await runTools([{ name: "list_agents", input: {} }], {
+      functions: async () => {
+        return new Map([["docs", { paused: false, archived: false }]]);
       },
-    );
-    const [whole, hidden, unknown] = (result as { data: unknown[] }).data;
+    });
+    const [roster] = (result as { data: unknown[] }).data as [
+      { agents: { address: string }[] },
+    ];
+    const entry = roster.agents.find((a) => {
+      return a.address === "other-app/docs";
+    });
 
-    expect(JSON.stringify(whole)).toMatch(/"input"/);
-    expect(JSON.stringify(hidden)).toMatch(/is shared with you/);
-    expect(JSON.stringify(unknown)).toMatch(/is shared with you/);
-    // The card the model sees carries no roster inputs: a reader can never
-    // learn `share`/`explicit` from the card itself, only from being let
-    // through or not.
-    expect(whole).not.toHaveProperty("share");
-    expect(whole).not.toHaveProperty("explicit");
+    expect(entry).toHaveProperty("input");
+    expect(entry).not.toHaveProperty("share");
+    expect(entry).not.toHaveProperty("explicit");
+    expect(entry).not.toHaveProperty("tags");
   });
 
   test("a read is reused for 30 seconds, then read again; refresh is ignored", async () => {
@@ -810,7 +732,6 @@ describe("the tools", () => {
         [
           { name: "list_agents", input: {} },
           { name: "list_agents", input: { refresh: true } },
-          { name: "describe_agent", input: { address: "other-app/docs" } },
         ],
         options,
       );
@@ -833,11 +754,10 @@ describe("the tools", () => {
 });
 
 describe("the tools run as groups", () => {
-  test("list_agents and describe_agent use steps, so neither runs inside a step of its own", () => {
+  test("list_agents uses steps, so it does not run inside a step of its own", () => {
     const tools = discoveryToolSet();
 
     expect(tools.list_agents).toMatchObject({ group: true });
-    expect(tools.describe_agent).toMatchObject({ group: true });
   });
 
   test("start_agent and stop_agent are groups too", () => {
@@ -849,17 +769,13 @@ describe("the tools run as groups", () => {
 });
 
 describe("discovery on the definition", () => {
-  test("discovery is opt-in: true or options give both tools, nothing else does", () => {
+  test("discovery is opt-in: true or options give the tool, nothing else does", () => {
     expect(Object.keys(discoveryToolsFor(false))).toEqual([]);
     expect(Object.keys(discoveryToolsFor(undefined))).toEqual([]);
     expect(Object.keys(discoveryToolsFor(true)).sort()).toEqual([
-      "describe_agent",
       "list_agents",
     ]);
-    expect(Object.keys(discoveryToolsFor({})).sort()).toEqual([
-      "describe_agent",
-      "list_agents",
-    ]);
+    expect(Object.keys(discoveryToolsFor({})).sort()).toEqual(["list_agents"]);
   });
 
   test("prepare fills the input and gets the card, input, event and thread", async () => {
@@ -914,7 +830,6 @@ describe("publicCardOf", () => {
 
     expect(publicCardOf(announced)).toEqual({
       address: "a/b",
-      capabilities: [],
       effects: "write",
       description: "Does a thing",
     });

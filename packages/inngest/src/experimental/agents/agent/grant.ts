@@ -6,29 +6,25 @@
  *
  *     iss=billing                       the app that issued the block
  *     iat=1762196400                    when
- *     until=1762801200                  unattached child: valid 7 days
+ *     until=1762801200                  valid 7 days, renewable
  *     par=["billing/triage","billing/triage:01J.0"]   who started it
- *     run=01JRUN                        attached child: ends with this run
- *     rep=["milestone","billing/triage","billing/triage:01J.0"]   report route
- *     lend=3f9a...                      digest of what is lent
  *     depth=1                           levels of sub-agents still allowed
- *     start=[{"effects":"read"}]        an inherited discovery list (agents)
- *     tool=[{"app":"billing"}]          an inherited discovery list (tools)
+ *     idle=3600                         seconds its threads may sit idle
  *     exp=1762800000                    hard end
  *
  * A grant is one or more blocks. A block begins at its `sub=` line (the
  * thread that holds it; it is left out on the wire and read from the event)
- * and holds `iss`, `iat`, `until`, `par`, `run`, `rep` and `lend`:
- * what the holder may do. Only the last block counts for those. The
- * restriction lines (`depth`, `start`, `tool`, `exp`) count wherever they
- * are: the lowest depth wins, every list must match and the earliest `exp`
+ * and holds `iss`, `iat`, `until` and `par`: what the holder may do. Only the last
+ * block counts for those. The
+ * restriction lines (`depth`, `idle`, `exp`) count wherever
+ * they are: the lowest depth and idle win and the earliest `exp`
  * ends the grant, so a line can only narrow.
  *
  * The chain: each line re-signs over the previous tag. A restriction line
  * is folded in with the previous tag alone, so whoever holds a grant can add
  * one (`attenuate`) without a key and nobody can remove one. Every other line
  * is folded in with the environment's signing key as well, so only an app of
- * the environment can add `sub`, `rep` or `par`: a copy read off the bus can
+ * the environment can add `sub` or `par`: a copy read off the bus can
  * be narrowed but not widened or given to another thread.
  *
  * A message that relies on a grant carries it with a proof, `HMAC(key
@@ -40,23 +36,23 @@
  * so an app can mint any grant. The platform stamps `event.data._inngest` on
  * the events it makes itself (an invoke carries the source app's internal ID,
  * a defer and `function.finished` carry the run), and deletes it from every
- * event a client sends, which is how an agent's messages, reports and starts
+ * event a client sends, which is how an agent's messages and starts
  * travel. There is no sender stamp to compare with the grant's issuer, so the
  * issuer is checked only against what the grant says.
  */
 
-import hashjs from "hash.js";
 import type { Inngest } from "../../../components/Inngest.ts";
 import { NonRetriableError } from "../../../components/NonRetriableError.ts";
-import type { NormalizedDiscoveryEntry } from "../discovery/match.ts";
-import type { GrantData } from "../inbox/events.ts";
+import {
+  agentMessage,
+  agentQuestion,
+  type GrantData,
+} from "../inbox/events.ts";
 import { type EffectiveLimits, readInheritedLimits } from "./limits.ts";
 import { fullMac, type SigningKeys, secretsOf } from "./relations.ts";
 
-const { sha256 } = hashjs;
-
 /**
- * How long an unattached child's grant lasts, in seconds.
+ * How long a child's grant lasts, in seconds.
  */
 export const unattachedGrantSeconds = 7 * 24 * 60 * 60;
 
@@ -70,7 +66,7 @@ const maxBytes = 8192;
  * Lines that only narrow. They are folded into the chain without the signing
  * key, so a holder can add them.
  */
-const restrictions = new Set(["exp", "depth", "start", "tool"]);
+const restrictions = new Set(["exp", "depth", "idle"]);
 
 /**
  * A grant as it travels: its lines and the chained signature.
@@ -78,16 +74,6 @@ const restrictions = new Set(["exp", "depth", "start", "tool"]);
 export interface WireGrant {
   lines: string[];
   sig: string;
-}
-
-/**
- * A report route a grant names.
- */
-export interface GrantRoute {
-  type: string;
-  agent: string;
-  thread: string;
-  if?: string;
 }
 
 /**
@@ -108,7 +94,7 @@ export interface Grant {
   iat?: number;
 
   /**
-   * When the last block ends, in unix seconds, for an unattached child.
+   * When the last block ends, in unix seconds.
    */
   until?: number;
 
@@ -118,7 +104,7 @@ export interface Grant {
   exp?: number;
 
   /**
-   * What the chain restricts: depth and the inherited discovery lists.
+   * What the chain restricts: depth and idle.
    */
   limits: EffectiveLimits;
 
@@ -126,13 +112,6 @@ export interface Grant {
    * The thread that started the holder: its agent's address and its key.
    */
   par?: { address: string; key: string };
-
-  /**
-   * The run of the parent, for an attached child.
-   */
-  run?: string;
-  rep: GrantRoute[];
-  lend?: string;
 }
 
 const link = (key: string, data: string): string => {
@@ -186,17 +165,21 @@ const seconds = (value: string): number | undefined => {
 };
 
 /**
+ * The seconds an `idle=` line allows, or `undefined` for any other line. A
+ * value that does not read is 0, which closes the limit.
+ */
+export const idleOfLine = (line: string): number | undefined => {
+  return nameOf(line) === "idle" ? (seconds(lineValue(line)) ?? 0) : undefined;
+};
+
+/**
  * Reads the lines of a chain that verified.
  */
 const parse = (lines: string[], sig: string): Grant | undefined => {
   let depth: number | undefined;
+  let idle: number | undefined;
   let exp: number | undefined;
-  const agents: unknown[] = [];
-  const tools: unknown[] = [];
-  let block: Pick<
-    Grant,
-    "sub" | "iss" | "iat" | "until" | "par" | "run" | "rep" | "lend"
-  > | null = null;
+  let block: Pick<Grant, "sub" | "iss" | "iat" | "until" | "par"> | null = null;
 
   for (const line of lines) {
     const name = nameOf(line);
@@ -205,14 +188,12 @@ const parse = (lines: string[], sig: string): Grant | undefined => {
     if (name === "depth") {
       // A line that does not read closes the limit.
       depth = Math.min(depth ?? Infinity, seconds(value) ?? 0);
+    } else if (name === "idle") {
+      idle = Math.min(idle ?? Infinity, idleOfLine(line) ?? 0);
     } else if (name === "exp") {
       exp = Math.min(exp ?? Infinity, seconds(value) ?? 0);
-    } else if (name === "start") {
-      agents.push(json(value) ?? null);
-    } else if (name === "tool") {
-      tools.push(json(value) ?? null);
     } else if (name === "sub") {
-      block = { sub: value, rep: [] };
+      block = { sub: value };
     } else if (block) {
       if (name === "iss") {
         block.iss = value;
@@ -230,26 +211,6 @@ const parse = (lines: string[], sig: string): Grant | undefined => {
         ) {
           block.par = { address: given[0], key: given[1] };
         }
-      } else if (name === "run") {
-        block.run = value;
-      } else if (name === "rep") {
-        const given = json<unknown>(value);
-
-        if (
-          Array.isArray(given) &&
-          typeof given[0] === "string" &&
-          typeof given[1] === "string" &&
-          typeof given[2] === "string"
-        ) {
-          block.rep.push({
-            type: given[0],
-            agent: given[1],
-            thread: given[2],
-            ...(typeof given[3] === "string" && { if: given[3] }),
-          });
-        }
-      } else if (name === "lend") {
-        block.lend = value;
       }
     }
   }
@@ -261,10 +222,7 @@ const parse = (lines: string[], sig: string): Grant | undefined => {
   const limits = readInheritedLimits({
     limits: {
       ...(depth !== undefined && { depth }),
-      discovery: {
-        ...(agents.length > 0 && { agents }),
-        ...(tools.length > 0 && { tools }),
-      },
+      ...(idle !== undefined && { idle }),
     },
   }) as EffectiveLimits;
 
@@ -350,7 +308,7 @@ export interface GrantBlock {
   thread: string;
 
   /**
-   * Restriction lines to add before the block: `depth=`, `start=`, `tool=`.
+   * Restriction lines to add before the block: `depth=`, `idle=`.
    */
   restrict?: string[];
 
@@ -401,7 +359,7 @@ export const mintGrant = (client: SigningKeys, block: GrantBlock): Grant => {
  * original. It needs no key. Any other line is refused: only an app of the
  * environment can add those.
  * @param grant The grant.
- * @param extra The lines: `depth=`, `start=`, `tool=` or `exp=`.
+ * @param extra The lines: `depth=`, `idle=` or `exp=`.
  */
 export const attenuate = (grant: Grant, extra: string[]): Grant => {
   for (const line of extra) {
@@ -423,13 +381,6 @@ export const attenuate = (grant: Grant, extra: string[]): Grant => {
 };
 
 /**
- * The lines of a report route.
- */
-export const routeLine = (route: GrantRoute): string => {
-  return `rep=${JSON.stringify([route.type, route.agent, route.thread, ...(route.if === undefined ? [] : [route.if])])}`;
-};
-
-/**
  * The line of the starter.
  */
 export const parentLine = (address: string, key: string): string => {
@@ -437,55 +388,8 @@ export const parentLine = (address: string, key: string): string => {
 };
 
 /**
- * A short digest of what a start lends, to put in the grant. A lend is
- * checked against it.
- * @param lent The lent machines.
- */
-export const lendDigest = (lent: unknown): string => {
-  return sha256()
-    .update(JSON.stringify(sortKeys(lent)))
-    .digest("hex")
-    .slice(0, 24);
-};
-
-const sortKeys = (value: unknown): unknown => {
-  if (Array.isArray(value)) {
-    return value.map(sortKeys);
-  }
-
-  if (typeof value === "object" && value !== null) {
-    return Object.fromEntries(
-      Object.entries(value)
-        .sort(([a], [b]) => {
-          return a < b ? -1 : a > b ? 1 : 0;
-        })
-        .map(([name, inner]) => {
-          return [name, sortKeys(inner)];
-        }),
-    );
-  }
-
-  return value;
-};
-
-/**
- * The key of a discovery list, so a list the chain already has is not added
- * again.
- */
-export const listKey = (list: readonly NormalizedDiscoveryEntry[]): string => {
-  return JSON.stringify(
-    list
-      .map((entry) => {
-        return JSON.stringify(entry);
-      })
-      .sort(),
-  );
-};
-
-/**
  * The restriction lines that bring `inherited` (what the grant already says)
- * to `wanted`: the depth and the discovery lists that the grant does not
- * hold yet.
+ * to `wanted`: the depth and the idle time.
  * @param wanted What the holder's children are to inherit.
  * @param inherited The limits of the starter's own grant.
  */
@@ -499,22 +403,8 @@ export const restrictionLines = (
     lines.push(`depth=${wanted.depth}`);
   }
 
-  for (const [kind, name] of [
-    ["agents", "start"],
-    ["tools", "tool"],
-  ] as const) {
-    const held = new Set(
-      (inherited?.discovery?.[kind] ?? []).map((list) => {
-        return listKey(list);
-      }),
-    );
-
-    for (const list of wanted.discovery?.[kind] ?? []) {
-      if (!held.has(listKey(list))) {
-        held.add(listKey(list));
-        lines.push(`${name}=${JSON.stringify(list)}`);
-      }
-    }
+  if (wanted.idle !== undefined && wanted.idle !== inherited?.idle) {
+    lines.push(`idle=${wanted.idle}`);
   }
 
   return lines;
@@ -575,7 +465,7 @@ export const proofIsValid = (
 };
 
 /**
- * What a starter sends its unattached child to keep the grant alive: a new
+ * What a starter sends its child to keep the grant alive: a new
  * end, made for that child and that starter.
  */
 export interface Renewal {
@@ -741,7 +631,7 @@ export const startGrantOf = (
   const inner = event;
 
   // Only a message or a question carries what a start or a message relies on.
-  if (inner?.name !== "agent/message" && inner?.name !== "agent/question") {
+  if (inner?.name !== agentMessage.name && inner?.name !== agentQuestion.name) {
     return undefined;
   }
 
@@ -755,14 +645,12 @@ export const startGrantOf = (
   if (carried?.grant === undefined) {
     if (
       from &&
-      ["thread", "limits", "reports", "reports_sig", "lent", "lent_sig"].some(
-        (field) => {
-          return from[field] !== undefined;
-        },
-      )
+      ["thread", "limits"].some((field) => {
+        return from[field] !== undefined;
+      })
     ) {
       throw new NonRetriableError(
-        "This start says it was started by an agent but carries no grant, so it is refused: limits, reports and lends are only taken from a signed grant",
+        "This start says it was started by an agent but carries no grant, so it is refused: limits are only taken from a signed grant",
       );
     }
 
@@ -854,16 +742,27 @@ export const renewalOfExecution = (instance: object): Renewal | undefined => {
  * The keys of the threads an execution started, so it can renew their grants
  * when it messages them even when the key carries no tag.
  */
-const startedKeys = new WeakMap<object, Set<string>>();
+const startedKeys = new WeakMap<object, Map<string, string>>();
 
 /**
  * Notes a thread an execution started.
  */
-export const noteStarted = (instance: object, key: string): void => {
-  const keys = startedKeys.get(instance) ?? new Set();
+export const noteStarted = (
+  instance: object,
+  key: string,
+  address: string, // the agent the thread is of
+): void => {
+  const keys = startedKeys.get(instance) ?? new Map<string, string>();
 
-  keys.add(key);
+  keys.set(key, address);
   startedKeys.set(instance, keys);
+};
+
+/**
+ * The threads an execution started, as key to agent.
+ */
+export const startedBy = (instance: object): Record<string, string> => {
+  return Object.fromEntries(startedKeys.get(instance) ?? []);
 };
 
 /**

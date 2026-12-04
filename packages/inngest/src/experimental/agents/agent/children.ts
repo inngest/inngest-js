@@ -1,24 +1,20 @@
 /**
  * @module
- * EXPERIMENTAL: the runs an agent's run started with `start_agent` and that are
- * still open. A run opened through a handle does not end while any is open: their
- * `agent/finished` messages fold in, and the answer after the last one is the
- * run's output. Code that calls `start()` handles its children itself, so
- * `start()` never lands here.
+ * EXPERIMENTAL: the threads an agent's run started with `start_agent`, from
+ * the model or from sandbox code.
  *
- * The set is rebuilt on every replay from what the run does again: each
- * `start_agent` call tracks its child, and each `agent/finished` the inbox
- * delivers settles one.
+ * They are the run's open children. A run that ends with any open says so,
+ * and the thread hands them to its next run: whoever waits on the work hears
+ * from the run that sees the last one finish. Code that calls `start()`
+ * handles its children itself, so `start()` never lands here.
+ *
+ * The record is rebuilt on every replay from what the run does again: the
+ * thread's open children are tracked as the run starts, each `start_agent`
+ * call tracks its thread, and each `agent/finished` the inbox delivers
+ * settles one.
  */
 
-/**
- * How long a run waits for its children after nothing else is left, in
- * milliseconds: 24 hours, so a lost `agent/finished` cannot hold a run for
- * ever. Internal: a test shortens it; it is not public API.
- */
-export const childWait = { ms: 24 * 60 * 60 * 1000 };
-
-const open = new WeakMap<object, Set<string>>();
+const started = new WeakMap<object, Set<string>>();
 
 /**
  * Notes a child run started with `start_agent`.
@@ -26,10 +22,10 @@ const open = new WeakMap<object, Set<string>>();
  * @param key The child thread's key.
  */
 export const trackChild = (instance: object, key: string): void => {
-  const keys = open.get(instance) ?? new Set<string>();
+  const threads = started.get(instance) ?? new Set<string>();
 
-  keys.add(key);
-  open.set(instance, keys);
+  threads.add(key);
+  started.set(instance, threads);
 };
 
 /**
@@ -38,7 +34,7 @@ export const trackChild = (instance: object, key: string): void => {
  * @param key The child thread's key.
  */
 export const settleChild = (instance: object, key: string): void => {
-  open.get(instance)?.delete(key);
+  started.get(instance)?.delete(key);
 };
 
 /**
@@ -46,5 +42,5 @@ export const settleChild = (instance: object, key: string): void => {
  * @param instance The running execution.
  */
 export const openChildren = (instance: object): string[] => {
-  return [...(open.get(instance) ?? [])];
+  return [...(started.get(instance) ?? [])];
 };

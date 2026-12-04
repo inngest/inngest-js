@@ -18,7 +18,7 @@ describe("messaging types", () => {
       agents.agent(
         { id: "tools-1", triggers: [created], model },
         async ({ inbox, loop }) => {
-          const result = await loop(await inbox.drain());
+          const result = await loop((await inbox.take()) ?? []);
 
           for (const call of result.toolCalls) {
             if (call.isError) {
@@ -29,7 +29,6 @@ describe("messaging types", () => {
               expectTypeOf(call.call.input).toEqualTypeOf<{
                 address: string;
                 input?: Json;
-                attach?: boolean;
               }>();
               expectTypeOf(call.output).toEqualTypeOf<{ thread: string }>();
             }
@@ -40,14 +39,6 @@ describe("messaging types", () => {
                 content: Json;
               }>();
               expectTypeOf(call.output).toEqualTypeOf<{ ok: true }>();
-            }
-
-            if (call.name === "ask_agent") {
-              expectTypeOf(call.call.input).toEqualTypeOf<{
-                thread: string;
-                question: string;
-              }>();
-              expectTypeOf(call.output).toEqualTypeOf<{ id: string }>();
             }
 
             if (call.name === "reply") {

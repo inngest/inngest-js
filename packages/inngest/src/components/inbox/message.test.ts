@@ -94,24 +94,24 @@ describe("inbox messages have is()", () => {
     expectIs(await new Inbox(fakeDeps()).next());
   });
 
-  test("nextBatch", async () => {
-    const batch = await new Inbox(fakeDeps()).nextBatch();
+  test("take", async () => {
+    const batch = await new Inbox(fakeDeps()).take();
 
     expect(batch).toHaveLength(1);
     expectIs(batch?.[0]);
   });
 
-  test("drain", async () => {
-    const batch = await new Inbox(fakeDeps()).drain();
+  test("take without waiting", async () => {
+    const batch = await new Inbox(fakeDeps()).take({ timeout: 0 });
 
     expect(batch).toHaveLength(1);
-    expectIs(batch[0]);
+    expectIs(batch?.[0]);
   });
 
   test("batches", async () => {
     for await (const batch of new Inbox(fakeDeps()).batches()) {
       expect(batch).toHaveLength(1);
-      expectIs(batch[0]);
+      expectIs(batch?.[0]);
 
       break;
     }

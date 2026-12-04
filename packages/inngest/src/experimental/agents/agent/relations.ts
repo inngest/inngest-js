@@ -1,6 +1,6 @@
 /**
  * @module
- * EXPERIMENTAL: who a model's `message_agent`, `ask_agent` and `stop_agent` may
+ * EXPERIMENTAL: who a model's `message_agent` and `stop_agent` may
  * reach, decided from thread keys alone, with no stored state.
  *
  * A thread that `start()` or `start_agent` opens gets a key that carries a tag
@@ -9,7 +9,7 @@
  *     <address>:<runId>.<n>.<tag>.<starter>
  *
  * - `starter` is the starting agent's address, escaped, so a child can message
- *   its parent: a parent's own thread key (a trigger's `thread` expression,
+ *   its parent: a parent's own thread key (what a trigger's `thread` function gave,
  *   say) need not name its agent.
  * - `tag` is an HMAC of the starter's thread key, its address and the rest of
  *   the key. Given
@@ -303,80 +303,5 @@ export const cardsAreSigned = (
 
   return secretsOf(client).some((secret) => {
     return fullMac(secret, data) === signature;
-  });
-};
-
-/**
- * What signs an event of the thread ledger: the app that made it and the HMAC
- * of its data.
- */
-export type LedgerSignature = {
-  by: string;
-  sig: string;
-};
-
-const ledgerDigest = (
-  name: string,
-  by: string,
-  data: Record<string, unknown>,
-): string => {
-  const { sig: _sig, ...rest } = data;
-
-  return JSON.stringify(["ledger", name, by, canonical({ ...rest, by })]);
-};
-
-/**
- * Signs the data of a ledger event with the signing key and the app ID of the
- * signer. The signature covers the event's name and all of its data (keys
- * sorted at every level), so it cannot be moved to another event or edited.
- * Any app of the environment may sign, because they share the key; what the
- * signature proves is that the sender holds it, which a model and a holder of
- * only an event key do not.
- * @param client The signer's client: its app ID and signing key.
- * @param name The event's name.
- * @param data The event's data, without `by` and `sig`.
- * @returns The data with `by` and `sig` added.
- */
-export const signLedgerData = <T extends Record<string, unknown>>(
-  client: SigningKeys & { id: string },
-  name: string,
-  data: T,
-): T & LedgerSignature => {
-  const [secret] = secretsOf(client) as [string];
-
-  return {
-    ...data,
-    by: client.id,
-    sig: fullMac(secret, ledgerDigest(name, client.id, data)),
-  };
-};
-
-/**
- * Whether the data of a ledger event carries a signature made by a holder of
- * this environment's signing key (or its fallback).
- * @param client The checking app's client.
- * @param name The event's name.
- * @param data The event's data, with `by` and `sig`.
- */
-export const ledgerDataIsSigned = (
-  client: SigningKeys,
-  name: string,
-  data: unknown,
-): boolean => {
-  const given = data as Record<string, unknown> | null | undefined;
-
-  if (
-    typeof given !== "object" ||
-    given === null ||
-    typeof given.sig !== "string" ||
-    typeof given.by !== "string"
-  ) {
-    return false;
-  }
-
-  const digest = ledgerDigest(name, given.by, given);
-
-  return secretsOf(client).some((secret) => {
-    return fullMac(secret, digest) === given.sig;
   });
 };

@@ -11,7 +11,7 @@
  */
 
 import type { EventTypeWithAnySchema } from "../../../components/triggers/triggers.ts";
-import { reservedListenEvent } from "../threads/threadProtocol.ts";
+import { reservedListenEvent } from "../threads/thread.ts";
 import type { RunFieldContext } from "./runField.ts";
 
 /**

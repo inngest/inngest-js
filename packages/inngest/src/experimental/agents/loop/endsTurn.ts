@@ -27,6 +27,26 @@ export const endsTurn = <T extends object>(tool: T): T => {
 /**
  * Whether a tool ends the model's turn (see `endsTurn`).
  */
+const inputAskers = new WeakSet<object>();
+
+/**
+ * Marks a turn-ending built-in as the one that asks for input: its `question`
+ * is what the run's thread waits on. Internal.
+ * @param tool The tool.
+ */
+export const asksForInput = <T extends object>(tool: T): T => {
+  inputAskers.add(tool);
+
+  return endsTurn(tool);
+};
+
+/**
+ * Whether a tool asks for input as it ends the turn (see `asksForInput`).
+ */
+export const isInputAsk = (tool: unknown): boolean => {
+  return typeof tool === "object" && tool !== null && inputAskers.has(tool);
+};
+
 export const isTurnEnder = (tool: unknown): boolean => {
   return typeof tool === "object" && tool !== null && turnEnders.has(tool);
 };

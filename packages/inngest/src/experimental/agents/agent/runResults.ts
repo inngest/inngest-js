@@ -4,6 +4,7 @@
  * by `start()` and `message()`.
  */
 
+import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { NonRetriableError } from "../../../components/NonRetriableError.ts";
 
 /**
@@ -28,6 +29,37 @@ export class AgentStoppedError extends NonRetriableError {
       `${address} was stopped${runId ? ` (run ${runId})` : ""}, so it returned no result.`,
     );
     this.name = "AgentStoppedError";
+    this.runId = runId;
+  }
+}
+
+/**
+ * Thrown by `result()` when the run ended by asking whoever it works for a
+ * question (`request_input`): there is no result yet. Send the answer as the
+ * next message to the thread and wait for that message's result.
+ */
+export class AgentNeedsInputError extends NonRetriableError {
+  /**
+   * What the agent asked.
+   */
+  public readonly question: string;
+
+  /**
+   * The ID of the run that asked.
+   */
+  public readonly runId: string | undefined;
+
+  constructor(
+    /**
+     * The agent's address.
+     */
+    address: string,
+    question: string,
+    runId?: string,
+  ) {
+    super(`${address} needs input before it goes on: ${question}`);
+    this.name = "AgentNeedsInputError";
+    this.question = question;
     this.runId = runId;
   }
 }

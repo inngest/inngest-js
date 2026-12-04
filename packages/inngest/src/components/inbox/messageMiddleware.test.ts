@@ -65,7 +65,9 @@ const fn = (read: "next" | "drain") => {
       const inbox = step.subscribe("inbox", "msg");
 
       const messages =
-        read === "next" ? [await inbox.next()] : await inbox.drain();
+        read === "next"
+          ? [await inbox.next()]
+          : ((await inbox.take({ timeout: 0 })) ?? []);
 
       return {
         dates: messages.map((m) => {
@@ -99,7 +101,7 @@ describe("a message read from state", () => {
     expect(returned(result)).toEqual({ dates: [true] });
   });
 
-  test("drain() hands back messages the middleware decoded", async () => {
+  test("take() hands back messages the middleware decoded", async () => {
     const drain = hashedStepId("inngest/inbox/inbox/next/0");
 
     const result = await runFnWithStack(fn("drain"), {

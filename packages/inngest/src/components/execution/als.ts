@@ -1,8 +1,7 @@
 import type { QuestionBook } from "../../experimental/agents/inbox/questionBook.ts";
-import type { ReportBook } from "../../experimental/agents/inbox/reports.ts";
 import type { AgentLoopWiring } from "../../experimental/agents/loop/loop.ts";
 import type { AgentScoreFn } from "../../experimental/agents/loop/scores.ts";
-import type { ThreadClient } from "../../experimental/agents/threads/threadClient.ts";
+import type { ThreadListen } from "../../experimental/agents/threads/thread.ts";
 import type { Context, StepOptions, StepSpan } from "../../types.ts";
 import type { Inngest } from "../Inngest.ts";
 import type { Stream } from "../StreamTools.ts";
@@ -38,24 +37,45 @@ export interface AgentBridge {
   handleOpened?: boolean;
 
   /**
-   * The typed reports the run was started with and the types it has sent.
+   * EXPERIMENTAL: the run carries on a job an earlier run of its thread left
+   * mid-way.
    */
-  reports?: ReportBook;
+  resuming?: boolean;
+
+  /**
+   * EXPERIMENTAL: the run stopped mid-job for a later run to carry on.
+   */
+  yielded?: boolean;
 
   /**
    * The agent tools sandbox code can call as `tools.<name>(...)` in a `runCode`
    * the run lists: discovery, `start_agent`, `message_agent`, `stop_agent` and
-   * `agent_result`, which `discovery: false` leaves out, and `report` when the
-   * run owes reports.
+   * `agent_result`, which `discovery: false` leaves out.
    */
   codeTools?: SandboxTools;
 
   /**
-   * The run's view of its thread: the state it obtained when it started, and
-   * the two things it can ask the thread for - a write, and a subscription.
+   * Asks the run's thread to watch for an event, or with `remove` to stop.
    * The model's `listen` and `unlisten` tools reach the thread through it.
    */
-  thread?: ThreadClient;
+  thread?: {
+    listen: (listen: ThreadListen, remove?: boolean) => Promise<boolean>;
+
+    /**
+     * Sets a timer on the thread, or cancels it: `after` is how long until
+     * it goes off, in milliseconds.
+     */
+    timer: (
+      timer: { name: string; after?: number; note?: string },
+      remove?: boolean,
+    ) => Promise<boolean>;
+  };
+
+  /**
+   * EXPERIMENTAL: the question the model's last turn ended on, for whoever
+   * the run works for. The run's thread waits on their answer.
+   */
+  inputAsked?: string;
 }
 
 export interface AsyncContext {

@@ -28,7 +28,7 @@ describe("inbox", () => {
           const next = await inbox.next();
 
           expectTypeOf(next).toEqualTypeOf<
-            InboxMessage<typeof inbox> | undefined
+            InboxMessage<typeof inbox> | null | undefined
           >();
 
           const timed = await inbox.next({ timeout: "1s" });
@@ -36,7 +36,7 @@ describe("inbox", () => {
           expectTypeOf(timed).toEqualTypeOf<
             InboxMessage<typeof inbox> | null | undefined
           >();
-          expectTypeOf(await inbox.drain()).toBeArray();
+          expectTypeOf((await inbox.take()) ?? []).toBeArray();
           expectTypeOf(inbox).not.toHaveProperty("listen");
           expectTypeOf(inbox).not.toHaveProperty("of");
         },
@@ -65,7 +65,7 @@ describe("inbox", () => {
         {
           id: "inbox-3",
           triggers: [created],
-          inbox: [{ event: reviewed, thread: "event.data.pr" }],
+          inbox: [{ event: reviewed, thread: (event) => event.data.pr }],
         },
         async ({ inbox }) => {
           const message = await inbox.next();

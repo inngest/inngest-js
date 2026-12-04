@@ -45,7 +45,7 @@ const fn = new Inngest({
     expectTypeOf(m.data).toEqualTypeOf<{ body: string }>();
   }
 
-  expectTypeOf(await many.drain()).toEqualTypeOf<(typeof m)[]>();
+  expectTypeOf(await many.take()).toEqualTypeOf<(typeof m)[] | undefined>();
 
   // A name string has no schema: its messages are the default, deliberately
   // unknown.

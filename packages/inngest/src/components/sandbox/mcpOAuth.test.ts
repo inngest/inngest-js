@@ -4,16 +4,13 @@
  * server, refresh and its races, revocation, and that no credential leaks.
  */
 import { beforeAll, describe, expect, test } from "vitest";
-import { memoryKvAdapter } from "../../experimental/agents/kv/kv.ts";
-import { getAsyncLocalStorage, runWithAsyncCtx } from "../execution/als.ts";
+import { getAsyncLocalStorage } from "../execution/als.ts";
 import { fakeMcpFetch, memoryOAuthStore } from "./mcpFakes.ts";
 import {
   type McpAuthorizedData,
   type McpNeedsAuthorization,
-  type McpOAuthStore,
   mcpCallback,
 } from "./mcpOAuth.ts";
-import { secret } from "./secret.ts";
 import type { SandboxTool } from "./tools.ts";
 import { tool } from "./tools.ts";
 

@@ -21,7 +21,6 @@ import type {
   EventIs,
   EventShape,
 } from "../../../components/triggers/typeHelpers.ts";
-import type { DurationInput } from "../../../helpers/duration.ts";
 import type {
   ApplyAllMiddlewareCtxExtensions,
   ApplyAllMiddlewareGroupExtensions,
@@ -38,8 +37,11 @@ import type {
   AgentFinishedData,
   AgentMessageData,
   AgentQuestionData,
+  agentAnswer,
+  agentFinished,
+  agentMessage,
+  agentQuestion,
 } from "../inbox/events.ts";
-import type { AgentReportLine } from "../inbox/reports.ts";
 import type { Sender } from "../inbox/sender.ts";
 import type { Json } from "../json.ts";
 import type {
@@ -60,13 +62,15 @@ import type {
 } from "../sandboxes/defs.ts";
 import type { SkillSources } from "../skills/skills.ts";
 import type { ThreadHandle, TriggerEvent } from "../threads/thread.ts";
+import type { ThreadInbox } from "../threads/threadLoop.ts";
 import type {
   ThreadKeyConfig,
+  ThreadPlace,
+  ThreadTriggerEvent,
   ThreadTriggers,
 } from "../threads/threadTrigger.ts";
 import type { AgentToolSet } from "./agentTools.ts";
 import type { BriefingOption } from "./briefing.ts";
-import type { LendOptions } from "./lending.ts";
 import type { AgentLimits } from "./limits.ts";
 import type { ListenSource } from "./listenSources.ts";
 import type { AgentFunctionOptions } from "./options.ts";
@@ -212,12 +216,20 @@ export type AgentTypesOf<TTypes extends AgentTypes> = {
 export interface AgentFunctionConfig<
   TOn = ThreadTriggers,
   TTypes extends AgentTypes = { middleware: Middleware.Class[] | undefined },
-> extends ThreadKeyConfig<TOn>,
+> extends ThreadKeyConfig<TOn, AgentTypesOf<TTypes>["event"]>,
     AgentFunctionOptions<AgentTypesOf<TTypes>["middleware"]> {
   /**
    * The function ID. The agent is addressed as `"<appId>/<id>"`.
    */
   id: string;
+
+  /**
+   * EXPERIMENTAL, for tests: a run of an agent with no handler of its own
+   * makes one model call of a job and a later run carries the job on. By
+   * default a run carries a job to its end, and reads what arrives mid-job
+   * between model calls.
+   */
+  "~oneTurnPerRun"?: boolean;
 
   /**
    * What the agent publishes about itself for discovery: `description`,
@@ -232,11 +244,9 @@ export interface AgentFunctionConfig<
 
   /**
    * Discovery for the agent's model. Off unless set: `true` gives the model
-   * `list_agents`, `describe_agent`, `start_agent`, `message_agent`,
-   * `ask_agent` and `stop_agent`, and the shared tools `discovery.tools`
-   * allows. Without it, a run another agent started still gets
-   * `message_agent`, `ask_agent` and `stop_agent` for the threads related to
-   * it. The agent's own card is published either way.
+   * `list_agents`, `start_agent`, `message_agent` and `stop_agent`, and the
+   * shared tools `discovery.tools` allows. The agent's own card is published
+   * either way.
    * `{ prepare }` fills part of the input of a call to another agent from the
    * host, in the run. `{ agents, tools }` filter what the model can see and
    * may start; agents it starts never see more than it was allowed. Both
@@ -257,7 +267,7 @@ export interface AgentFunctionConfig<
 
   /**
    * The model the agent's loop calls: an adapter such as
-   * `anthropic({ model })`, or a function of `{ event, thread }` returning one,
+   * `anthropic({ client, model })`, or a function of `{ event, thread }` returning one,
    * read once at the start of each run. A function of the model's own shape
    * (`(request) => response`) is a model, not a run field, only when wrapped
    * with `agentModel()`. With a `model` and no handler, the agent runs one the
@@ -278,8 +288,7 @@ export interface AgentFunctionConfig<
    * Write policy: what this agent is for, how it should behave, and how to
    * judge the cases where tools and instructions don't decide. Don't explain
    * the protocol. The briefing already tells the model how turns work, how
-   * to wait, how messages and reports work, who started the thread and what
-   * it owes, so repeating it risks the two disagreeing. Don't list tools
+   * to wait, how messages work and who started the thread, so repeating it risks the two disagreeing. Don't list tools
    * either: each tool describes itself, and a tool's `context` is the place
    * for a fact about having it.
    *
@@ -296,7 +305,7 @@ export interface AgentFunctionConfig<
    * in the loops it builds: how turns work (`<inngest-runtime>`, the same for
    * every run of the agent with the same tools) and this run's situation
    * (`<inngest-situation>`: who started the thread, where the final text
-   * goes, the reports owed, how long the run stays open, limits, and the
+   * goes, how long the run stays open, limits, and the
    * `context` of the model's tools). Gets the default `text`, its `sections`
    * by name and the `facts` they were made from. Return a string to use in
    * place of the whole briefing, or anything falsy to send none. Default:
@@ -304,8 +313,7 @@ export interface AgentFunctionConfig<
    * briefing; it can make one with `briefingFacts()` and `renderBriefing()`.
    *
    * Leave the default unless you have a reason. The briefing is how the model
-   * learns the runtime, so dropping a section it relies on (for example the
-   * reports it owes) leaves it guessing. To add to it, return the default `text`
+   * learns the runtime, so dropping a section it relies on leaves it guessing. To add to it, return the default `text`
    * with your own appended; returning one section alone drops the other. Put policy in `system`.
    *
    * @example
@@ -380,16 +388,18 @@ export interface AgentFunctionConfig<
     | AgentLoop;
 
   /**
-   * Event sources that reach a live run of the thread they map to and never
-   * start one, and read through the one `inbox`.
-   * `triggers` still starts and wakes runs. Each source maps its own events to the
-   * thread key with its `thread` expression. A source written as just an event
+   * Event sources a thread watches once it exists, read through the one
+   * `inbox`. A source event never makes a thread: `triggers` does that. On a
+   * thread with no live run it starts one, like any other arrival. Each source maps its own events to the
+   * thread key with its `thread` function. A source written as just an event
    * type or name (`inbox: [ciPassed]`) is placed by the agent's own `thread`;
    * an agent with no `thread` can't have one.
    */
-  inbox?: AgentTypesOf<TTypes>["sources"] extends readonly InboxSourceInput[]
-    ? AgentTypesOf<TTypes>["sources"]
-    : readonly InboxSourceInput[];
+  inbox?:
+    | (AgentTypesOf<TTypes>["sources"] extends readonly InboxSourceInput[]
+        ? AgentTypesOf<TTypes>["sources"]
+        : readonly InboxSourceInput[])
+    | InboxSourcesFn;
 
   /**
    * EXPERIMENTAL: the events the model may ask its thread to watch with the
@@ -471,19 +481,59 @@ export interface AgentFunctionConfig<
 }
 
 /**
- * An event source for an agent's inbox. Its events reach the run of the thread
- * they map to while it is live, and never start one. `thread` is an expression
- * over `event` (the arriving event) that gives the thread key. `if` is written
- * like the `if` of `step.subscribe()`: `async` is the arriving event and
- * `event` is the event that started the run, so `async.data.pr == event.data.pr`
- * ties a source to the trigger. At least one is required.
+ * An event source for an agent's inbox. Its events reach the thread they map
+ * to once that thread exists, and start a run there if none is live. `thread`
+ * is a function of the arriving event that gives the thread's key, like a
+ * trigger's; an event it gives nothing for goes nowhere. With a `thread`,
+ * `if` is a filter over `event` that is checked first, like a trigger's `if`.
+ * A source with only an `if` reaches every thread of the agent, and its `if`
+ * reads the arriving event as `async`. At least one is required.
  */
 export type InboxSource = {
   /**
    * The event: a name or an `eventType()`.
    */
   event: string | EventTypeWithAnySchema<string>;
-} & ({ thread: string; if?: string } | { if: string; thread?: string });
+} & (
+  | {
+      thread: (
+        // biome-ignore lint/suspicious/noExplicitAny: a source's event is not typed here
+        event: ThreadTriggerEvent<Record<string, any>>,
+      ) => ThreadPlace | Promise<ThreadPlace>;
+      if?: string;
+    }
+  | { if: string; thread?: undefined }
+);
+
+/**
+ * An `inbox` written as a function: what a thread watches, worked out from the
+ * thread's key and the first event to arrive on it (a trigger, a message, a
+ * cron tick). It gives each event to watch with an `if` over the arriving
+ * event (`async`), so the key or anything from that first event goes into the
+ * `if` as a literal. It is called on every run of the thread and must give the
+ * same answer for the same input.
+ */
+export type InboxSourcesFn = (thread: {
+  /**
+   * The thread's key.
+   */
+  thread: string;
+
+  /**
+   * The first event to arrive on the thread.
+   */
+  event: { name: string; data?: unknown };
+}) => readonly {
+  /**
+   * The event: a name or an `eventType()`.
+   */
+  event: string | EventTypeWithAnySchema<string>;
+
+  /**
+   * Which of those events, as an expression over `async`.
+   */
+  if?: string;
+}[];
 
 /**
  * What an `inbox` takes for a source: an `InboxSource`, or just the event (a
@@ -515,74 +565,12 @@ export type ModelFieldOf<TEvent> =
 /**
  * EXPERIMENTAL: the options of `agent.start()`.
  */
-export interface StartOptions extends LendOptions {
+export interface StartOptions {
   /**
    * The key of the thread to start the run on. Default: a new thread with a
    * generated key.
    */
   thread?: string;
-
-  /**
-   * EXPERIMENTAL: what the started agent owes back, as typed reports. A line
-   * is an ordinary `eventType()` (the report goes back to the thread that
-   * started the agent) or `{ event, to, if, required }`: `to` is the thread or
-   * threads it goes to (`thread`, `agent.thread(key)`), `if` a CEL condition over
-   * the report (`async.data`) and `required` that the report is owed: the
-   * agent's loop reminds its model before it may finish. The lines of one
-   * type merge. The routing travels in the signed grant of the start, so the
-   * agent needs no prior knowledge of the types. `msg.is(milestone)` narrows
-   * the report in the receiver's inbox, typed as the event type's data.
-   *
-   * Ask for typed reports when you want the agent to hand back results you
-   * will act on in code or in a CEL condition, or progress while it works,
-   * and not only a final text answer. Name each type for the fact it
-   * reports, in the past tense or as a noun (`milestone`, `ticket-triaged`),
-   * give it a schema with only the fields the receiver reads, and use one
-   * type per kind of fact. Mark a report `required` when the work is not done
-   * without it (a verdict, an artifact link) and leave it optional for
-   * progress notes. Don't make everything `required`: the loop keeps
-   * reminding the agent until each owed type is sent. A type name does not
-   * start with `agent/` or `inngest/`.
-   *
-   * @example
-   * ```ts
-   * const verdict = eventType("review-verdict", {
-   *   schema: z.object({ approve: z.boolean(), reason: z.string() }),
-   * });
-   *
-   * agent.start(input, { reports: [{ event: verdict, required: true }] });
-   * ```
-   */
-  reports?: readonly AgentReportLine[];
-}
-
-/**
- * What a thread keeps for your code, as `kv.thread`. A shape users recognise
- * over a log they do not need to see - not a store, and nothing here reaches
- * one.
- */
-export interface AgentThreadKeys {
-  /**
-   * Reads a key from the state this run already holds. Local: no round trip
-   * and no step.
-   */
-  get<T = unknown>(key: string): Promise<T | undefined>;
-
-  /**
-   * Sends the thread one write. One event, one step, no wait: the thread is
-   * the only writer and applies it in the one order it has.
-   */
-  set(key: string, value: Json): Promise<void>;
-
-  /**
-   * Sends the thread a write that drops a key.
-   */
-  delete(key: string): Promise<void>;
-
-  /**
-   * Every key this run holds.
-   */
-  all(): Promise<Record<string, unknown>>;
 }
 
 /**
@@ -639,20 +627,12 @@ export interface AgentThread {
   ): Promise<boolean>;
 
   /**
-   * EXPERIMENTAL: sends a typed report to the destinations the run's starter
-   * listed for its type (every one whose `if` passes). The type is an
-   * ordinary `eventType()`. The data is checked against its schema first and a
-   * bad report throws, sending nothing. It throws when the run was not started
-   * with this report type. Counts toward a required report. Sent from a step,
-   * so a replay sends it once. See `StartOptions.reports` for when to ask for
-   * reports and how to name them.
+   * EXPERIMENTAL: ends this thread for good once this run ends. The run's
+   * output still reaches whoever waits for it. Then the thread's history and
+   * state are deleted, its sandboxes destroyed, and the threads it started
+   * end with it.
    */
-  report<TSchema extends StandardSchemaV1<Record<string, unknown>> | undefined>(
-    type: { readonly name: string; readonly schema: TSchema },
-    data: TSchema extends StandardSchemaV1
-      ? StandardSchemaV1.InferInput<TSchema>
-      : Record<string, unknown>,
-  ): Promise<void>;
+  end(): void;
 }
 
 /**
@@ -688,20 +668,6 @@ export interface AgentBodyFields<TTypes extends AgentTypes = AgentTypes> {
   thread: AgentThread;
 
   /**
-   * EXPERIMENTAL: what this thread keeps, in a shape you already know. It is
-   * **not** a key-value store and there is no store behind it: `get` reads the
-   * state the run already holds, obtained when it started and kept current by
-   * what the thread forwards, so it is local and costs no round trip; `set`
-   * sends the thread one write, which is one step and no wait.
-   *
-   * ```ts
-   * await kv.thread.set("stage", "triage");
-   * const stage = await kv.thread.get("stage");
-   * ```
-   */
-  kv: { thread: AgentThreadKeys };
-
-  /**
    * How many agents deep this run is when another agent started it: 1 for
    * an agent a function that is not an agent invoked, 2 for the next, and so
    * on. 0 when something else started the run (an event, a cron tick, a thread
@@ -730,9 +696,10 @@ export interface AgentBodyFields<TTypes extends AgentTypes = AgentTypes> {
 
   /**
    * Messages sent to the thread, one per delivery, in order. The first is the
-   * event that started the run.
+   * event that started the run. A read never waits: it returns `null` when
+   * nothing is unread.
    */
-  inbox: Inbox<
+  inbox: ThreadInbox<
     AgentMessage<AgentTypesOf<TTypes>["event"], AgentTypesOf<TTypes>["sources"]>
   >;
 
@@ -845,98 +812,12 @@ export type AgentMessageOf<TTypes extends AgentTypes> = AgentMessage<
  * A message as the agent reads it: one member for each of the agent's
  * triggers, one for each of its `inbox` sources, and one for each of the
  * `agent/*` messages the agent layer sends.
- *
- * ## A KNOWN LIMITATION: an arriving REPORT cannot be narrowed to
- *
- * A report a started agent sends back arrives as a message like any other, and
- * **the runtime is correct**: it is re-presented under its own type's name,
- * with the report's own data, its sender in `from`, and what it relies on in
- * `report`. The TYPE cannot say so. Both of the obvious ways to ask fail, and
- * the second fails in a way that reads like a broken SDK, so here is all of
- * it.
- *
- * **`is()` gives you `never`.**
- *
- * ```ts
- * for await (const message of inbox) {
- *   if (message.is(finding)) {
- *     message.data.severity;   // `message` is `never` here
- *   }
- * }
- * ```
- *
- * `is()` is a type predicate on `this` (`is(types): this is
- * EventTypesToShape<T>`), and TypeScript narrows a union by intersecting the
- * asserted shape with each member in turn. An arriving report is none of this
- * union's members - not a trigger, not an `inbox` source, not an `agent/*`
- * message - so every intersection is empty and the result is `never`.
- *
- * **Comparing the name is REJECTED, which is the surprising one.**
- *
- * ```ts
- * if (message.name === finding.name) {   // error TS2367: no overlap
- *   message.data;                        // error TS2339: on type `never`
- * }
- * ```
- *
- * Every name in the union is a string LITERAL, so TypeScript knows the two
- * sides can never be equal and refuses the comparison outright rather than
- * just answering `false`. The "no overlap" error names a union of literals
- * that looks nothing like what you asked about, and it is baffling the first
- * time.
- *
- * **What works: widen to the two fields the check needs, then parse.**
- *
- * ```ts
- * const findingSchema = z.object({ severity: z.string() });
- * const finding = eventType("review/finding", { schema: findingSchema });
- *
- * for await (const message of inbox) {
- *   const named: { name: string; data: unknown } = message;
- *
- *   if (named.name === finding.name) {
- *     const found = findingSchema.parse(named.data);
- *
- *     found.severity;
- *   }
- * }
- * ```
- *
- * The widening is a local alias, so `message` itself is untouched and narrows
- * as it always did for the agent's own events. This form is compiled by
- * `reportTypes.test.ts`, so it is checked rather than hoped for.
- *
- * It PARSES rather than casts, and that is not pedantry. `is()` was doing two
- * things for a report: narrowing it, and checking its data against the report
- * type's own schema - refusing the match when it does not fit, because a
- * report's data is whatever the SENDER wrote. A bare `as` cast is therefore
- * typed and TRUSTED, and silently drops that check. Parsing with the same
- * schema keeps it.
- *
- * ## Why this is not fixed, so nobody fixes it the cheap way
- *
- * The obvious repair is a permissive member here (`name: string`, `data:
- * Record<string, unknown>`). It would make a report narrow, and it would also
- * intersect with EVERY other narrowing: `message.is(order)` would then give
- * `data: OrderData | Record<string, unknown>`, so every correct narrowing in
- * every agent gets weaker to buy this one case. Do not add it.
- *
- * The other apparent repair - a predicate that asserts a type which is not a
- * member of this union - is not expressible: TypeScript requires a type
- * predicate's asserted type to be assignable to the declared type it narrows.
- *
- * ## The shape of the real fix, if it is ever picked up
- *
- * The agent would declare the report types it accepts, the way it declares its
- * `inbox` sources (`agents.agent({ id: "lead", reports: [finding] }, …)`),
- * and those members would join this union - narrowing exactly, weakening
- * nothing. It was considered and left out of scope rather than rejected.
  */
 export type AgentMessage<TEvent = TriggerEvent, TSources = undefined> =
   | TriggerMessage<TEvent>
   | SourceMessages<TSources>
-  | (MessageOf<AgentMessageData, "agent/message"> & FromSender)
-  | (MessageOf<AgentQuestionData, "agent/question"> &
+  | (MessageOf<AgentMessageData, typeof agentMessage.name> & FromSender)
+  | (MessageOf<AgentQuestionData, typeof agentQuestion.name> &
       FromSender & {
         /**
          * Answers the question: with text, or with `{ outcome: "refused" }`. Only
@@ -944,8 +825,8 @@ export type AgentMessage<TEvent = TriggerEvent, TSources = undefined> =
          */
         reply(answer: string | { outcome: "refused" }): Promise<void>;
       })
-  | (MessageOf<AgentAnswerData, "agent/answer"> & FromSender)
-  | (MessageOf<AgentFinishedData, "agent/finished"> & FromSender);
+  | (MessageOf<AgentAnswerData, typeof agentAnswer.name> & FromSender)
+  | (MessageOf<AgentFinishedData, typeof agentFinished.name> & FromSender);
 
 /**
  * `step`, widened with `subscribe`. `subscribe` only types on `step` once
@@ -1046,32 +927,17 @@ export interface AgentFunction<TOutput = unknown, TInput = Json> {
   fn: InngestFunction.Any;
 
   /**
-   * Runs after every run of `fn` ends, whichever way, and removes the run's
-   * run-scoped KV keys.
+   * The thread's loop: one per agent, keyed by the thread. It keeps the log
+   * and pokes `fn` when something in it is unread.
    */
-  cleanup: InngestFunction.Any;
+  threadLoop: InngestFunction.Any;
 
   /**
-   * Runs when the executor reports that a run of `fn` ended, whichever way,
-   * and writes the thread's `lastRun`. It also reports a
-   * failure and resends the turn.
+   * The routing function: the events of `triggers` and of placed inbox
+   * sources trigger it, and it sends each on to the thread its `thread`
+   * function gives. An agent with neither has none.
    */
-  finished: InngestFunction.Any;
-
-  /**
-   * The supervisor of the agent's threads: one live run per thread, keyed on
-   * the thread alone, which does nothing but keep that key and invoke the
-   * holder. It never ends between two holders, so an arrival cannot start a
-   * second, empty thread while state moves from one to the next.
-   */
-  threadRun: InngestFunction.Any;
-
-  /**
-   * The holder of a thread: long-lived, invoked by the supervisor, the only
-   * writer to the thread's state and the holder of every subscription and the
-   * log. Runs of `fn` are short-lived and many; this is the long-lived one.
-   */
-  threadHolder: InngestFunction.Any;
+  route?: InngestFunction.Any;
 
   /**
    * The agent's address, `"<appId>/<functionId>"`.
@@ -1107,14 +973,6 @@ export interface AgentFunction<TOutput = unknown, TInput = Json> {
    * an op nothing awaited), so `await` it there.
    * @param input What the agent is asked to do.
    * @param options `thread`: the key of the thread to start the run on.
-   * `reports`: the typed reports the agent may send back, as event types or
-   * `{ event, to, if, required }` lines: where each goes and which it owes.
-   * The agent's model gets a `report` tool, and its handler `thread.report()`.
-   * `tools` and `sandboxes` lend the parent's sandbox tools and sandboxes to
-   * the child, which runs them as steps of its own run (same app only), and
-   * `attach` ties the child to this run: it is cancelled when this run ends
-   * for good. A child that borrows is attached by default; `attach: false`
-   * with lending is an error.
    */
   start(input: TInput, options?: StartOptions): StartedThreadPromise<TOutput>;
 

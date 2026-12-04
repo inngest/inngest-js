@@ -1,15 +1,15 @@
 /**
  * @module
  * EXPERIMENTAL: the briefing, the text the SDK adds to the system prompt of
- * the loops it builds, after the agent's own `system`. It states facts about
- * how the runtime works (protocol), never how the agent should behave
- * (policy). It has two sections:
+ * the loops it builds, after the agent's own `system`. It states how the
+ * runtime works and when to use the tools the SDK gives, so an agent's own
+ * `system` only has to say what the agent is for. It has two sections:
  *
  * - `<inngest-runtime v="1">`: how turns work. It depends only on the kind of
  *   loop and the tools the model has, so it is the same, byte for byte, for
  *   every run of an agent with the same tools, and caches across runs.
  * - `<inngest-situation>`: this run. Who the agent is, who started the
- *   thread, where its final text goes, the reports it owes, how long the run
+ *   thread, where its final text goes, how long the run
  *   stays open, its limits, and what its tools say about themselves (the
  *   `context` of their descriptions).
  *
@@ -25,13 +25,13 @@ import {
 } from "../../../components/sandbox/toolDescription.ts";
 import type { SandboxTools } from "../../../components/sandbox/tools.ts";
 import type { JsonSchema } from "../json.ts";
-import { isTurnEnder } from "../loop/endsTurn.ts";
+import { isInputAsk, isTurnEnder } from "../loop/endsTurn.ts";
 
 /**
  * The version of the briefing's wording, shown on its runtime tag so a trace
  * says which text a run saw. Any change of wording is a new version.
  */
-export const briefingVersion = 1;
+export const briefingVersion = 2;
 
 /**
  * EXPERIMENTAL: someone who starts a thread or sends the message that opens a
@@ -41,20 +41,6 @@ export const briefingVersion = 1;
 export type BriefingParty =
   | { kind: "agent"; address: string; thread?: string }
   | { kind: "function"; run: string };
-
-/**
- * EXPERIMENTAL: a report the run owes.
- */
-export interface BriefingReport {
-  type: string;
-  required: boolean;
-  schema?: JsonSchema;
-
-  /**
-   * The addresses of the agents it goes to.
-   */
-  to: string[];
-}
 
 /**
  * EXPERIMENTAL: what the briefing is made from. Every fact is known when the
@@ -92,11 +78,6 @@ export interface BriefingFacts {
   opener?: BriefingParty & { start: boolean };
 
   /**
-   * The reports the run owes.
-   */
-  reports: BriefingReport[];
-
-  /**
    * Levels of agents still allowed below this one, when limited.
    */
   depth?: number;
@@ -108,6 +89,11 @@ export interface BriefingFacts {
   tools: {
     names: string[];
     wait: boolean;
+
+    /**
+     * Whether the model has `request_input`.
+     */
+    ask?: boolean;
     contexts: { tool: string; context: string }[];
   };
 }
@@ -173,9 +159,14 @@ const party = (who: BriefingParty): string => {
  * The runtime section's lines.
  */
 const runtimeLines = (facts: BriefingFacts): string[] => {
-  const turnEnd = facts.tools.wait
-    ? "A turn ends when you reply without calling a tool, or when you call `wait`."
-    : "A turn ends when you reply without calling a tool.";
+  const enders = [
+    ...(facts.tools.wait ? ["`stay_quiet`"] : []),
+    ...(facts.tools.ask ? ["`request_input`"] : []),
+  ];
+  const turnEnd =
+    enders.length > 0
+      ? `A turn ends when you reply without calling a tool, or when you call ${enders.join(" or ")}.`
+      : "A turn ends when you reply without calling a tool.";
   const lines =
     facts.loop === "handler"
       ? [
@@ -185,9 +176,21 @@ const runtimeLines = (facts: BriefingFacts): string[] => {
           `You are an agent running on Inngest. You work in turns. ${turnEnd} You are then idle until a message arrives, which reaches you as the next user message.`,
         ];
 
+  if (has(facts, "list_agents") && has(facts, "start_agent")) {
+    lines.push(
+      "You work alongside other agents, and you can't see them until you look: `list_agents` shows the ones you can start and what each does. When work needs something you don't know or don't do yourself, or your instructions involve someone else's work (a review, a lookup, an estimate), look there before you answer, guess or say you can't, and hand that part over with `start_agent`. Give each agent everything it needs in its input: it sees nothing of your conversation. Start parts that don't depend on each other in the same turn.",
+    );
+  }
+
+  if (has(facts, "start_agent") && facts.loop !== "handler") {
+    lines.push(
+      "A message can reach you while agents you started are still working. Answer it in that turn with what you have; don't hold the answer until the agents finish.",
+    );
+  }
+
   if (has(facts, "start_agent") || has(facts, "message_agent")) {
     lines.push(
-      'Messages from other agents say where they come from: "Message from <agent> (thread <key>): ...", "Report "<type>" from <agent> (thread <key>): ...", "<agent> (thread <key>) finished: ...". A message from outside the agent team has no such line, or says it is from outside the agent team.',
+      'Messages from other agents say where they come from: "Message from <agent> (thread <key>): ...", "<agent> (thread <key>) finished: ...". A message from outside the agent team has no such line, or says it is from outside the agent team.',
     );
   }
 
@@ -235,21 +238,6 @@ const situationLines = (facts: BriefingFacts): string[] => {
         `${starter ? "This run was opened by a message from outside the agent team." : "Nothing in the agent team started this thread; its messages come from outside."} When you end a turn, your last text is saved in the thread and becomes the run's output.${toolsSayWhoReads ? "" : " Whether a person reads it is up to the app that sent the message."}`,
       );
     }
-  }
-
-  for (const report of facts.reports) {
-    const to =
-      report.to.length > 0
-        ? report.to.join(" and ")
-        : "no one (no destination was given)";
-    const data =
-      report.schema === undefined
-        ? ""
-        : `, with data ${shapeOf(report.schema)}`;
-
-    lines.push(
-      `You owe ${to} reports of type "${report.type}" (${report.required ? "required" : "optional"})${data}. Send one whenever you have something to report; you may send several.`,
-    );
   }
 
   if (starter?.kind === "agent") {
@@ -317,7 +305,8 @@ export const toolFacts = (tools: SandboxTools): BriefingFacts["tools"] => {
 
   return {
     names,
-    wait: isTurnEnder(tools.wait),
+    wait: isTurnEnder(tools.stay_quiet),
+    ask: isInputAsk(tools.request_input),
     contexts: names.flatMap((name) => {
       const entry = tools[name];
 

@@ -15,7 +15,6 @@ import type {
   AgentUsage,
   AnthropicOptions,
 } from "../index.ts";
-import type { kv } from "../kv/kv.ts";
 import type { AnyMembers } from "./typeFixtures.ts";
 
 describe("public types hold no any", () => {
@@ -26,11 +25,6 @@ describe("public types hold no any", () => {
     expectTypeOf<AnyMembers<AgentToolCall>>().toBeNever();
     expectTypeOf<AnyMembers<AgentModelResponse>>().toBeNever();
     expectTypeOf<AnyMembers<AnthropicOptions>>().toBeNever();
-  });
-
-  test("no any: no member of the kv object or of a scope is any", () => {
-    expectTypeOf<AnyMembers<typeof kv>>().toBeNever();
-    expectTypeOf<AnyMembers<typeof kv.thread>>().toBeNever();
   });
 
   test("no any: the default type arguments of a result and a tool run are not any", () => {

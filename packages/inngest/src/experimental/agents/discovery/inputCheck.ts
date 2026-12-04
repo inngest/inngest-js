@@ -2,7 +2,7 @@
  * @module
  * EXPERIMENTAL: checks a value against a JSON Schema, so `start_agent` can
  * refuse a call that breaks an agent's card `input` with an error the model
- * can read, and a report's data can be held to the report's own schema.
+ * can read.
  *
  * It covers `type`, `enum`, `const`, `required`, `properties`,
  * `additionalProperties`, `items`, `minItems`, `maxItems`, `minimum`,

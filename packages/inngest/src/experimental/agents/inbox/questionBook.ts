@@ -3,11 +3,12 @@
  * EXPERIMENTAL: what one run of a model agent knows about questions. It keeps
  * the questions the agent received (so the `reply` tool can answer one by its
  * id), the ones it answered (so the loop spends no turn on a question that
- * already has a reply), and the ones it asked with `ask_agent` (so an answer
+ * already has a reply), and the ones it asked (so an answer
  * is shown next to its question, and a second answer to one is dropped).
  */
 
 import type { QuestionRef } from "./answer.ts";
+import { agentAnswer } from "./events.ts";
 
 /**
  * The question and answer messages of a run.
@@ -17,6 +18,7 @@ export class QuestionBook {
   private readonly replied = new Set<string>();
   private readonly asked = new Map<string, string>();
   private readonly closed = new Set<string>();
+  private readonly answered = new Set<string>();
 
   /**
    * Notes a question that reached the inbox.
@@ -54,10 +56,26 @@ export class QuestionBook {
   }
 
   /**
-   * Notes a question the model asked with `ask_agent`.
+   * Notes a question the model asked.
    */
   ask(id: string, text: string): void {
     this.asked.set(id, text);
+  }
+
+  /**
+   * Notes that an answer to a question the model asked reached the inbox.
+   */
+  answer(id: string): void {
+    this.answered.add(id);
+  }
+
+  /**
+   * The questions asked that have no answer yet, by ID.
+   */
+  open(): string[] {
+    return [...this.asked.keys()].filter((id) => {
+      return !this.answered.has(id) && !this.closed.has(id);
+    });
   }
 
   /**
@@ -72,7 +90,7 @@ export class QuestionBook {
    * once per question; a second one, or a late one, is dropped.
    */
   admit(event: { name: string; data?: unknown }): boolean {
-    if (event.name !== "agent/answer") {
+    if (event.name !== agentAnswer.name) {
       return true;
     }
 

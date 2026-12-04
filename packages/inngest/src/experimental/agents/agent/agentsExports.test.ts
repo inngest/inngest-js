@@ -24,6 +24,7 @@ import type {
   SandboxToolNames,
   TriggerEvent,
 } from "../index.ts";
+import type { ThreadInbox } from "../threads/threadLoop.ts";
 
 test("every field of an AgentTypes bag can be named from the entry", () => {
   const client = new Inngest({
@@ -39,7 +40,7 @@ test("every field of an AgentTypes bag can be named from the entry", () => {
   };
 
   const helper = (context: AgentBodyContext<Bag>) => {
-    expectTypeOf(context.inbox).toExtend<Inbox<AgentMessage>>();
+    expectTypeOf(context.inbox).toExtend<ThreadInbox<AgentMessage>>();
     expectTypeOf(context.thread).toHaveProperty("key");
   };
 
@@ -69,11 +70,8 @@ test("the tool sets a model gets by default can be named from the entry", () => 
     | keyof DiscoveryToolSet
     | "start_agent"
     | "message_agent"
-    | "ask_agent"
     | "stop_agent"
     | "reply"
   >();
-  expectTypeOf<keyof DiscoveryToolSet>().toEqualTypeOf<
-    "list_agents" | "describe_agent"
-  >();
+  expectTypeOf<keyof DiscoveryToolSet>().toEqualTypeOf<"list_agents">();
 });

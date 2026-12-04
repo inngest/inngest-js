@@ -15,7 +15,12 @@ export type LoopKind = "loop" | "fsm";
 /**
  * what started a loop run.
  */
-export type LoopInputKind = "event" | "subscription" | "wake" | "tick";
+export type LoopInputKind =
+  | "event"
+  | "subscription"
+  | "wake"
+  | "tick"
+  | "expired";
 
 /**
  * the `loop` block of a run request.  the executor sends it again on every
@@ -29,10 +34,17 @@ export interface LoopRequest {
     kind: string;
     id?: string;
   };
+
+  /**
+   * how many unread events each inbox gives this run.  the executor fixes the
+   * set at the first request of the run.
+   */
+  inboxes?: Record<string, { count: number }> | null;
 }
 
 /**
- * `id` is the wake id or the subscription id for those two kinds.  `key` is
+ * `id` is the wake id, the subscription id, or the id of the subscription that
+ * expired, for those kinds.  `key` is
  * the value of the loop key expression for this instance.  `version` is the
  * state version the run loaded.
  */
@@ -58,6 +70,12 @@ export interface LoopReturnData {
   end: boolean;
   subscribe?: LoopSubscription[];
   unsubscribe?: string[];
+
+  /**
+   * the ids of the inbox events the handler took, by inbox id.  the executor
+   * removes them when the state commits.
+   */
+  read?: Record<string, string[]>;
 }
 
 interface LoopSubscription {
@@ -80,11 +98,52 @@ export interface LoopSubscribeOptions {
   if?: string;
 
   /**
-   * how long the subscription lives.  the server default applies when this is
-   * not set.
+   * how long the subscription lives, at least a minute.  without it the
+   * subscription lives until the instance ends or it is removed.  subscribing
+   * again with the same event and `if` keeps the first expiry.
    */
   ttl?: DurationInput;
 }
+
+/**
+ * an event a subscription matched, as the loop reads it from the inbox.
+ */
+export interface LoopInboxMessage {
+  id?: string;
+  name: string;
+  // biome-ignore lint/suspicious/noExplicitAny: the event is not typed here
+  data?: any;
+  ts?: number;
+  v?: string;
+}
+
+/**
+ * the inbox of one subscription.  the server keeps the events a
+ * subscription matched, at most 50, across the runs of the instance.  a
+ * read never waits: it takes what the inbox held when the run started.  the
+ * events a run takes are removed when it commits.
+ */
+export interface LoopInbox {
+  /**
+   * takes up to `max` events from the head of the inbox, or all of them.
+   * returns null when the inbox is empty, never an empty array.
+   */
+  take(options?: { max?: number }): Promise<LoopInboxMessage[] | null>;
+
+  /**
+   * takes the oldest event, or null when the inbox is empty.
+   */
+  next(): Promise<LoopInboxMessage | null>;
+}
+
+/**
+ * fetches the events of one inbox from the API.  `id` is the id the run sends
+ * back in `read`.
+ */
+export type LoopInboxFetcher = (
+  runId: string,
+  inboxId: string,
+) => Promise<{ id: string; event: unknown }[]>;
 
 /**
  * the calls an fsm handler makes to say what happens after the run.  the
@@ -113,9 +172,17 @@ export interface LoopTools extends FSMTools {
   /**
    * runs the instance again when an event matches.  that run has `input.kind`
    * set to "subscription" and `input.id` set to `id`.  the last call for an
-   * id in a run wins.
+   * id in a run wins, and a call for an id the instance already has replaces
+   * that subscription and keeps its unread events.  the subscription starts
+   * when the run commits.  returns the inbox of the subscription.
    */
-  subscribe(id: string, options: LoopSubscribeOptions): void;
+  subscribe(id: string, options: LoopSubscribeOptions): LoopInbox;
+
+  /**
+   * returns the inbox of a subscription an earlier run made, without
+   * subscribing again.
+   */
+  inbox(id: string): LoopInbox;
 
   /**
    * removes the subscription with the id.
@@ -148,17 +215,26 @@ export class LoopRun {
   private readonly fnId: string;
   private readonly request: LoopRequest | undefined;
   private readonly isInStep: () => boolean;
+  private readonly runId: string;
+  private readonly fetchInbox: LoopInboxFetcher;
 
   private wake: LoopReturnData["wake"];
   private ended = false;
   private readonly subscriptions = new Map<string, LoopSubscription>();
   private readonly unsubscriptions = new Set<string>();
+  private readonly inboxes = new Map<
+    string,
+    Promise<{ events: { id: string; event: unknown }[]; next: number }>
+  >();
+  private readonly read = new Map<string, string[]>();
 
   constructor(opts: {
     kind: LoopKind;
     fnId: string;
     initialState: unknown;
     request: LoopRequest | undefined;
+    runId: string;
+    fetchInbox: LoopInboxFetcher;
 
     /**
      * returns true while a `step.run()` callback is running.
@@ -169,6 +245,8 @@ export class LoopRun {
     this.fnId = opts.fnId;
     this.request = opts.request;
     this.isInStep = opts.isInStep;
+    this.runId = opts.runId;
+    this.fetchInbox = opts.fetchInbox;
 
     const committed = opts.request?.state;
     this.state =
@@ -188,7 +266,15 @@ export class LoopRun {
     this.tools = {
       wake: (id, after) => this.addWake(id, after),
       end: () => this.addEnd(),
-      subscribe: (id, options) => this.addSubscribe(id, options),
+      subscribe: (id, options) => {
+        this.addSubscribe(id, options);
+        return this.inbox(id);
+      },
+      inbox: (id) => {
+        this.assertLoop("loop.inbox");
+        assertId("loop.inbox", id);
+        return this.inbox(id);
+      },
       unsubscribe: (id) => this.addUnsubscribe(id),
     };
   }
@@ -231,6 +317,12 @@ export class LoopRun {
       data.unsubscribe = [...this.unsubscriptions].sort(compare);
     }
 
+    if (this.read.size > 0) {
+      data.read = Object.fromEntries(
+        [...this.read].sort(([a], [b]) => compare(a, b)),
+      );
+    }
+
     return data;
   }
 
@@ -249,13 +341,62 @@ export class LoopRun {
     this.ended = true;
   }
 
-  private addSubscribe(id: string, options: LoopSubscribeOptions): void {
-    this.assertInHandlerBody("loop.subscribe");
+  private assertLoop(name: string): void {
     if (this.kind === "fsm") {
       throw new NonRetriableError(
-        "loop.subscribe called in an fsm.  an fsm cannot subscribe to events",
+        `${name} called in an fsm.  an fsm cannot subscribe to events`,
       );
     }
+  }
+
+  private inbox(id: string): LoopInbox {
+    const take: LoopInbox["take"] = async (options) => {
+      this.assertInHandlerBody("a loop inbox read");
+      const max = options?.max;
+      if (max !== undefined && (!Number.isInteger(max) || max < 1)) {
+        throw new NonRetriableError(
+          "a loop inbox read requires max to be a whole number above zero",
+        );
+      }
+      if (!((this.request?.inboxes?.[id]?.count ?? 0) > 0)) {
+        return null;
+      }
+
+      let inbox = this.inboxes.get(id);
+      if (!inbox) {
+        inbox = this.fetchInbox(this.runId, id).then((events) => ({
+          events,
+          next: 0,
+        }));
+        this.inboxes.set(id, inbox);
+      }
+
+      const state = await inbox;
+      const taken = state.events.slice(
+        state.next,
+        max === undefined ? undefined : state.next + max,
+      );
+      state.next += taken.length;
+      if (taken.length === 0) {
+        return null;
+      }
+
+      this.read.set(id, [
+        ...(this.read.get(id) ?? []),
+        ...taken.map((e) => e.id),
+      ]);
+      return taken.map((e) => e.event as LoopInboxMessage);
+    };
+
+    return {
+      take,
+      next: async () => (await take({ max: 1 }))?.[0] ?? null,
+    };
+  }
+
+  private addSubscribe(id: string, options: LoopSubscribeOptions): void {
+    this.assertInHandlerBody("loop.subscribe");
+    this.assertLoop("loop.subscribe");
     assertId("loop.subscribe", id);
 
     const event =
