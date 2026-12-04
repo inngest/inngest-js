@@ -60,6 +60,7 @@ import type {
   SandboxToolNames,
   SandboxToolsOf,
 } from "../sandboxes/defs.ts";
+import type { BoardMembership } from "../shared/board.ts";
 import type { SkillSources } from "../skills/skills.ts";
 import type { ThreadHandle, TriggerEvent } from "../threads/thread.ts";
 import type { ThreadInbox } from "../threads/threadLoop.ts";
@@ -222,6 +223,21 @@ export interface AgentFunctionConfig<
    * The function ID. The agent is addressed as `"<appId>/<id>"`.
    */
   id: string;
+
+  /**
+   * EXPERIMENTAL: the boards this agent reads. Each post to one of them opens
+   * a shared thread the agent is a member of. A `brief` says why the agent
+   * reads that board, and the agent sees it with everything the board brings
+   * it.
+   *
+   * ```ts
+   * boards: [
+   *   incidents,
+   *   { board: billing, brief: "Decide whether this needs a refund." },
+   * ],
+   * ```
+   */
+  boards?: readonly BoardMembership[];
 
   /**
    * EXPERIMENTAL, for tests: a run of an agent with no handler of its own

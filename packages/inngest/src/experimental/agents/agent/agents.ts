@@ -24,6 +24,13 @@ import {
   rememberCard,
 } from "../discovery/discovery.ts";
 import type { SandboxToolNames } from "../sandboxes/defs.ts";
+import { type Board, type BoardConfig, createBoard } from "../shared/board.ts";
+import {
+  createSharedThreadLoop,
+  type SharedThread,
+  sharedThreadHandle,
+} from "../shared/sharedThread.ts";
+import { type Topologies, topologies } from "../shared/topology.ts";
 import type {
   ThreadCronEvent,
   ThreadCronTrigger,
@@ -249,8 +256,49 @@ export interface Agents<TClient extends Inngest.Any = Inngest.Any> {
   >;
 
   /**
+   * EXPERIMENTAL: the handle of a shared thread: one log that several agents
+   * read and write. The handle is only an address, so nothing exists until
+   * something is done with it.
+   *
+   * ```ts
+   * const incident = agents.thread("incident-42");
+   *
+   * await incident.add(refunds, fraud);
+   * await incident.message("Charge failed for cus_123");
+   * ```
+   *
+   * Every message wakes every member. For anything else, post to a board,
+   * whose topology decides who wakes.
+   * @param key The thread's key: any string that names it.
+   */
+  thread(key: string): SharedThread;
+
+  /**
+   * EXPERIMENTAL: makes a board: a place things get posted. Each post opens
+   * a shared thread of the agents that declared the board in their `boards`.
+   *
+   * ```ts
+   * const billing = agents.board({
+   *   id: "billing",
+   *   from: [chargeFailed],
+   *   topology: agents.topology.hubAndSpoke({ hub: () => lead }),
+   * });
+   * ```
+   *
+   * Define a board before the agents that declare it.
+   */
+  board(config: BoardConfig): Board;
+
+  /**
+   * EXPERIMENTAL: the topologies that come with boards: how a board decides
+   * which members each entry of a thread wakes. Pass one as a board's
+   * `topology`, or write your own `Topology`.
+   */
+  topology: Topologies;
+
+  /**
    * Every function to pass to `serve()`: each agent's function and its
-   * cleanup. Call it after the agents are defined.
+   * cleanup, each board's, and the loop of the shared threads. Call it after the agents are defined.
    *
    * ```ts
    * export const { GET, POST, PUT } = serve({
@@ -314,6 +362,10 @@ export const createAgents = <TClient extends Inngest.Any>(
   }
 
   const made: AgentFunction[] = [];
+  const boards = new Map<string, Board>();
+  const sharedThreadLoop = createSharedThreadLoop(client, (board) => {
+    return boards.get(board)?.topology;
+  });
   const hosted = (options.tools ?? []).map((shared) => {
     const created = createSharedToolFunction(client, shared);
 
@@ -346,6 +398,16 @@ export const createAgents = <TClient extends Inngest.Any>(
       );
 
       made.push(created);
+
+      for (const membership of (config as AgentFunctionConfig).boards ?? []) {
+        const joined =
+          "board" in membership ? membership : { board: membership };
+
+        joined.board["~join"]({
+          agent: created.address,
+          ...(joined.brief !== undefined && { brief: joined.brief }),
+        });
+      }
       rememberCard(client.id, created.card);
 
       if (!announceFunctions.has(client)) {
@@ -354,6 +416,17 @@ export const createAgents = <TClient extends Inngest.Any>(
 
       return created;
     }) as unknown as Agents<TClient>["agent"],
+    thread: (key) => {
+      return sharedThreadHandle(client, key);
+    },
+    board: (config) => {
+      const board = createBoard(client, config);
+
+      boards.set(board.id, board);
+
+      return board;
+    },
+    topology: topologies,
     functions: () => {
       const functions = made.flatMap((created) => {
         // The thread's loop and the routing function are served beside the
@@ -365,10 +438,16 @@ export const createAgents = <TClient extends Inngest.Any>(
         ];
       });
       const announcer = announceFunctions.get(client);
+      const shared = [
+        sharedThreadLoop,
+        ...[...boards.values()].map((board) => {
+          return board.fn;
+        }),
+      ];
 
       return announcer
-        ? [...hosted, ...functions, announcer]
-        : [...hosted, ...functions];
+        ? [...hosted, ...functions, ...shared, announcer]
+        : [...hosted, ...functions, ...shared];
     },
   };
 };
@@ -422,6 +501,27 @@ export {
 } from "../inbox/events.ts";
 export type { Sender } from "../inbox/sender.ts";
 export type { AgentScoreName } from "../loop/scores.ts";
+export type {
+  Board,
+  BoardConfig,
+  BoardMembership,
+} from "../shared/board.ts";
+export type {
+  AgentRef,
+  SharedThread,
+  SharedThreadAuthor,
+  SharedThreadEntry,
+  SharedThreadMember,
+  SharedThreadMemberInput,
+  SharedThreadSnapshot,
+  SharedThreadWhere,
+} from "../shared/sharedThread.ts";
+export type {
+  HubAndSpokeOptions,
+  Topologies,
+  Topology,
+  TopologyContext,
+} from "../shared/topology.ts";
 export type {
   AskOptions,
   RunHandle,
