@@ -34,26 +34,25 @@ const checks = async () => {
   expectTypeOf(await inbox.next({ timeout: "1s" })).toEqualTypeOf<
     InboxMessage | null | undefined
   >();
-  expectTypeOf(await inbox.nextBatch()).toEqualTypeOf<
+  expectTypeOf(await inbox.take()).toEqualTypeOf<InboxMessage[] | undefined>();
+  expectTypeOf(await inbox.take({ max: 2 })).toEqualTypeOf<
     InboxMessage[] | undefined
   >();
-  expectTypeOf(await inbox.nextBatch({ max: 2 })).toEqualTypeOf<
-    InboxMessage[] | undefined
-  >();
-  expectTypeOf(await inbox.nextBatch({ timeout: 100 })).toEqualTypeOf<
+  expectTypeOf(await inbox.take({ timeout: 100 })).toEqualTypeOf<
     InboxMessage[] | null | undefined
   >();
-  expectTypeOf(await inbox.nextBatch({ max: 2, timeout: 100 })).toEqualTypeOf<
+  expectTypeOf(await inbox.take({ max: 2, timeout: 100 })).toEqualTypeOf<
     InboxMessage[] | null | undefined
   >();
 
   // Options held in a variable carry a timeout the call cannot see as excess.
   const held = { max: 2, timeout: "1s" };
-  expectTypeOf(await inbox.nextBatch(held)).toEqualTypeOf<
+  expectTypeOf(await inbox.take(held)).toEqualTypeOf<
     InboxMessage[] | null | undefined
   >();
-  expectTypeOf(await inbox.drain()).toEqualTypeOf<InboxMessage[]>();
-  expectTypeOf(await inbox.drain({ max: 2 })).toEqualTypeOf<InboxMessage[]>();
+  expectTypeOf(await inbox.take({ timeout: 0 })).toEqualTypeOf<
+    InboxMessage[] | null | undefined
+  >();
   expectTypeOf(await inbox.close()).toEqualTypeOf<InboxMessage[]>();
   expectTypeOf(inbox.closed).toEqualTypeOf<boolean>();
 

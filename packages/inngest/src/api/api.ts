@@ -236,6 +236,86 @@ export class InngestApi {
     });
   }
 
+  /**
+   * The committed state of a loop instance: what the last run for `key`
+   * committed. `state` is null until the first commit.
+   */
+  async getLoopState(
+    appId: string,
+    functionId: string,
+    key: string,
+    have?: string, // the version the caller holds, as an earlier read gave it: the state is left out when it is still that
+  ): Promise<
+    Result<
+      { state?: unknown; version: string; unchanged?: boolean },
+      ErrorResponse
+    >
+  > {
+    const result = await this.req(
+      `/v2/apps/${encodeURIComponent(appId)}/functions/${encodeURIComponent(functionId)}/loop?key=${encodeURIComponent(key)}${have ? `&version=${encodeURIComponent(have)}` : ""}`,
+    );
+
+    if (result.ok) {
+      const res = result.value;
+      const body = (await res.json()) as {
+        data?: {
+          state?: unknown;
+          version?: string;
+          unchanged?: boolean;
+        };
+        errors?: { message?: string }[];
+      };
+
+      if (res.ok) {
+        // The version is opaque: it names one commit of one instance of the
+        // key, and is sent back as given. The API leaves it out until the
+        // first commit.
+        return ok({ ...body.data, version: body.data?.version ?? "" });
+      }
+
+      return err({
+        error: body.errors?.[0]?.message ?? "Unknown error reading loop state",
+        status: res.status,
+      });
+    }
+
+    return err({
+      error: getErrorMessage(result.error, "Unknown error reading loop state"),
+      status: 500,
+    });
+  }
+
+  /**
+   * The events a loop run's inbox gives it, oldest first. `id` is the id the
+   * run sends back in `read` once it has handed the event out.
+   */
+  async getLoopInbox(
+    runId: string,
+    inboxId: string,
+  ): Promise<Result<{ id: string; event: unknown }[], ErrorResponse>> {
+    const result = await this.req(
+      `/v2/execution/runs/${encodeURIComponent(runId)}/loop/inboxes/${encodeURIComponent(inboxId)}`,
+    );
+
+    if (result.ok) {
+      const res = result.value;
+      const data: unknown = await res.json();
+
+      if (res.ok) {
+        const events = (data as { data?: { id: string; event: unknown }[] })
+          .data;
+        return ok(events ?? []);
+      }
+
+      return err(errorSchema.parse(data));
+    }
+
+    return err({
+      error: getErrorMessage(result.error, "Unknown error reading loop inbox"),
+      status: 500,
+    });
+  }
+
   async publish(
     publishOptions: InngestApi.PublishOptions,
     // biome-ignore lint/suspicious/noExplicitAny: anything is acceptable
@@ -280,6 +360,115 @@ export class InngestApi {
       error: getErrorMessage(result.error, "Unknown error publishing event"),
       status: 500,
     });
+  }
+
+  /**
+   * Lists events by name, newest first, through the public events API
+   * (`GET /v1/events`). The Dev Server and Cloud both serve it.
+   * @param options The event name, the page size and the cursor (the
+   * `internalId` of the last event of the previous page).
+   */
+  async listEvents(options: {
+    name: string;
+    limit?: number;
+    cursor?: string;
+  }): Promise<
+    {
+      id?: string;
+      internalId: string;
+      name: string;
+      data: unknown;
+      ts?: number;
+    }[]
+  > {
+    const params = new URLSearchParams({ name: options.name });
+
+    if (options.limit) {
+      params.set("limit", String(options.limit));
+    }
+
+    if (options.cursor) {
+      params.set("cursor", options.cursor);
+    }
+
+    const result = await this.req(`/v1/events?${params.toString()}`);
+
+    if (!result.ok) {
+      throw new Error(
+        getErrorMessage(result.error, "Unknown error listing events"),
+      );
+    }
+
+    const res = result.value;
+
+    if (!res.ok) {
+      throw new Error(
+        `Listing events failed: ${res.status} ${res.statusText} - ${await res.text()}`,
+      );
+    }
+
+    const body = (await res.json()) as {
+      data?: {
+        id?: string;
+        internal_id: string;
+        name: string;
+        data: unknown;
+        ts?: number;
+      }[];
+    };
+
+    return (body.data ?? []).map((event) => {
+      return {
+        id: event.id,
+        internalId: event.internal_id,
+        name: event.name,
+        data: event.data,
+        ts: event.ts,
+      };
+    });
+  }
+
+  /**
+   * Runs an Insights SQL query. Rows come back as lists of values in the order
+   * of `columns`.
+   * @param query The Insights query.
+   */
+  async queryInsights(
+    query: string,
+  ): Promise<{ columns: string[]; rows: unknown[][] }> {
+    const result = await this.req("/v2/insights/query", {
+      method: "POST",
+      body: JSON.stringify({ query }),
+    });
+
+    if (!result.ok) {
+      throw new Error(
+        getErrorMessage(result.error, "Unknown error querying Insights"),
+      );
+    }
+
+    const res = result.value;
+    if (!res.ok) {
+      throw new Error(
+        `Insights query failed: ${res.status} ${res.statusText} - ${await res.text()}`,
+      );
+    }
+
+    const body = (await res.json()) as {
+      data?: {
+        columns?: { name: string }[];
+        rows?: { values: unknown[] }[];
+      };
+    };
+
+    return {
+      columns: (body.data?.columns ?? []).map((column) => {
+        return column.name;
+      }),
+      rows: (body.data?.rows ?? []).map((row) => {
+        return row.values;
+      }),
+    };
   }
 
   async sendSignal(
@@ -419,6 +608,35 @@ export class InngestApi {
           getErrorMessage(error, "Unknown error getting subscription token"),
         );
       });
+  }
+
+  /**
+   * Cancels a run: `DELETE /v1/runs/{runId}`. A run that is gone answers 404,
+   * which is the error returned here, so the caller decides whether that
+   * matters. A request that never got an answer has status 0.
+   * @param runId The run to cancel.
+   */
+  async cancelRun(runId: string): Promise<Result<void, ErrorResponse>> {
+    const result = await this.req(`/v1/runs/${encodeURIComponent(runId)}`, {
+      method: "DELETE",
+    });
+
+    if (!result.ok) {
+      return err({
+        error: getErrorMessage(result.error, "Unknown error cancelling run"),
+        status: 0,
+      });
+    }
+
+    const res = result.value;
+    if (res.ok) {
+      return ok<void>(undefined);
+    }
+
+    return err({
+      error: `Failed to cancel run: ${res.status} ${res.statusText} - ${await res.text()}`,
+      status: res.status,
+    });
   }
 
   async updateMetadata(

@@ -302,10 +302,20 @@ class InngestExecutionEngine
     this.loopRun = this.createLoopRun();
     this.fnArg = this.createFnArg();
 
-    // Setup middleware
+    // Setup middleware. A function's own middleware applies wherever the
+    // function executes: the comm handler appends it to the instances it
+    // builds, and an execution created any other way (a test, an internal
+    // call) builds it here, or a function whose body needs what its middleware
+    // adds would run without it. Listed once, however many levels name it.
+    const mwClasses = [
+      ...(this.options.client.middleware || []),
+      ...((this.options.fn.opts.middleware ?? []) as Middleware.Class[]),
+    ].filter((Cls, at, all) => {
+      return all.indexOf(Cls) === at;
+    });
     const mwInstances =
       this.options.middlewareInstances ??
-      (this.options.client.middleware || []).map((Cls) => {
+      mwClasses.map((Cls) => {
         return new Cls({ client: this.options.client });
       });
     this.middlewareManager = new MiddlewareManager(
@@ -346,6 +356,7 @@ class InngestExecutionEngine
             execution: {
               ctx: this.fnArg,
               instance: this,
+              functionId: this.options.fn.id(),
               executorCapabilities: this.options.executorCapabilities,
               inbox: {
                 read: (inbox: string, taken: number, wait: string) => {
@@ -2353,6 +2364,19 @@ class InngestExecutionEngine
       fnId: fn.id(this.options.client.id),
       initialState: fn.initialState,
       request: this.options.loop,
+      runId: this.options.runId,
+      fetchInbox: async (runId, inboxId) => {
+        const res = await this.options.client["inngestApi"].getLoopInbox(
+          runId,
+          inboxId,
+        );
+        if (!res.ok) {
+          throw new Error(
+            `failed to read loop inbox "${inboxId}": ${res.error?.error}`,
+          );
+        }
+        return res.value;
+      },
       isInStep: () => Boolean(this.state.executingStep),
     });
   }
@@ -2457,6 +2481,13 @@ class InngestExecutionEngine
       group: createGroupTools({ experimentStepRun }),
       defer,
     } as unknown as Context.Any;
+
+    fnArg.event = addEventIs(fnArg.event);
+    if (fnArg.events) {
+      fnArg.events = fnArg.events.map((event) => {
+        return addEventIs(event);
+      }) as typeof fnArg.events;
+    }
 
     if (this.loopRun) {
       Object.assign(fnArg, {
