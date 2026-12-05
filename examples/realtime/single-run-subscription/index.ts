@@ -4,7 +4,7 @@ import { Inngest } from "inngest";
 import { serve } from "inngest/node";
 import { uploads } from "./channels.js";
 
-const inngest = new Inngest({ id: "realtime-v2-example" });
+const inngest = new Inngest({ id: "realtime-v2-example", isDev: true });
 
 //
 // Function that processes an upload and publishes status updates
