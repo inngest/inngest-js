@@ -2021,8 +2021,8 @@ export interface StepOptions {
    * The parallel execution mode for this step. Used with optimized parallelism
    * to control how steps behave in parallel execution contexts.
    *
-   * - `"race"`: Indicates this step is part of a `Promise.race()` group. When
-   *   one step in the race completes, the executor can cancel remaining steps.
+   * In `"race"` mode, the executor resumes the function as soon as one step
+   * in the race settles. The other steps remain active.
    *
    * Can be set directly on step options or automatically via
    * `group.parallel()`.
