@@ -29,6 +29,7 @@ export class SameThreadStrategy extends BaseStrategy {
         appIds: Object.keys(config.requestHandlers),
         connectionData: config.connectionData,
         envName: config.envName,
+        fetch: config.fetch,
         hashedFallbackKey: config.hashedFallbackKey,
         hashedSigningKey: config.hashedSigningKey,
         instanceId: config.options.instanceId,
@@ -81,6 +82,7 @@ export class SameThreadStrategy extends BaseStrategy {
 
     this.messageBuffer = new MessageBuffer({
       envName: config.envName,
+      fetch: config.fetch,
       getApiBaseUrl: () => this.core.getApiBaseUrl(),
       logger: this.internalLogger,
     });
