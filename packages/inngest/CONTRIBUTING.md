@@ -90,7 +90,7 @@ We can create new examples using the following formula:
    - `<generic-use-case>-<concrete-implementation>` - e.g. `email-drip-campaign`
    - `<pattern>-<concrete-use-case>` - e.g. `fan-out-weekly-digest`, `parallel-<xyz>`
 2. If it's a runnable example, run the example using `pnpm dev:example` and confirm it works
-3. Ensure the `inngest` version in `package.json` is set to the latest major version, e.g. `^3.0.0`
+3. Set the `inngest` dependency in the example's `package.json` to the same major version as the [SDK package](./package.json).
 4. Remove all lock files, e.g. `package-lock.json`
 5. Adapt a `README.md` from an existing example, which should include:
    - Title
