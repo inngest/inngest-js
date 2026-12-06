@@ -11,7 +11,6 @@ import { ensureUnsharedArrayBuffer } from "./buffer.ts";
 import { connect } from "./index.ts";
 import {
   createMockStartResponse,
-  driveHandshake,
   MockWebSocket,
   setupCoreMocks,
   teardownCoreMocks,
@@ -62,7 +61,14 @@ const connectAndReady = async ({ client, fn }: ReturnType<typeof setup>) => {
 
   await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
   const ws = MockWebSocket.instances[0]!;
-  await driveHandshake(ws);
+  ws.simulateOpen();
+  ws.sendGatewayHello();
+  await vi.waitFor(() =>
+    expect(
+      ws.getSentMessagesOfType(GatewayMessageType.WORKER_CONNECT),
+    ).toHaveLength(1),
+  );
+  ws.sendConnectionReady();
 
   return { conn: await connPromise, ws };
 };
