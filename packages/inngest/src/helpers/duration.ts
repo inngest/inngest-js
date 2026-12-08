@@ -12,7 +12,7 @@ export type DurationInput = number | string | DurationLike;
  * Parse an `ms` string, or a compound string like `"1h30m"` or `"1h 30m"`
  * (the sum of its parts), to milliseconds.
  */
-const parseString = (input: string): number | undefined => {
+export const parseDurationString = (input: string): number | undefined => {
   // Split between a unit and the next number, so each part is an `ms` string.
   const parts = input.trim().split(/(?<=[a-z])\s*(?=\d)/i);
 
@@ -27,14 +27,18 @@ const parseString = (input: string): number | undefined => {
     // `ms` throws on an empty string.
     const value = part ? ms(part as StringValue) : undefined;
 
-    if (typeof value !== "number") {
+    if (
+      typeof value !== "number" ||
+      !Number.isFinite(value) ||
+      (parts.length > 1 && value < 0)
+    ) {
       return undefined;
     }
 
     total += value;
   }
 
-  return total;
+  return Number.isFinite(total) ? total : undefined;
 };
 
 /**
@@ -56,7 +60,7 @@ export const durationToMs = (
   if (typeof duration === "number") {
     milliseconds = duration;
   } else if (typeof duration === "string") {
-    milliseconds = parseString(duration);
+    milliseconds = parseDurationString(duration);
   } else if (isTemporalDuration(duration)) {
     if (duration.years || duration.months || duration.weeks) {
       throw new Error(
