@@ -1510,3 +1510,189 @@ describe("addMetadata", () => {
     ]);
   });
 });
+
+describe("memoized step wrapStep settlement", () => {
+  const mockEvent = { name: "test/event", data: {} };
+
+  const runMemoizedStep = ({
+    middleware,
+    stepState,
+    stepCompletionOrder,
+    handler,
+  }: {
+    middleware: Middleware.Class[];
+    stepState: Record<string, { id: string; data?: unknown; error?: unknown }>;
+    stepCompletionOrder: string[];
+    handler: (ctx: Context.Any & { step: GenericStepTools }) => unknown;
+  }) => {
+    const client = createClient({ id: "test", middleware });
+    const fn = new InngestFunction(
+      client,
+      { id: "test-fn", triggers: [{ event: "test/event" }] },
+      handler as unknown as Parameters<typeof client.createFunction>[1],
+    );
+
+    const execution = fn["createExecution"]({
+      partialOptions: {
+        client,
+        data: fromPartial({ event: mockEvent }),
+        runId: "test-run-id",
+        stepState,
+        stepCompletionOrder,
+        reqArgs: [],
+        headers: {},
+        stepMode: StepMode.Async,
+      },
+    });
+
+    return execution.start();
+  };
+
+  test("rejects the run without unhandledRejection when wrapStep rejects on memoized data", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+      class RejectOnRead extends Middleware.BaseMiddleware {
+        readonly id = "reject-on-read";
+        override async wrapStep({ next }: Middleware.WrapStepArgs) {
+          await next();
+          throw new Error("could not decrypt memoized step");
+        }
+      }
+
+      const hashedId = _internals.hashId("first");
+      const result = await runMemoizedStep({
+        middleware: [RejectOnRead],
+        stepState: {
+          [hashedId]: { id: hashedId, data: { ciphertext: "abc" } },
+        },
+        stepCompletionOrder: [hashedId],
+        handler: async ({ step }) => {
+          const first = await step.run("first", () => ({ value: 1 }));
+          return first;
+        },
+      });
+
+      expect(result.type).toBe("function-rejected");
+      const rejected = result as ExecutionResults["function-rejected"];
+      expect(rejected.error).toMatchObject({
+        name: "Error",
+        message: "could not decrypt memoized step",
+      });
+      expect(rejected.retriable).toBe(true);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  }, 2000);
+
+  test("allows the function to catch a wrapStep rejection on memoized data", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+      class RejectOnRead extends Middleware.BaseMiddleware {
+        readonly id = "reject-on-read";
+        override async wrapStep({ next }: Middleware.WrapStepArgs) {
+          await next();
+          throw new Error("corrupt memoized payload");
+        }
+      }
+
+      const hashedId = _internals.hashId("first");
+      const result = await runMemoizedStep({
+        middleware: [RejectOnRead],
+        stepState: {
+          [hashedId]: { id: hashedId, data: { value: 1 } },
+        },
+        stepCompletionOrder: [hashedId],
+        handler: async ({ step }) => {
+          try {
+            return await step.run("first", () => ({ value: 1 }));
+          } catch (err) {
+            return { caught: (err as Error).message };
+          }
+        },
+      });
+
+      expect(result.type).toBe("function-resolved");
+      expect((result as ExecutionResults["function-resolved"]).data).toEqual({
+        caught: "corrupt memoized payload",
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  }, 2000);
+
+  test("resolves the step when wrapStep recovers from a memoized error", async () => {
+    class RecoverOnError extends Middleware.BaseMiddleware {
+      readonly id = "recover-on-error";
+      override async wrapStep({ next }: Middleware.WrapStepArgs) {
+        try {
+          return await next();
+        } catch {
+          return { recovered: true };
+        }
+      }
+    }
+
+    const hashedId = _internals.hashId("failing-step");
+    const result = await runMemoizedStep({
+      middleware: [RecoverOnError],
+      stepState: {
+        [hashedId]: {
+          id: hashedId,
+          error: { name: "Error", message: "boom" },
+        },
+      },
+      stepCompletionOrder: [hashedId],
+      handler: async ({ step }) => {
+        return await step.run("failing-step", () => ({ recovered: false }));
+      },
+    });
+
+    expect(result.type).toBe("function-resolved");
+    expect((result as ExecutionResults["function-resolved"]).data).toEqual({
+      recovered: true,
+    });
+  }, 2000);
+
+  test("preserves non-retriable StepError when wrapStep passes through a memoized error", async () => {
+    class PassThrough extends Middleware.BaseMiddleware {
+      readonly id = "pass-through";
+      override async wrapStep({ next }: Middleware.WrapStepArgs) {
+        return await next();
+      }
+    }
+
+    const hashedId = _internals.hashId("failing-step");
+    const result = await runMemoizedStep({
+      middleware: [PassThrough],
+      stepState: {
+        [hashedId]: {
+          id: hashedId,
+          error: { name: "Error", message: "boom" },
+        },
+      },
+      stepCompletionOrder: [hashedId],
+      handler: async ({ step }) => {
+        return await step.run("failing-step", () => "ok");
+      },
+    });
+
+    expect(result.type).toBe("function-rejected");
+    const rejected = result as ExecutionResults["function-rejected"];
+    expect(rejected.retriable).toBe(false);
+    expect((rejected.error as Error).message).toBe("boom");
+  }, 2000);
+});
