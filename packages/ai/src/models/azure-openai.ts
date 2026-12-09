@@ -32,10 +32,14 @@ export const azureOpenai: AiAdapter.ModelCreator<
     defaultParameters: options.defaultParameters,
   });
 
-  // Construct Azure-specific URL with deployment and API version
+  // Treat the endpoint path as a directory when appending the deployment route.
+  const endpoint = new URL(options.endpoint);
+  if (!endpoint.pathname.endsWith("/")) {
+    endpoint.pathname += "/";
+  }
   const url = new URL(
     `openai/deployments/${options.deployment}/chat/completions`,
-    options.endpoint,
+    endpoint,
   );
   url.searchParams.set("api-version", options.apiVersion);
 
