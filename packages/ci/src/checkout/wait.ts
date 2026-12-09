@@ -24,7 +24,7 @@ export const httpWaitScript = (
   timeoutMs: number,
 ): string => {
   return waitScript(
-    `[ "$(curl -s -o /dev/null -w '%{http_code}' ${shellEscape(url)})" = "${expected}" ]`,
+    `status=$(curl --max-time "$remaining" -s -o /dev/null -w '%{http_code}' ${shellEscape(url)}) && [ "$status" = "${expected}" ]`,
     timeoutMs,
   );
 };
@@ -32,8 +32,9 @@ export const httpWaitScript = (
 const waitScript = (check: string, timeoutMs: number): string => {
   return [
     `deadline=$(( $(date +%s) + ${Math.ceil(timeoutMs / 1000)} ))`,
-    "while [ $(date +%s) -lt $deadline ]; do",
+    "while remaining=$(( deadline - $(date +%s) )); [ $remaining -gt 0 ]; do",
     `  if ${check}; then exit 0; fi`,
+    "  if [ $(date +%s) -ge $deadline ]; then break; fi",
     "  sleep 1",
     "done",
     "exit 1",

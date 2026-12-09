@@ -29,6 +29,10 @@ describe("httpWaitScript", () => {
 
     server = createServer((req, res) => {
       seen.push(req.url ?? "");
+      if (req.url === "/slow-health") {
+        setTimeout(() => res.end("ok"), 2200).unref();
+        return;
+      }
       res.end("ok");
     });
 
@@ -51,6 +55,16 @@ describe("httpWaitScript", () => {
   const run = async (url: string) => {
     await exec("/bin/sh", ["-c", httpWaitScript(url, 200, 5000)]);
   };
+
+  test("a late successful health response cannot bypass the deadline", async () => {
+    const url = `http://127.0.0.1:${port}/slow-health`;
+    await expect(
+      exec("/bin/sh", ["-c", httpWaitScript(url, 200, 1000)], {
+        timeout: 4000,
+      }),
+    ).rejects.toMatchObject({ code: 1 });
+    expect(seen).toEqual(["/slow-health"]);
+  });
 
   test("a query string is requested whole", async () => {
     await run(`http://127.0.0.1:${port}/health?a=1&b=2`);
