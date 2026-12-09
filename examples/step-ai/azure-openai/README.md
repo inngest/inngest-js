@@ -26,10 +26,16 @@ npm run dev
 
 ## Testing
 
-You can test the function by either invoking it from the Inngest dev server or by sending a POST request to trigger the event:
+With the app running, start the Inngest Dev Server in another terminal and point it to the app's function endpoint:
 
 ```bash
-curl -X POST http://localhost:3000/api/inngest \
+npx inngest-cli@latest dev -u http://localhost:3000/api/inngest
+```
+
+Send the trigger event from the Dev Server UI at http://localhost:8288, or POST it to the Dev Server's event endpoint. The `key` path segment is a placeholder for local development.
+
+```bash
+curl -X POST http://localhost:8288/e/key \
   -H "Content-Type: application/json" \
   -d '{
     "name": "azure-test-function/event",

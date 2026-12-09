@@ -63,6 +63,6 @@ app.listen(3000, () => {
   console.log("Server is running on port 3000");
   console.log("Azure OpenAI example ready!");
   console.log(
-    'Test with: curl -X POST http://localhost:3000/api/inngest -H \'Content-Type: application/json\' -d \'{"name": "azure-test-function/event", "data": {}}\''
+    'After starting the Inngest Dev Server, test with: curl -X POST http://localhost:8288/e/key -H \'Content-Type: application/json\' -d \'{"name": "azure-test-function/event", "data": {}}\'',
   );
 });
