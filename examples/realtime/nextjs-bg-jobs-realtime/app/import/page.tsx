@@ -32,9 +32,7 @@ export default function ImportPage() {
         body: JSON.stringify({ contacts }),
       });
       if (res.ok) {
-        setStatus(
-          "Contacts import started! You will receive an email when the import is complete."
-        );
+        setStatus("Contact import queued.");
       } else {
         setStatus("Import failed: " + (await res.text()));
       }
