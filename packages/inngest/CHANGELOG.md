@@ -1,5 +1,19 @@
 # inngest
 
+## 4.28.0
+
+### Minor Changes
+
+- [#1884](https://github.com/inngest/inngest-js/pull/1884) [`0e2a0c9a`](https://github.com/inngest/inngest-js/commit/0e2a0c9a025359776cb2f7e380416147a5b04c50) Thanks [@tonyhb](https://github.com/tonyhb)! - Add experimental `createLoop` and `createFSM` to `inngest/experimental`. A loop is a function with one state record per key. Each input for a key is one run, and the handler changes `state` in place. A run can ask for a later run with `loop.wake()`, end the instance with `loop.end()`, and a loop can subscribe to events with `loop.subscribe()`. The SDK now sends the `loop` capability at sync.
+
+### Patch Changes
+
+- [#1930](https://github.com/inngest/inngest-js/pull/1930) [`d9d73527`](https://github.com/inngest/inngest-js/commit/d9d73527246e2cfe86dbf97678664a5fbc3881ad) Thanks [@rhino1998](https://github.com/rhino1998)! - Preserve a configured step `id` when chaining options calls on `sandbox.# inngest unless overridden.
+
+- [#1929](https://github.com/inngest/inngest-js/pull/1929) [`177e93fd`](https://github.com/inngest/inngest-js/commit/177e93fd38b1b1549f6460cdbc5b83f7128e4f1d) Thanks [@rhino1998](https://github.com/rhino1998)! - Preserve `code` on `StepError` (including nested `cause` errors) when a step fails.
+
+- [#1931](https://github.com/inngest/inngest-js/pull/1931) [`ef8a82a9`](https://github.com/inngest/inngest-js/commit/ef8a82a9b52d108058e1036600226558572541eb) Thanks [@rhino1998](https://github.com/rhino1998)! - Support compound duration strings (like `"1h30m"` and `"1h 30m"`) in `timeStr` (`step.sleep`, `step.waitForEvent`, etc.) and throw on unparseable duration strings instead of silently returning `""`.
+
 ## 4.27.0
 
 ### Minor Changes
