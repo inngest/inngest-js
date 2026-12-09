@@ -80,6 +80,11 @@ const isNext12ApiResponse = (val: unknown): val is NextApiResponse => {
  *
  * Supports Next.js 12+, both serverless and edge.
  *
+ * If Next.js uses a `basePath`, set `servePath` (or `INNGEST_SERVE_PATH`) to
+ * the full path, such as `/example/api/inngest`. Use that same path when
+ * syncing the app with Inngest, so registration keeps the prefix even when
+ * Next.js passes a URL with the prefix removed.
+ *
  * @example Next.js <=12 or the pages router can export the handler directly
  * ```ts
  * export default serve({ client: inngest, functions: [fn1, fn2] });
