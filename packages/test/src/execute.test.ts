@@ -84,3 +84,23 @@ it("should pass custom event data to the function", async () => {
   expect(output.result).toBe("hi");
   expect(receivedEvent.data.greeting).toBe("hi");
 });
+
+it("should use an inline mock without changing the original cache", async () => {
+  const inngest = new Inngest({ id: "test-app" });
+  const fn = inngest.createFunction(
+    { id: "test-fn", triggers: [{ event: "test/event" }] },
+    ({ step }) => step.run("step-a", () => "unmocked"),
+  );
+  const t = new InngestTestEngine({
+    function: fn,
+    steps: [{ id: "step-a", handler: () => "original" }],
+  });
+
+  expect((await t.execute()).result).toBe("original");
+
+  const output = await t.execute({
+    steps: [{ id: "step-a", handler: () => "overridden" }],
+  });
+  expect(output.result).toBe("overridden");
+  expect((await t.execute()).result).toBe("original");
+});
