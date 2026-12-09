@@ -71,6 +71,11 @@ export interface ConnectionCoreConfig extends BaseConnectionConfig {
   maxWorkerConcurrency?: number;
   gatewayUrl?: string;
   appIds: string[];
+
+  /**
+   * The `fetch` for the start request. Defaults to the global `fetch`.
+   */
+  fetch?: typeof fetch;
 }
 
 /**

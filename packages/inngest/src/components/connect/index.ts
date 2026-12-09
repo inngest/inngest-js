@@ -174,6 +174,7 @@ class WebSocketWorkerConnection implements WorkerConnection {
         options: this.options,
         apiBaseUrl: this.inngest.apiBaseUrl,
         mode: this.inngest["mode"],
+        fetch: this.inngest.fetch,
       },
       this.options,
     );
