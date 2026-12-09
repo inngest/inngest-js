@@ -1285,6 +1285,110 @@ describe("step IDs", () => {
     expect(result).toMatchObject({ type: "function-resolved" });
     expect(new Set(hashed).size).toBe(hashed.length);
   });
+
+  test("chaining options preserves a configured id, and an explicit id overrides it", async () => {
+    const { client, execs } = createFakeClient();
+    const fn = groupFunction(client, async (sandbox) => {
+      const migrate$ = sandbox.$({ id: "run-migrations", cwd: "/app" });
+
+      await migrate$({ timeout: 10_000 })`npx prisma migrate deploy`;
+      await migrate$({ id: undefined, env: { A: "1" } })`echo one`;
+      await migrate$({ id: "override-step" })`echo two`;
+      await migrate$`echo three`;
+    });
+
+    const { ran, hashed } = await runAll(fn);
+
+    expect(ran).toEqual([
+      "box",
+      "run-migrations",
+      "run-migrations",
+      "override-step",
+      "run-migrations",
+      "box:destroy",
+    ]);
+    expect(new Set(hashed).size).toBe(hashed.length);
+    expect(
+      execs.map((exec) => {
+        return exec.body;
+      }),
+    ).toMatchObject([
+      {
+        command: ["npx", "prisma", "migrate", "deploy"],
+        cwd: "/app",
+        timeout: "10000ms",
+      },
+      {
+        command: ["echo", "one"],
+        cwd: "/app",
+        environment: { A: "1" },
+      },
+      {
+        command: ["echo", "two"],
+        cwd: "/app",
+      },
+      {
+        command: ["echo", "three"],
+        cwd: "/app",
+      },
+    ]);
+  });
+
+  test("multi-level chaining preserves id across argv and $.sh, and defaults to commandId when unset", async () => {
+    const { client, execs } = createFakeClient();
+    const fn = groupFunction(client, async (sandbox) => {
+      const named$ = sandbox.$({ id: "deploy", cwd: "/app", env: { A: "1" } })({
+        timeout: "10s",
+        env: { B: "2" },
+      })({ exitCodes: [0, 1] });
+      const unnamed$ = sandbox.$({ cwd: "/app" })({ timeout: "10s" });
+
+      await named$`echo argv`;
+      await named$.sh`echo shell | cat`;
+      await unnamed$`echo default`;
+      await unnamed$.sh`echo default-sh | cat`;
+    });
+
+    const { ran, hashed } = await runAll(fn);
+
+    expect(ran).toEqual([
+      "box",
+      "deploy",
+      "deploy",
+      "echo default",
+      "echo default-sh | cat",
+      "box:destroy",
+    ]);
+    expect(new Set(hashed).size).toBe(hashed.length);
+    expect(
+      execs.map((exec) => {
+        return exec.body;
+      }),
+    ).toMatchObject([
+      {
+        command: ["echo", "argv"],
+        cwd: "/app",
+        environment: { A: "1", B: "2" },
+        timeout: "10000ms",
+      },
+      {
+        command: ["/bin/sh", "-c", "echo shell | cat"],
+        cwd: "/app",
+        environment: { A: "1", B: "2" },
+        timeout: "10000ms",
+      },
+      {
+        command: ["echo", "default"],
+        cwd: "/app",
+        timeout: "10000ms",
+      },
+      {
+        command: ["/bin/sh", "-c", "echo default-sh | cat"],
+        cwd: "/app",
+        timeout: "10000ms",
+      },
+    ]);
+  });
 });
 
 describe("every handle has $", () => {
