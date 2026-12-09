@@ -635,7 +635,7 @@ export class InngestTestEngine {
           debug: () => {},
         }),
         requestedRunStep: options.targetStepId,
-        transformCtx: this.options.transformCtx ?? mockCtx,
+        transformCtx: options.transformCtx ?? mockCtx,
       },
     });
 
