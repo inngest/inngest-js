@@ -48,18 +48,21 @@ const baseJsonErrorSchema = z.object({
   error: z.string().trim().optional(),
   message: z.string().trim().optional(),
   stack: z.string().trim().optional(),
+  code: z.unknown().optional(),
 });
 
 const maybeJsonErrorSchema: z.ZodType<{
   name: string;
   message: string;
   stack?: string;
+  code?: unknown;
   cause?: unknown;
 }> = z.lazy(() =>
   z.object({
     name: z.string().trim(),
     message: z.string().trim(),
     stack: z.string().trim().optional(),
+    code: z.unknown().optional(),
     cause: z.union([maybeJsonErrorSchema, z.unknown()]).optional(),
   }),
 );

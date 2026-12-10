@@ -1,8 +1,8 @@
 import hashjs from "hash.js";
 import { default as safeStringify } from "json-stringify-safe";
-import ms from "ms";
 import { Temporal } from "temporal-polyfill";
 import type { Logger } from "../middleware/logger.ts";
+import { parseDurationString } from "./duration.ts";
 import { warnOnce } from "./log.ts";
 import {
   type DurationLike,
@@ -88,8 +88,12 @@ const periods = [
 ] as const;
 
 /**
- * Convert a given `Date`, `number`, or `ms`-compatible `string` to a
- * Inngest sleep-compatible time string (e.g. `"1d"` or `"2h30m10s"`).
+ * Convert a given `Date`, `number`, `Temporal` value, or duration `string`
+ * (`ms`-compatible or compound such as `"1h30m"` / `"1h 30m"`) to an Inngest
+ * sleep-compatible time string (e.g. `"1d"` or `"2h30m10s"`).
+ *
+ * Throws an `Error` if a string cannot be parsed or a numeric value is not
+ * finite.
  */
 export const timeStr = (
   /**
@@ -130,9 +134,21 @@ export const timeStr = (
       relativeTo: Temporal.Now.plainDateTimeISO("UTC").toString(),
     });
   } else if (typeof input === "string") {
-    milliseconds = ms(input as `${number}`);
+    const parsed = parseDurationString(input);
+    if (parsed === undefined) {
+      throw new Error(
+        `Invalid time string ${JSON.stringify(input)}. Expected a duration like "30s", "1h30m", or "2 days".`,
+      );
+    }
+    milliseconds = parsed;
   } else {
     milliseconds = input as number;
+  }
+
+  if (typeof milliseconds !== "number" || !Number.isFinite(milliseconds)) {
+    throw new Error(
+      `Invalid time value: ${String(input)}. Expected a finite number of milliseconds, a duration string, a Date, or a Temporal value.`,
+    );
   }
 
   // Purely sub-second durations round up to 1s: the round-trip latency of a

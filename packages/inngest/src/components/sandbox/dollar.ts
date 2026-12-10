@@ -46,6 +46,11 @@ export type DollarValue =
  */
 export interface DollarOptions {
   /**
+   * Names the step in place of one made from the command; the SDK numbers
+   * repeats.
+   */
+  id?: string;
+  /**
    * How long the command may run. Defaults to five minutes, the most that one
    * step can wait. A captured command keeps a 2 MiB output tail. A longer
    * timeout runs it as a process that steps follow, shown as one row, and
@@ -136,7 +141,6 @@ export interface DollarPromise extends Promise<SandboxCommandResult> {
 export interface SandboxDollar {
   (strings: TemplateStringsArray, ...values: DollarValue[]): DollarPromise;
   (options: DollarOptions): SandboxDollar;
-  (options: DollarOptions & { id: string }): DollarTag & { sh: DollarTag };
   sh: DollarTag;
 }
 
@@ -387,26 +391,30 @@ const mergeOptions = (
 /**
  * Build the `$` of a sandbox, which runs its commands with `run`
  * (`sandbox.commands.run`), one step each. `id` names the step of every
- * command it runs; only a call's own options give one.
+ * command it runs, and is preserved across chained options calls unless a
+ * later call overrides it.
  */
 export const createDollar = (
   run: DurableSandbox["commands"]["run"],
   defaults: DollarOptions = {},
   id?: string,
 ): SandboxDollar => {
+  const resolvedDefaults = id !== undefined ? { ...defaults, id } : defaults;
+
   const start = (command: SandboxCommand, text: string): DollarPromise => {
     const {
+      id: stepId,
       env,
       cwd,
       timeout = maxSandboxProcessTimeoutMs,
       exitCodes = [0],
       shims,
       toolOptions,
-    } = defaults;
+    } = resolvedDefaults;
 
     // Planned now, not when awaited, so `Promise.all` of several commands
     // plans them in the order they were written.
-    const result = run(id ?? commandId(text), command, {
+    const result = run(stepId ?? commandId(text), command, {
       ...(env && { environment: env }),
       ...(cwd !== undefined && { cwd }),
       timeout,
@@ -421,15 +429,13 @@ export const createDollar = (
   };
 
   const dollar = ((
-    first: TemplateStringsArray | (DollarOptions & { id?: string }),
+    first: TemplateStringsArray | DollarOptions,
     ...values: DollarValue[]
   ) => {
     if (!isTemplate(first)) {
       validateDollarOptions(first);
 
-      const { id: callId, ...options } = first;
-
-      return createDollar(run, mergeOptions(defaults, options), callId);
+      return createDollar(run, mergeOptions(resolvedDefaults, first));
     }
 
     const argv = buildArgv(first, values);

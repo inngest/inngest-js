@@ -29,6 +29,8 @@ describe("durationToMs", () => {
     "soon",
     "",
     "-5m",
+    "-1h30m",
+    "-1h2h",
     "1h garbage",
     "1h30",
     0,

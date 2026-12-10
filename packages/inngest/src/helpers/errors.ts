@@ -83,6 +83,8 @@ export interface SerializedError {
   readonly name: string;
   readonly message: string;
   readonly stack: string;
+  readonly code?: unknown;
+  readonly cause?: unknown;
   readonly [SERIALIZED_KEY]: typeof SERIALIZED_VALUE;
 }
 
