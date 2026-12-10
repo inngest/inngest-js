@@ -14,6 +14,7 @@ runtimes, and libraries:
 ## Table of contents
 
 - [Installation](#installation)
+- [Capturing outgoing events](#capturing-outgoing-events)
 - [Running tests](#running-tests)
   - [Running an entire function](#running-tests)
   - [Running an individual step](#running-an-individual-step)
@@ -35,6 +36,44 @@ This package requires `inngest@>=3.22.12`.
 ```
 npm install -D @inngest/test
 ```
+
+## Capturing outgoing events
+
+Use `createEventCapture()` to inspect the events your application sends. Pass
+its `fetch` to the Inngest client your application uses in the test process.
+Sending events through this client returns test event IDs and queues no
+functions for execution.
+
+```ts
+import { createEventCapture } from "@inngest/test";
+import { Inngest } from "inngest";
+
+const capture = createEventCapture();
+const inngest = new Inngest({
+  id: "my-app",
+  eventKey: "test",
+  fetch: capture.fetch,
+});
+
+// Use this client in the app code under test.
+await inngest.send({
+  name: "app/form.submitted",
+  data: { formId: "form-123" },
+});
+
+expect(capture.getEvents()).toEqual([
+  expect.objectContaining({
+    name: "app/form.submitted",
+    data: { formId: "form-123" },
+  }),
+]);
+
+capture.clear();
+```
+
+`getEvents()` returns a snapshot in capture order. Create a new capture per
+test or use `clear()` between tests. The capture lives in the process that
+uses the injected client and accepts only Inngest event-send requests.
 
 ## Running tests
 
