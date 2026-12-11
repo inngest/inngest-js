@@ -20,13 +20,10 @@
  * @module
  */
 
-import type { VercelRequest, VercelResponse } from "@vercel/node";
-import type { Request, Response } from "express";
 import {
   InngestCommHandler,
   type ServeHandlerOptions,
 } from "./components/InngestCommHandler.ts";
-import type { Either } from "./helpers/types.ts";
 import type { SupportedFrameworkName } from "./types.ts";
 
 /**
@@ -36,12 +33,54 @@ import type { SupportedFrameworkName } from "./types.ts";
 export const frameworkName: SupportedFrameworkName = "express";
 
 /**
+ * Minimal request shape accepted by the Express/Vercel serve handler.
+ *
+ * Structurally compatible with both Express's `Request` and `@vercel/node`'s
+ * `VercelRequest` without requiring consumers to install `@vercel/node`.
+ *
+ * @public
+ */
+export interface ExpressRequest {
+  body?: unknown;
+  headers: Record<string, string | string[] | undefined>;
+  method?: string | undefined;
+  protocol?: string | undefined;
+  originalUrl?: string | undefined;
+  url?: string | undefined;
+  query?: Record<string, unknown> | undefined;
+}
+
+/**
+ * Minimal response shape accepted by the Express/Vercel serve handler.
+ *
+ * Structurally compatible with both Express's `Response` and `@vercel/node`'s
+ * `VercelResponse` without requiring consumers to install `@vercel/node`.
+ *
+ * @public
+ */
+export interface ExpressResponse {
+  setHeader(name: string, value: string): unknown;
+  status(statusCode: number): {
+    send(body: string): unknown;
+  };
+  write(chunk: Uint8Array): unknown;
+  end(): unknown;
+  destroy(error?: Error): unknown;
+}
+
+/**
+ * The request handler returned by `inngest/express`'s `serve()`.
+ *
+ * @public
+ */
+export type RequestHandler = (
+  req: ExpressRequest,
+  res: ExpressResponse,
+) => Promise<void>;
+
+/**
  * Serve and register any declared functions with Inngest, making them available
  * to be triggered by events.
- *
- * The return type is currently `any` to ensure there's no required type matches
- * between the `express` and `vercel` packages. This may change in the future to
- * appropriately infer.
  *
  * @example
  * ```ts
@@ -61,15 +100,11 @@ export const frameworkName: SupportedFrameworkName = "express";
  * @public
  */
 // Has explicit return type to avoid JSR-defined "slow types"
-// biome-ignore lint/suspicious/noExplicitAny: intentional
-export const serve = (options: ServeHandlerOptions): any => {
+export const serve = (options: ServeHandlerOptions): RequestHandler => {
   const handler = new InngestCommHandler({
     frameworkName,
     ...options,
-    handler: (
-      req: Either<VercelRequest, Request>,
-      res: Either<Response, VercelResponse>,
-    ) => {
+    handler: (req: ExpressRequest, res: ExpressResponse) => {
       return {
         body: () => req.body,
         headers: (key) => {
@@ -93,15 +128,16 @@ export const serve = (options: ServeHandlerOptions): any => {
           return url;
         },
         queryString: (key) => {
-          const qs = req.query[key];
-          return Array.isArray(qs) ? qs[0] : qs;
+          const qs = req.query?.[key];
+          const val = Array.isArray(qs) ? qs[0] : qs;
+          return typeof val === "string" ? val : undefined;
         },
         transformResponse: ({ body, headers, status }) => {
           for (const [name, value] of Object.entries(headers)) {
             res.setHeader(name, value);
           }
 
-          return res.status(status).send(body);
+          res.status(status).send(body);
         },
 
         /**
