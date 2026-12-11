@@ -35,7 +35,7 @@ const subscribe = (step: {
 }) => {
   return step.subscribe("inbox", "msg") as {
     next: (o?: { timeout: string }) => Promise<unknown>;
-    nextBatch: (o?: { max: number }) => Promise<unknown>;
+    take: (o?: { max: number }) => Promise<unknown>;
     close: () => Promise<unknown>;
   };
 };
@@ -62,7 +62,7 @@ describe("ops of an inbox", () => {
 
   test("a batch read carries max and whether the SDK holds unread messages", async () => {
     const result = await run((inbox) => {
-      return inbox.nextBatch({ max: 3 });
+      return inbox.take({ max: 3 });
     });
 
     expect(result).toMatchObject({
@@ -116,16 +116,16 @@ describe("ops of an inbox", () => {
     });
   });
 
-  test("a batch read and a drain are named for what the user wrote", async () => {
+  test("a batch read is named take", async () => {
     const batch = await run((inbox) => {
-      return inbox.nextBatch();
+      return inbox.take();
     });
 
     expect(batch).toMatchObject({
       steps: [
         {
           opts: {
-            span: [{ id: "inngest/inbox/inbox/next/0", name: "nextBatch" }],
+            span: [{ id: "inngest/inbox/inbox/next/0", name: "take" }],
           },
         },
       ],

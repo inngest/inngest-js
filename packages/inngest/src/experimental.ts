@@ -6,15 +6,15 @@ export {
 } from "./components/DeferredFunction.ts";
 export type { AsyncContext } from "./components/execution/als.ts";
 export { getAsyncCtx, runWithAsyncCtx } from "./components/execution/als.ts";
-// Loops
+// Objects
 export type {
   FSMTools,
-  LoopInput,
-  LoopInputKind,
-  LoopKind,
-  LoopSubscribeOptions,
-  LoopTools,
-} from "./components/execution/loop.ts";
+  ObjectInput,
+  ObjectInputKind,
+  ObjectKind,
+  ObjectSubscribeOptions,
+  ObjectTools,
+} from "./components/execution/object.ts";
 // Extended Traces (OpenTelemetry)
 export type { ExtendedTracesMiddlewareOptions } from "./components/execution/otel/middleware.ts";
 export { extendedTracesMiddleware } from "./components/execution/otel/middleware.ts";
@@ -77,6 +77,8 @@ export type {
   SandboxRef,
   SandboxResource,
   SandboxResources,
+  SandboxShell,
+  SandboxShellOptions,
   SandboxSnapshot,
   SandboxSnapshotCloneOptions,
   SandboxSnapshotCreateOptions,
@@ -88,13 +90,18 @@ export type {
   SandboxSnapshotWaitOptions,
   SandboxStatus,
   SandboxWaitUntilRunningOptions,
+  ShellStart,
+  ShellState,
 } from "./components/InngestSandbox.ts";
 export {
+  beginShellCommand,
+  endShellCommand,
   getCommandError,
   getSandboxError,
   SandboxError,
   SandboxValidationError,
   sandboxMiddleware,
+  stripShellReport,
 } from "./components/InngestSandbox.ts";
 // Scoring
 export { scoreMiddleware } from "./components/InngestScore.ts";
@@ -109,21 +116,43 @@ export type {
   UntypedInboxMessage,
 } from "./components/inbox/Inbox.ts";
 export { inboxMiddleware } from "./components/inbox/middleware.ts";
+
+// Objects
 export type {
-  CreateLoopInput,
-  LoopContext,
-  LoopHandler,
-  LoopTickEvent,
-  LoopWakeEvent,
-} from "./components/LoopFunction.ts";
+  CreateObjectInput,
+  ObjectContext,
+  ObjectHandler,
+  ObjectTickEvent,
+  ObjectWakeEvent,
+} from "./components/ObjectFunction.ts";
 export {
   createFSM,
-  createLoop,
-  LoopFunction,
-} from "./components/LoopFunction.ts";
+  createObject,
+  ObjectFunction,
+} from "./components/ObjectFunction.ts";
 export { createScorer } from "./components/ScoreFunction.ts";
 export { createSandboxCleanup } from "./components/sandbox/cleanup.ts";
 export { image } from "./components/sandbox/image.ts";
+export type {
+  McpAuth,
+  McpServer,
+  McpServerOptions,
+} from "./components/sandbox/mcp.ts";
+export { disconnect } from "./components/sandbox/mcp.ts";
+export type {
+  McpAuthorizedData,
+  McpCallbackOptions,
+  McpNeedsAuthorization,
+  McpOAuthOptions,
+  McpOAuthStore,
+  McpOAuthUserContext,
+} from "./components/sandbox/mcpOAuth.ts";
+export {
+  mcpAuthorizedEvent,
+  mcpCallback,
+} from "./components/sandbox/mcpOAuth.ts";
+export type { Secret, SecretSource } from "./components/sandbox/secret.ts";
+export { secret } from "./components/sandbox/secret.ts";
 export type {
   ConfigShim,
   ProgramShim,
@@ -138,6 +167,35 @@ export type {
   ShimRun,
 } from "./components/sandbox/shims.ts";
 export type {
+  FindOptions,
+  FoundSnapshot,
+  SnapshotCache,
+  SnapshotCacheAction,
+  SnapshotCacheClient,
+  SnapshotCacheOptions,
+  SnapshotEntry,
+  SnapshotKeyEntry,
+  SnapshotKeyPart,
+  TakenSnapshot,
+  TakeOptions,
+  TakeSnapshot,
+} from "./components/sandbox/snapshotCache.ts";
+export {
+  snapshotCache,
+  snapshotGeneration,
+  snapshotKey,
+  snapshotName,
+  snapshotSlot,
+} from "./components/sandbox/snapshotCache.ts";
+export type {
+  ToolDescription,
+  ToolDescriptionParts,
+} from "./components/sandbox/toolDescription.ts";
+export { renderToolDescription } from "./components/sandbox/toolDescription.ts";
+export type {
+  AgentTool,
+  AgentToolDefinition,
+  JsonSchemaObject,
   SandboxTool,
   SandboxToolContext,
   SandboxToolEntry,
