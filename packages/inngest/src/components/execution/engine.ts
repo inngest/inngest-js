@@ -19,7 +19,7 @@ import {
 import { undefinedToNull } from "../../helpers/functions.js";
 import {
   isDeferredFunction,
-  isLoopFunction,
+  isObjectFunction,
   isStaleDispatchError,
 } from "../../helpers/marker.ts";
 import {
@@ -111,7 +111,11 @@ import {
   unseenSteps,
 } from "./inboxState.ts";
 import { isLazyOp, LazyOps } from "./lazyOps.ts";
-import { type LoopReturnData, LoopRun, loopRejectedOps } from "./loop.ts";
+import {
+  type ObjectReturnData,
+  ObjectRun,
+  objectRejectedOps,
+} from "./object.ts";
 import { clientProcessorMap } from "./otel/access.ts";
 import {
   type AIMetadata,
@@ -153,9 +157,9 @@ function errorMessage(error: unknown): string {
 const RUN_COMPLETE_STEP_ID = "complete";
 
 /**
- * the id and name of the `LoopReturn` opcode that ends a loop run.
+ * the id and name of the `ObjectReturn` opcode that ends an object run.
  */
-const LOOP_RETURN_STEP_ID = "loop";
+const OBJECT_RETURN_STEP_ID = "object";
 
 const STEP_NOT_FOUND_MAX_FOUND_STEPS = 25;
 
@@ -209,10 +213,10 @@ class InngestExecutionEngine
   private failuresAreFinal = false;
 
   /**
-   * set when the function is a loop and this request runs its main handler.
+   * set when the function is an object and this request runs its main handler.
    */
-  private loopRun?: LoopRun;
-  private loopResult?: LoopReturnData;
+  private objectRun?: ObjectRun;
+  private objectResult?: ObjectReturnData;
   private middlewareManager: MiddlewareManager;
   /**
    * Close the stream via {@link streamCloseSucceeded}, {@link streamCloseFailed},
@@ -299,7 +303,7 @@ class InngestExecutionEngine
         ),
     });
     this.state = this.createExecutionState();
-    this.loopRun = this.createLoopRun();
+    this.objectRun = this.createObjectRun();
     this.fnArg = this.createFnArg();
 
     // Setup middleware. A function's own middleware applies wherever the
@@ -1452,10 +1456,10 @@ class InngestExecutionEngine
           data = await this.options.createResponse(jsonResponse(resultData));
         }
 
-        // a loop run ends with a `LoopReturn` opcode in place of a plain 200.
-        // the executor fails a loop run that ends without one.
-        if (this.loopRun && this.loopResult) {
-          return this.loopReturn(this.loopResult, data);
+        // an object run ends with an `ObjectReturn` opcode in place of a plain 200.
+        // the executor fails an object run that ends without one.
+        if (this.objectRun && this.objectResult) {
+          return this.objectReturn(this.objectResult, data);
         }
 
         // Terminal. `attachLazyOps` only adds `RunComplete` when lazy ops
@@ -1572,13 +1576,13 @@ class InngestExecutionEngine
             }
           }
 
-          // the executor does not accept a `LoopReturn` in a checkpoint.  the
+          // the executor does not accept an `ObjectReturn` in a checkpoint.  the
           // steps that are not checkpointed yet go in the same response,
-          // before the `LoopReturn`, so the executor saves them before it
+          // before the `ObjectReturn`, so the executor saves them before it
           // commits the state.
           if (
             output?.type === "steps-found" &&
-            output.steps.some((step) => step.op === StepOpCode.LoopReturn)
+            output.steps.some((step) => step.op === StepOpCode.ObjectReturn)
           ) {
             return {
               ...output,
@@ -2025,7 +2029,7 @@ class InngestExecutionEngine
     }
 
     const innerHandler: () => Promise<unknown> = async () => {
-      this.loopRun?.assertRequest();
+      this.objectRun?.assertRequest();
       await this.validateEventSchemas();
       return this.userFnToRun(this.fnArg);
     };
@@ -2034,9 +2038,9 @@ class InngestExecutionEngine
 
     runAsPromise(runHandler)
       .then(async (data) => {
-        if (this.loopRun) {
+        if (this.objectRun) {
           const { state } = this.fnArg as unknown as { state?: unknown };
-          this.loopResult = this.loopRun.result(state);
+          this.objectResult = this.objectRun.result(state);
         }
 
         await this.middlewareManager.onRunComplete(data);
@@ -2166,8 +2170,8 @@ class InngestExecutionEngine
     }
 
     // a tick, a wake, and a subscribed event are not in the triggers of the
-    // loop, so they have no schema to check.
-    if (this.loopRun && this.loopRun.input.kind !== "event") {
+    // object, so they have no schema to check.
+    if (this.objectRun && this.objectRun.input.kind !== "event") {
       return;
     }
 
@@ -2320,17 +2324,17 @@ class InngestExecutionEngine
   }
 
   /**
-   * builds the result that ends a loop run.  it holds one `LoopReturn` opcode
+   * builds the result that ends an object run.  it holds one `ObjectReturn` opcode
    * with the state the handler left in `ctx.state`.
    */
-  private loopReturn(
-    loopResult: LoopReturnData,
+  private objectReturn(
+    objectResult: ObjectReturnData,
     returned: unknown,
   ): ExecutionResult {
     if (returned !== undefined && returned !== null) {
       this.options.client[internalLoggerSymbol].warn(
         { runId: this.fnArg.runId },
-        "loop handler returned a value.  the value is dropped.  change `state` to keep data",
+        "object handler returned a value.  the value is dropped.  change `state` to keep data",
       );
     }
 
@@ -2340,39 +2344,39 @@ class InngestExecutionEngine
       ops: this.ops,
       steps: [
         {
-          op: StepOpCode.LoopReturn,
-          id: hashId(LOOP_RETURN_STEP_ID),
-          name: LOOP_RETURN_STEP_ID,
-          data: loopResult,
+          op: StepOpCode.ObjectReturn,
+          id: hashId(OBJECT_RETURN_STEP_ID),
+          name: OBJECT_RETURN_STEP_ID,
+          data: objectResult,
         },
       ],
     };
   }
 
   /**
-   * returns the loop run for a request that runs the main handler of a loop
+   * returns the object run for a request that runs the main handler of an object
    * function.
    */
-  private createLoopRun(): LoopRun | undefined {
+  private createObjectRun(): ObjectRun | undefined {
     const { fn, handlerKind } = this.options;
-    if (!isLoopFunction(fn) || (handlerKind ?? "main") !== "main") {
+    if (!isObjectFunction(fn) || (handlerKind ?? "main") !== "main") {
       return undefined;
     }
 
-    return new LoopRun({
-      kind: fn.loop.kind,
+    return new ObjectRun({
+      kind: fn.object.kind,
       fnId: fn.id(this.options.client.id),
       initialState: fn.initialState,
-      request: this.options.loop,
+      request: this.options.object,
       runId: this.options.runId,
       fetchInbox: async (runId, inboxId) => {
-        const res = await this.options.client["inngestApi"].getLoopInbox(
+        const res = await this.options.client["inngestApi"].getObjectInbox(
           runId,
           inboxId,
         );
         if (!res.ok) {
           throw new Error(
-            `failed to read loop inbox "${inboxId}": ${res.error?.error}`,
+            `failed to read object inbox "${inboxId}": ${res.error?.error}`,
           );
         }
         return res.value;
@@ -2489,12 +2493,12 @@ class InngestExecutionEngine
       }) as typeof fnArg.events;
     }
 
-    if (this.loopRun) {
+    if (this.objectRun) {
       Object.assign(fnArg, {
-        state: this.loopRun.state,
-        input: this.loopRun.input,
-        loop: this.loopRun.tools,
-        defer: this.loopDefer(),
+        state: this.objectRun.state,
+        input: this.objectRun.input,
+        object: this.objectRun.tools,
+        defer: this.objectDefer(),
       });
     }
 
@@ -2801,12 +2805,12 @@ class InngestExecutionEngine
         );
       }
 
-      // a loop waits with `loop.wake` or `loop.subscribe`.  the run fails
+      // an object waits with `object.wake` or `object.subscribe`.  the run fails
       // without retry, because a retry makes the same call.
-      const rejected = this.loopRun ? loopRejectedOps[opId.op] : undefined;
+      const rejected = this.objectRun ? objectRejectedOps[opId.op] : undefined;
       if (rejected) {
         throw new NonRetriableError(
-          `${rejected} is not allowed in a loop handler.  use loop.wake or loop.subscribe instead`,
+          `${rejected} is not allowed in an object handler.  use object.wake or object.subscribe instead`,
         );
       }
 
@@ -3113,15 +3117,15 @@ class InngestExecutionEngine
   }
 
   /**
-   * returns the `defer` of a loop handler.  the executor accepts only step
-   * outputs next to a `LoopReturn`, so a `DeferAdd` opcode in the last
+   * returns the `defer` of an object handler.  the executor accepts only step
+   * outputs next to an `ObjectReturn`, so a `DeferAdd` opcode in the last
    * response fails the run.  the call is logged and skipped.
    */
-  private loopDefer(): DeferFn {
+  private objectDefer(): DeferFn {
     return () => {
       this.options.client[internalLoggerSymbol].error(
         { runId: this.fnArg.runId },
-        "defer skipped: defer is not supported in a loop handler",
+        "defer skipped: defer is not supported in an object handler",
       );
 
       return { abort: () => {} };

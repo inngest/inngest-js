@@ -237,10 +237,10 @@ export class InngestApi {
   }
 
   /**
-   * The committed state of a loop instance: what the last run for `key`
+   * The committed state of an object instance: what the last run for `key`
    * committed. `state` is null until the first commit.
    */
-  async getLoopState(
+  async getObjectState(
     appId: string,
     functionId: string,
     key: string,
@@ -252,7 +252,7 @@ export class InngestApi {
     >
   > {
     const result = await this.req(
-      `/v2/apps/${encodeURIComponent(appId)}/functions/${encodeURIComponent(functionId)}/loop?key=${encodeURIComponent(key)}${have ? `&version=${encodeURIComponent(have)}` : ""}`,
+      `/v2/apps/${encodeURIComponent(appId)}/functions/${encodeURIComponent(functionId)}/object?key=${encodeURIComponent(key)}${have ? `&version=${encodeURIComponent(have)}` : ""}`,
     );
 
     if (result.ok) {
@@ -274,27 +274,31 @@ export class InngestApi {
       }
 
       return err({
-        error: body.errors?.[0]?.message ?? "Unknown error reading loop state",
+        error:
+          body.errors?.[0]?.message ?? "Unknown error reading object state",
         status: res.status,
       });
     }
 
     return err({
-      error: getErrorMessage(result.error, "Unknown error reading loop state"),
+      error: getErrorMessage(
+        result.error,
+        "Unknown error reading object state",
+      ),
       status: 500,
     });
   }
 
   /**
-   * The events a loop run's inbox gives it, oldest first. `id` is the id the
+   * The events an object run's inbox gives it, oldest first. `id` is the id the
    * run sends back in `read` once it has handed the event out.
    */
-  async getLoopInbox(
+  async getObjectInbox(
     runId: string,
     inboxId: string,
   ): Promise<Result<{ id: string; event: unknown }[], ErrorResponse>> {
     const result = await this.req(
-      `/v2/execution/runs/${encodeURIComponent(runId)}/loop/inboxes/${encodeURIComponent(inboxId)}`,
+      `/v2/execution/runs/${encodeURIComponent(runId)}/object/inboxes/${encodeURIComponent(inboxId)}`,
     );
 
     if (result.ok) {
@@ -311,7 +315,10 @@ export class InngestApi {
     }
 
     return err({
-      error: getErrorMessage(result.error, "Unknown error reading loop inbox"),
+      error: getErrorMessage(
+        result.error,
+        "Unknown error reading object inbox",
+      ),
       status: 500,
     });
   }

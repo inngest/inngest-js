@@ -142,7 +142,7 @@ export const endThread = (
             : []),
         ],
       },
-      { kind: "endLoop" },
+      { kind: "endObject" },
     ],
     halt: "ended",
   };

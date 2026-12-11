@@ -2,8 +2,8 @@
  * @module
  * EXPERIMENTAL: a thread as an agent's run reaches it.
  *
- * The thread itself is a loop, which is in `thread/`: `thread/reduce.ts`
- * decides what a thread does with an input and `thread/loop.ts` does it. This
+ * The thread itself is an object, which is in `thread/`: `thread/reduce.ts`
+ * decides what a thread does with an input and `thread/object.ts` does it. This
  * file is the way in for everything else, and holds the inbox a run reads its
  * thread's log through.
  */
@@ -18,12 +18,12 @@ import type { ThreadEntry } from "./contract.ts";
 export { defaultIdleMs, timersKept } from "./thread/lifecycle.ts";
 export { hasUnread, unreadOf } from "./thread/log.ts";
 export {
-  createThreadLoop,
+  createThreadObject,
   pullThread,
   pullThreadPast,
   threadExists,
-  threadLoopId,
-} from "./thread/loop.ts";
+  threadObjectId,
+} from "./thread/object.ts";
 
 /**
  * The inbox an agent's handler reads its thread through. It has the step

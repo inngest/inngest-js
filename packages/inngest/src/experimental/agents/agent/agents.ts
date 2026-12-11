@@ -356,11 +356,11 @@ export const createAgents = <TClient extends Inngest.Any>(
     }) as unknown as Agents<TClient>["agent"],
     functions: () => {
       const functions = made.flatMap((created) => {
-        // The thread's loop and the routing function are served beside the
+        // The thread's object and the routing function are served beside the
         // agent's own function: a user declares one agent and gets them all.
         return [
           created.fn,
-          created.threadLoop,
+          created.threadObject,
           ...(created.route ? [created.route] : []),
         ];
       });

@@ -9,7 +9,7 @@
  *   on the agent; the trigger's wins;
  * - the function runs in the agent's routing function, which the events
  *   trigger, and which passes each event on to the thread it belongs to;
- * - a thread is one loop per key, so an event for a thread with a live run
+ * - a thread is one object per key, so an event for a thread with a live run
  *   is read by that run.
  *
  * `triggers` takes the same shapes as the `triggers` of `createFunction`: an event

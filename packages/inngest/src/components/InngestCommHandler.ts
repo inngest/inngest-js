@@ -2290,7 +2290,7 @@ export class InngestCommHandler<
               }))
           : undefined;
 
-      const { defers, event, events, loop, steps, ctx } = anyFnData.value;
+      const { defers, event, events, object, steps, ctx } = anyFnData.value;
       const requestId = await actions.headers(
         "getting request ID for execution",
         headerKeys.RequestId,
@@ -2364,7 +2364,7 @@ export class InngestCommHandler<
           requestStartedAt,
           stepState,
           priorDefers: defers,
-          loop: loop ?? undefined,
+          object: object ?? undefined,
           requestedRunStep,
           timer,
           handlerKind: fn.handlerKind,
@@ -2455,7 +2455,7 @@ export class InngestCommHandler<
       capabilities: {
         trust_probe: "v1",
         connect: "v1",
-        loop: "v1",
+        object: "v1",
       },
       appVersion: this.client.appVersion,
       featureObservations: sdkFeatureObservations.getJson(this.client),
@@ -2589,7 +2589,7 @@ export class InngestCommHandler<
           capabilities: {
             trust_probe: "v1",
             connect: "v1",
-            loop: "v1",
+            object: "v1",
           },
           env,
           event_api_origin: this.client.eventBaseUrl,

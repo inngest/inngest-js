@@ -1,13 +1,13 @@
 /**
  * @module
  * EXPERIMENTAL: everything that passes between an agent's run, its thread's
- * loop and the handles that reach a thread, defined once.
+ * object and the handles that reach a thread, defined once.
  *
- * A thread is a loop that keeps a log. A run reads the log and writes back
+ * A thread is an object that keeps a log. A run reads the log and writes back
  * with `agent/thread.append`. A handle (`start`, `message`, `stop`,
  * `dismiss`) sends the thread a plain event. This file holds the names of
  * those events, the shape of their data, how each is built and how each is
- * read. It decides nothing: what a thread does with an input is the loop's.
+ * read. It decides nothing: what a thread does with an input is the object's.
  *
  * Nothing here checks data at run time. Every reader is a name check and a
  * typed view, so reading an event through this file behaves exactly as the
@@ -58,7 +58,7 @@ export const reservedEventPrefix = "agent/";
 
 /**
  * The name of the entry a run appends to its thread's log for each run of the
- * loop: what the thread remembers of the agent's talk with its model.
+ * object: what the thread remembers of the agent's talk with its model.
  */
 export const threadTurnEntry = "agent/turn";
 
@@ -303,7 +303,7 @@ export const threadListen = eventType("agent/thread.listen", {
 /**
  * What an agent run sends its thread to set a timer, or to cancel one. It
  * travels under the name of a listen, with `timer` in place of `listen`: a
- * thread's loop already has as many triggers as a function may.
+ * thread's object already has as many triggers as a function may.
  */
 export const threadTimer = eventType(threadListen.name, {
   schema: staticSchema<
@@ -323,7 +323,7 @@ export const threadStop = eventType("agent/thread.stop", {
 
 /**
  * Ends a thread for good: its live run is stopped, its sandboxes destroyed,
- * the threads it started end with it, and its loop and all its state go.
+ * the threads it started end with it, and its object and all its state go.
  */
 export const threadEnd = eventType("agent/thread.end", {
   schema: staticSchema<ThreadEndData>(),
@@ -362,7 +362,7 @@ export type ThreadRoutedData = AgentRouting & {
 
 /**
  * A routed event travels under the name of a listen, with `routed` in place
- * of `listen`, as a timer does: a thread's loop already has as many triggers
+ * of `listen`, as a timer does: a thread's object already has as many triggers
  * as a function may.
  */
 export const threadRouted = eventType(threadListen.name, {
@@ -529,7 +529,7 @@ export const appendEventOf = (
 };
 
 /**
- * An event as it reaches a thread's loop.
+ * An event as it reaches a thread's object.
  */
 export type ThreadEvent = {
   id?: string;
@@ -539,8 +539,8 @@ export type ThreadEvent = {
 };
 
 /**
- * What starts a run of a thread's loop, by what it is to the thread. An
- * event that reached the loop is one of the first six, and everything among
+ * What starts a run of a thread's object, by what it is to the thread. An
+ * event that reached the object is one of the first six, and everything among
  * those but an `arrival` is the thread's own machinery, which never makes a
  * thread.
  */
@@ -593,12 +593,12 @@ export type ThreadInput =
   | { kind: "subscription"; events: ThreadEvent[] }
 
   /**
-   * The loop's schedule, which a thread does not have.
+   * The object's schedule, which a thread does not have.
    */
   | { kind: "tick" };
 
 /**
- * Reads an event that reached a thread's loop. The name alone decides what it
+ * Reads an event that reached a thread's object. The name alone decides what it
  * is: the data is not checked.
  */
 export const parseThreadEvent = (event: ThreadEvent): ThreadInput => {
@@ -804,7 +804,7 @@ export const runStatusOf = (outcome: ThreadOutcome["outcome"]): RunOutcome => {
 };
 
 /**
- * What a thread's loop keeps for one thread.
+ * What a thread's object keeps for one thread.
  *
  * The log only grows, and `seq` is an entry's place in it. Three cursors
  * point into it, and they hold `settled <= taken <= log.at(-1).seq`:

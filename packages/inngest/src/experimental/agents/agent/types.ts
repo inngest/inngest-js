@@ -62,7 +62,7 @@ import type {
 } from "../sandboxes/defs.ts";
 import type { SkillSources } from "../skills/skills.ts";
 import type { ThreadHandle, TriggerEvent } from "../threads/thread.ts";
-import type { ThreadInbox } from "../threads/threadLoop.ts";
+import type { ThreadInbox } from "../threads/threadObject.ts";
 import type {
   ThreadKeyConfig,
   ThreadPlace,
@@ -927,10 +927,10 @@ export interface AgentFunction<TOutput = unknown, TInput = Json> {
   fn: InngestFunction.Any;
 
   /**
-   * The thread's loop: one per agent, keyed by the thread. It keeps the log
+   * The thread's object: one per agent, keyed by the thread. It keeps the log
    * and pokes `fn` when something in it is unread.
    */
-  threadLoop: InngestFunction.Any;
+  threadObject: InngestFunction.Any;
 
   /**
    * The routing function: the events of `triggers` and of placed inbox

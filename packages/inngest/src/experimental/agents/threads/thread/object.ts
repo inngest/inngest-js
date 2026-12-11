@@ -1,21 +1,21 @@
 /**
  * @module
- * EXPERIMENTAL: a thread, as one loop per agent keyed by the thread's key.
+ * EXPERIMENTAL: a thread, as one object per agent keyed by the thread's key.
  *
- * The loop keeps the thread's log in its state and knows nothing about the
+ * The object keeps the thread's log in its state and knows nothing about the
  * agent's runs. Every arrival is appended and followed by a poke: an event
  * with the thread's key and nothing else. A poke starts a run of the agent, or
  * is skipped when one is live. The run pulls the log, takes what is past
  * `taken`, and sends back its turns and the new `taken` as an append.
  *
- * This file is the shell: it reads what started a run of the loop, hands it
+ * This file is the shell: it reads what started a run of the object, hands it
  * to `reduce`, and carries out the effects that come back. It decides
- * nothing, and nothing else touches the loop or its step tools.
+ * nothing, and nothing else touches the object or its step tools.
  */
 
 import type { Inngest } from "../../../../components/Inngest.ts";
 import type { InngestFunction } from "../../../../components/InngestFunction.ts";
-import { createLoop } from "../../../../components/LoopFunction.ts";
+import { createObject } from "../../../../components/ObjectFunction.ts";
 import { internalEvents } from "../../../../helpers/consts.ts";
 import { UnreachableError } from "../../../../helpers/errors.ts";
 import {
@@ -33,9 +33,9 @@ import { defaultIdleMs } from "./lifecycle.ts";
 import { reduce } from "./reduce.ts";
 
 /**
- * The function ID of an agent's thread loop.
+ * The function ID of an agent's thread object.
  */
-export const threadLoopId = (
+export const threadObjectId = (
   agentId: string, // the agent's function ID, without the app
 ): string => {
   return `${agentId}-thread`;
@@ -46,7 +46,7 @@ const empty = (): ThreadState => {
 };
 
 /**
- * Reads what a thread's loop last committed for a key.
+ * Reads what a thread's object last committed for a key.
  */
 const committed = async (
   client: Inngest.Any,
@@ -55,9 +55,9 @@ const committed = async (
   thread: string, // the thread's key
   have?: string, // the version the caller holds
 ) => {
-  const result = await client["inngestApi"].getLoopState(
+  const result = await client["inngestApi"].getObjectState(
     app,
-    threadLoopId(agentId),
+    threadObjectId(agentId),
     thread,
     have,
   );
@@ -73,7 +73,7 @@ const committed = async (
 };
 
 /**
- * Whether a thread is there: whether its loop holds anything for the key.
+ * Whether a thread is there: whether its object holds anything for the key.
  */
 export const threadExists = async (
   client: Inngest.Any,
@@ -93,7 +93,7 @@ export const threadExists = async (
 };
 
 /**
- * Reads a thread's log as the agent's runs see it: the state its loop last
+ * Reads a thread's log as the agent's runs see it: the state its object last
  * committed.
  */
 export const pullThread = async (
@@ -126,9 +126,9 @@ export const pullThreadPast = async (
 };
 
 /**
- * Defines the thread loop of an agent.
+ * Defines the thread object of an agent.
  */
-export const createThreadLoop = (
+export const createThreadObject = (
   client: Inngest.Any,
   options: {
     /**
@@ -160,10 +160,10 @@ export const createThreadLoop = (
   const ref = `${client.id}/${options.agentId}`;
   const own = `event.data.agent == "${ref}"`;
 
-  return createLoop(
+  return createObject(
     client,
     {
-      id: threadLoopId(options.agentId),
+      id: threadObjectId(options.agentId),
       retries: 3,
       triggers: [
         ...options.triggers,
@@ -187,7 +187,7 @@ export const createThreadLoop = (
       key: `event.name == "${internalEvents.FunctionFinished}" ? event.data.event.data.thread : event.data.thread`,
       state: empty(),
     },
-    async ({ event, input, state, step, loop }) => {
+    async ({ event, input, state, step, object }) => {
       const now = event.ts ?? Date.now();
       const self: ThreadSelf = {
         agent: ref,
@@ -205,7 +205,7 @@ export const createThreadLoop = (
             return {
               kind: "subscription",
               events: input.id
-                ? ((await loop.inbox(input.id).take()) ?? [])
+                ? ((await object.inbox(input.id).take()) ?? [])
                 : [],
             };
 
@@ -250,12 +250,15 @@ export const createThreadLoop = (
             }
 
             case "wake": {
-              loop.wake("wake", `${Math.max(1, Math.ceil(effect.ms / 1000))}s`);
+              object.wake(
+                "wake",
+                `${Math.max(1, Math.ceil(effect.ms / 1000))}s`,
+              );
               break;
             }
 
             case "subscribe": {
-              loop.subscribe(effect.id, {
+              object.subscribe(effect.id, {
                 event: effect.event,
                 ...(effect.if && { if: effect.if }),
               });
@@ -263,7 +266,7 @@ export const createThreadLoop = (
             }
 
             case "unsubscribe": {
-              loop.unsubscribe(effect.id);
+              object.unsubscribe(effect.id);
               break;
             }
 
@@ -311,8 +314,8 @@ export const createThreadLoop = (
               break;
             }
 
-            case "endLoop": {
-              loop.end();
+            case "endObject": {
+              object.end();
               break;
             }
 
@@ -327,7 +330,7 @@ export const createThreadLoop = (
         }
       }
 
-      // The loop commits the state object it handed over, so what the
+      // The object commits the state object it handed over, so what the
       // reducer returned is written onto it.
       const kept: Record<string, unknown> = state;
       const next = { ...held };

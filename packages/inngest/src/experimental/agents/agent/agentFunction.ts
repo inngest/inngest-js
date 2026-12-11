@@ -1,7 +1,7 @@
 /**
  * @module
  * EXPERIMENTAL: the agent function, an Inngest function that runs one short
- * piece of a thread's work. The thread's loop keeps the conversation and
+ * piece of a thread's work. The thread's object keeps the conversation and
  * starts a run when it has something unread. A run gets:
  *
  * - `inbox`, what is unread in the thread's log, whose first message is the
@@ -105,7 +105,7 @@ import {
   pullThreadPast,
   timersKept,
   unreadOf,
-} from "../threads/threadLoop.ts";
+} from "../threads/threadObject.ts";
 import { schemaProblem } from "../threads/threadTrigger.ts";
 import {
   agentToolsFor,
@@ -441,7 +441,7 @@ export function createAgentFunction(
   const body: AgentBody<{ model: AgentModel }> =
     bodyOrDefault ?? (config.model ? defaultModelBody : async () => undefined);
   const ref = `${client.id}/${config.id}`;
-  const { triggers, threadLoop, route, ownIdle, sourceSchemas } =
+  const { triggers, threadObject, route, ownIdle, sourceSchemas } =
     createAgentThread(client, config, ref);
 
   const fn = client.createFunction(
@@ -1323,7 +1323,7 @@ export function createAgentFunction(
 
   return {
     fn,
-    threadLoop,
+    threadObject,
     ...(route && { route }),
     ref,
     card: cardOf(client.id, config.id, fn, {

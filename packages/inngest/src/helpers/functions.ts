@@ -155,7 +155,7 @@ export const parseFnData = (
             .record(z.object({ abortable: z.boolean().optional() }))
             .optional()
             .default({}),
-          loop: z
+          object: z
             .object({
               state: z.unknown(),
               version: z.number(),

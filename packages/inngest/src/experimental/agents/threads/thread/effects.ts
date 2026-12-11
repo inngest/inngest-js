@@ -2,7 +2,7 @@
  * @module
  * EXPERIMENTAL: what a thread's reducer is given and what it gives back.
  *
- * The reducer decides and the loop's shell does. Everything the reducer wants
+ * The reducer decides and the object's shell does. Everything the reducer wants
  * done is an effect: data the shell reads and carries out, in order.
  */
 
@@ -10,7 +10,7 @@ import type { ThreadInput, ThreadState } from "../contract.ts";
 import type { ThreadListen } from "../thread.ts";
 
 /**
- * The thread a reducer works for: what is the same on every run of its loop.
+ * The thread a reducer works for: what is the same on every run of its object.
  */
 export type ThreadSelf = {
   /**
@@ -75,7 +75,7 @@ export type ThreadEffect =
 
   /**
    * Arms the thread's one timer. At most one per run, and never with
-   * `endLoop`.
+   * `endObject`.
    */
   | { kind: "wake"; ms: number }
   | { kind: "subscribe"; id: string; event: string; if?: string }
@@ -99,9 +99,9 @@ export type ThreadEffect =
   | { kind: "findChildren"; children: Record<string, string> }
 
   /**
-   * Ends the loop: its state, subscriptions and timer go.
+   * Ends the object: its state, subscriptions and timer go.
    */
-  | { kind: "endLoop" };
+  | { kind: "endObject" };
 
 /**
  * What the reducer takes: an input of the thread, or the answer to a
