@@ -345,7 +345,7 @@ export class InngestApi {
             return err({
               error: `Failed to send signal: ${res.status} ${
                 res.statusText
-              } - ${await res.text()}`,
+              } - ${await resClone.text()}`,
               status: res.status,
             });
           }

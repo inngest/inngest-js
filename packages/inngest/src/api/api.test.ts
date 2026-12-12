@@ -165,3 +165,36 @@ describe("InngestApi instance ID header", () => {
     }
   });
 });
+
+describe("InngestApi sendSignal", () => {
+  const createApi = (fetchImpl: typeof fetch) =>
+    new InngestApi({
+      baseUrl: () => "https://api.example.test",
+      signingKey: () => "signkey-test",
+      signingKeyFallback: () => undefined,
+      environment: () => null,
+      fetch: () => fetchImpl,
+    });
+
+  test("returns HTTP status and response text for non-2xx JSON responses not matching errorSchema", async () => {
+    const fetchMock: typeof fetch = vi.fn(async () =>
+      Response.json(
+        { message: "invalid signal" },
+        { status: 422, statusText: "Unprocessable Entity" },
+      ),
+    );
+
+    const api = createApi(fetchMock);
+    const result = await api.sendSignal({
+      signal: "approval:1",
+      data: { approved: true },
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error?.status).toBe(422);
+      expect(result.error?.error).toContain("422 Unprocessable Entity");
+      expect(result.error?.error).toContain('{"message":"invalid signal"}');
+    }
+  });
+});
