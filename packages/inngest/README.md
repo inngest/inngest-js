@@ -119,7 +119,8 @@ import { Inngest } from "inngest";
 const inngest = new Inngest({ id: "my-app" });
 
 // This will run the function above automatically, in the background
-inngest.send("app/user.signup", {
+inngest.send({
+  name: "app/user.signup",
   data: { email: "text@example.com", user_id: "12345" },
 });
 ```
