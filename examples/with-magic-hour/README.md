@@ -34,7 +34,7 @@ applied. Review these warnings when changing dependency versions.
 3. In another terminal, run the [Inngest Dev Server](https://www.inngest.com/docs/local-development):
 
    ```sh
-   inngest dev --host 127.0.0.1 --no-discovery -u http://127.0.0.1:3047/api/inngest
+   npx inngest-cli@latest dev --host 127.0.0.1 --no-discovery -u http://127.0.0.1:3047/api/inngest
    ```
 
    Open `http://127.0.0.1:8288`. Confirm the app and its two functions are listed.
