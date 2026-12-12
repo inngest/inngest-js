@@ -684,7 +684,7 @@ export class Inngest<const TClientOpts extends ClientOptions = ClientOptions>
   }): Promise<SendSignalResponse> {
     const res = await this.inngestApi.sendSignal(
       { signal, data },
-      { ...this.headers, ...headers },
+      { headers: { ...this.headers, ...headers } },
     );
     if (res.ok) {
       return res.value;
