@@ -155,7 +155,7 @@ export const parseFnData = (
             .record(z.object({ abortable: z.boolean().optional() }))
             .optional()
             .default({}),
-          loop: z
+          object: z
             .object({
               state: z.unknown(),
               version: z.number(),
@@ -164,6 +164,10 @@ export const parseFnData = (
                 kind: z.string(),
                 id: z.string().optional(),
               }),
+              inboxes: z
+                .record(z.object({ count: z.number() }))
+                .optional()
+                .nullable(),
             })
             .optional()
             .nullable(),

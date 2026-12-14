@@ -72,7 +72,7 @@ import {
   type InngestExecutionOptions,
   PREFERRED_ASYNC_EXECUTION_VERSION,
 } from "./execution/InngestExecution.ts";
-import { type Inngest, internalLoggerSymbol } from "./Inngest.ts";
+import { type Inngest, internalLoggerSymbol, runSyncHooks } from "./Inngest.ts";
 import {
   type CreateExecutionOptions,
   InngestFunction,
@@ -2153,6 +2153,8 @@ export class InngestCommHandler<
             url,
           });
 
+          await runSyncHooks(this.client);
+
           return {
             status: 200,
             body: stringify(respBody),
@@ -2170,6 +2172,10 @@ export class InngestCommHandler<
           deployId,
           getHeaders,
         );
+
+        if (status >= 200 && status < 300) {
+          await runSyncHooks(this.client);
+        }
 
         return {
           status,
@@ -2280,7 +2286,7 @@ export class InngestCommHandler<
               }))
           : undefined;
 
-      const { defers, event, events, loop, steps, ctx } = anyFnData.value;
+      const { defers, event, events, object, steps, ctx } = anyFnData.value;
       const requestId = await actions.headers(
         "getting request ID for execution",
         headerKeys.RequestId,
@@ -2354,7 +2360,7 @@ export class InngestCommHandler<
           requestStartedAt,
           stepState,
           priorDefers: defers,
-          loop: loop ?? undefined,
+          object: object ?? undefined,
           requestedRunStep,
           timer,
           handlerKind: fn.handlerKind,
@@ -2445,7 +2451,7 @@ export class InngestCommHandler<
       capabilities: {
         trust_probe: "v1",
         connect: "v1",
-        loop: "v1",
+        object: "v1",
       },
       appVersion: this.client.appVersion,
       featureObservations: sdkFeatureObservations.getJson(this.client),
@@ -2579,7 +2585,7 @@ export class InngestCommHandler<
           capabilities: {
             trust_probe: "v1",
             connect: "v1",
-            loop: "v1",
+            object: "v1",
           },
           env,
           event_api_origin: this.client.eventBaseUrl,

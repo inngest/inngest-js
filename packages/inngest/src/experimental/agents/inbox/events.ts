@@ -1,0 +1,214 @@
+/**
+ * @module
+ * EXPERIMENTAL: the events the agent layer sends and listens for, defined with
+ * core's `eventType()` like any app event. A message built with
+ * `.create()` is checked against its schema when it is sent, and a function
+ * that triggers on one gets its `event.data` typed.
+ *
+ * Everything a thread receives is a plain event. `agent/message` carries text
+ * for the model; `agent/question`, `agent/answer` and `agent/finished` carry
+ * the asks and the ends of started runs. All of them show up in the thread's
+ * inbox like any other.
+ */
+import {
+  eventType,
+  staticSchema,
+} from "../../../components/triggers/triggers.ts";
+import type { Renewal, WireGrant } from "../agent/grant.ts";
+import type { Json } from "../json.ts";
+
+/**
+ * What a message carries under the reserved key `"::agents"` when it relies on
+ * a grant: the grant, and a proof made for this event and target. A start
+ * always carries it; a message sent to a child by its starter may carry a
+ * `renew`.
+ */
+export type GrantData = {
+  grant?: WireGrant;
+  pop?: string;
+  renew?: Renewal;
+};
+
+/**
+ * What every event sent to a thread carries, to route it.
+ */
+export type AgentRouting = {
+  /**
+   * The agent, as `"appId/functionId"`.
+   */
+  agent: string;
+
+  /**
+   * The thread key.
+   */
+  thread: string;
+};
+
+/**
+ * Who sent a message, as it travels in `data.from`. An agent is its address
+ * and the key of the thread that sent; a plain function is its ID and key.
+ * `depth` is how many agents deep the chain that led here is, and `via` marks
+ * a run a model started with `start_agent`, whose end is reported back to it
+ * (`target` is the agent started and `thread` its thread); all of these are
+ * internal and the public `Sender` leaves them out.
+ */
+export type SenderData = (
+  | {
+      kind: "agent";
+      address: string;
+      key: string;
+      depth?: number;
+      via?: "start_agent";
+      target?: string;
+    }
+  | { kind: "function"; id: string; key: string; depth?: number }
+) & {
+  /**
+   * On the message `start()` sends: the key of the thread it opens, and
+   * whether the agent has an `invoke()` trigger, so `content` is that
+   * trigger's data and the run's event has its shape. The limits it passes
+   * down are in the signed grant, under `data["::agents"]`.
+   */
+  thread?: string;
+  typed?: boolean;
+};
+
+/**
+ * The data of `agent/message`: what starts the next turn. `content` is text
+ * or JSON.
+ */
+export type AgentMessageData = AgentRouting & {
+  content: Json;
+  from?: SenderData;
+  "::agents"?: GrantData;
+};
+
+/**
+ * Text that starts the next turn (and a run, if none is live).
+ */
+export const agentMessage = eventType("agent/message", {
+  schema: staticSchema<AgentMessageData>(),
+});
+
+/**
+ * The data of `agent/question`: a question a waiting `ask()` sent. The sender is `data.from` when it is set.
+ */
+export type AgentQuestionData = AgentRouting & {
+  from?: SenderData;
+  "::agents"?: GrantData;
+  /**
+   * The question's ID. The answer's `re` is this value.
+   */
+  id: string;
+  text: string;
+};
+
+/**
+ * The data of `agent/answer`: how a question ended.
+ */
+export type AgentAnswerData = Partial<AgentRouting> & {
+  /**
+   * The ID of the question this answers.
+   */
+  re: string;
+
+  /**
+   * Who answered.
+   */
+  from?: SenderData;
+} & (
+    | { outcome: "answered"; text: string }
+    | { outcome: "refused" | "timed_out" }
+  );
+
+/**
+ * The data of `agent/finished`: how a run an agent started ended.
+ */
+export type AgentFinishedData = AgentRouting & {
+  /**
+   * The agent and thread that finished.
+   */
+  from?: SenderData;
+} & FinishedOutcome;
+
+/**
+ * What a run that ended to wait left open: an answer to a question it asked,
+ * or agents it started.
+ */
+export type WaitingOn = "answer" | "agents";
+
+/**
+ * How a run ended, as its starter hears it. `TOutput` is what the run
+ * returned: JSON once it has been sent.
+ */
+export type FinishedOutcome<TOutput = Json> =
+  | { outcome: "completed"; output?: TOutput }
+  | { outcome: "failed"; error: string }
+  | { outcome: "stopped" }
+
+  // The run ended, and the thread is not done: it waits for an answer to
+  // a question the run asked, or for agents the run started.
+  | { outcome: "waiting"; on: WaitingOn[]; output?: TOutput }
+
+  // The run ended, and the thread is not done: it asked whoever it works for
+  // a question, and goes on when they answer.
+  | { outcome: "needs_input"; question: string; output?: TOutput };
+
+/**
+ * A question for an agent's inbox, answered with `msg.reply(answer)`.
+ */
+export const agentQuestion = eventType("agent/question", {
+  schema: staticSchema<AgentQuestionData>(),
+});
+
+/**
+ * The answer to an `agent/question`, or the word that there will not be one.
+ */
+export const agentAnswer = eventType("agent/answer", {
+  schema: staticSchema<AgentAnswerData>(),
+});
+
+/**
+ * How a run an agent started ended.
+ */
+export const agentFinished = eventType("agent/finished", {
+  schema: staticSchema<AgentFinishedData>(),
+});
+
+/**
+ * The data of `agent/message.result`: how the run that took a message ended,
+ * sent once for each message so its sender can match `async.data.id`.
+ */
+export type AgentMessageResultData = {
+  /**
+   * The ID of the message event this answers.
+   */
+  id: string;
+
+  /**
+   * The run that took the message.
+   */
+  run_id: string;
+} & MessageOutcome;
+
+/**
+ * How the run that took a message ended.
+ */
+export type MessageOutcome =
+  | {
+      status: "completed";
+      output?: Json;
+    }
+  | { status: "failed"; error: string }
+  | { status: "stopped" }
+
+  // The run ended by asking the sender a question: the answer is the next
+  // message to the thread.
+  | { status: "needs_input"; question: string };
+
+/**
+ * Tells the sender of a message how the run that took it ended.
+ */
+export const agentMessageResult = eventType("agent/message.result", {
+  schema: staticSchema<AgentMessageResultData>(),
+});
