@@ -141,6 +141,21 @@ describe("a job's shell state", () => {
     expect(stdout).toBe("hello");
   });
 
+  test("a failed command's merged output shows none of the report", async () => {
+    let merged = "";
+
+    await runJob(async () => {
+      try {
+        await $.sh`echo out; echo err >&2; exit 3`;
+      } catch (error) {
+        merged = (error as { mergedTail?: string }).mergedTail ?? "";
+      }
+    });
+
+    expect(merged).toContain("out");
+    expect(merged).not.toContain("__INGEST_SHELL_");
+  });
+
   test("a timed captured command moves the job the same way", async () => {
     const seen: string[] = [];
 

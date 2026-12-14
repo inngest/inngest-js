@@ -1434,7 +1434,8 @@ const createDeferredTools = <T extends object>(
 
       const tools = tryGetCurrentTools();
 
-      if (tools && !(prop in tools)) {
+      // `toJSON` is asked for by `JSON.stringify`, not by the user's code.
+      if (tools && !(prop in tools) && prop !== "toJSON") {
         throw new Error(
           `\`${name}.${prop}\` is not available in this run: add the middleware that provides it to the client's \`middleware\` option`,
         );

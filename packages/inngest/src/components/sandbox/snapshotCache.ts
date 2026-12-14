@@ -44,6 +44,9 @@ export interface SnapshotEntry {
 /** The longest a snapshot name can be. */
 const maxNameLength = 255;
 
+/** What a name always keeps free for its generation. */
+const generationRoom = 64;
+
 /**
  * Hash a string to a short, stable hex digest. Used for keys and for
  * shortening names that would otherwise be too long.
@@ -99,7 +102,10 @@ export const snapshotName = (entry: SnapshotEntry): string => {
     );
   }
 
-  const room = maxNameLength - 1 - generation.length;
+  // Generations up to `generationRoom` long all leave the slot the same room,
+  // so two generations of one long entry shorten to the same slot and the
+  // newer one still replaces the older.
+  const room = maxNameLength - 1 - Math.max(generation.length, generationRoom);
 
   if (room < 16) {
     throw new Error("A snapshot generation is too long to fit in a name.");
@@ -619,7 +625,7 @@ export const snapshotCache = (
         return (
           snapshotSlot(other.name) === slot &&
           other.name !== mine.name &&
-          other.createdAt <= mine.createdAt
+          other.createdAt < mine.createdAt
         );
       });
 

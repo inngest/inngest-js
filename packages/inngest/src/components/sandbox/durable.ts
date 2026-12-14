@@ -910,7 +910,13 @@ export const createDurableSandboxFacade = (
     );
 
     if (tools && exitCodes && exitCodes !== "any") {
-      checkExit(exitCodes, { command: text, ...toResult(result) });
+      const seen = toResult(result);
+
+      checkExit(exitCodes, {
+        command: text,
+        ...seen,
+        stdout: shell ? shell.strip(seen.stdout) : seen.stdout,
+      });
     }
 
     return toResult(result);

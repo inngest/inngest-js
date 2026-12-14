@@ -84,6 +84,45 @@ describe("sandbox.shell()", () => {
     });
   });
 
+  test("the value a variable had before a command changed or removed it is not reported", async () => {
+    const seen: string[] = [];
+    const { client } = createFakeClient((text, _count, request) => {
+      const ran = spawnSync("/bin/sh", ["-c", text], {
+        cwd: request.cwd ?? root,
+        env: {
+          PATH: process.env.PATH ?? "",
+          NODE_ENV: "test",
+          ...request.environment,
+        },
+        encoding: "utf8",
+      });
+
+      seen.push(ran.stdout);
+
+      return {
+        stdout: ran.stdout,
+        stderr: ran.stderr,
+        exitCode: ran.status ?? 1,
+      };
+    });
+    const fn = groupFunction(client, async (sandbox) => {
+      const sh = sandbox.shell({
+        cwd: root,
+        env: { GONE: "old-gone-value", CHANGED: "old-changed-value" },
+      });
+
+      await sh.$.sh`unset GONE; export CHANGED=new`;
+
+      return [await sh.$.sh`echo "[$GONE|$CHANGED]"`.text(), sh.env];
+    });
+
+    const { result } = await runAll(fn);
+
+    expect(result).toMatchObject({ data: ["[|new]", { CHANGED: "new" }] });
+    expect(seen.join("\n")).not.toContain("old-gone-value");
+    expect(seen.join("\n")).not.toContain("old-changed-value");
+  });
+
   test("unexported variables stay in their command, and output is clean", async () => {
     const { client } = realClient();
     const fn = groupFunction(client, async (sandbox) => {

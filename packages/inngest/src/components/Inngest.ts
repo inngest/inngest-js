@@ -150,6 +150,46 @@ export const replacedFnIdsSymbol = Symbol.for("inngest.replacedFnIds");
 export const syncHooksSymbol = Symbol.for("inngest.syncHooks");
 
 /**
+ * How long a sync waits for one hook. A hook is best effort, so one that
+ * stalls must not hold up the sync it follows.
+ */
+const syncHookTimeoutMs = 5_000;
+
+/**
+ * Runs the hooks a client registered for "the app was synced". A hook that
+ * throws or outlasts `timeoutMs` is logged and never fails the sync. A client
+ * from an SDK version without hooks has none.
+ * @internal
+ */
+export const runSyncHooks = async (
+  client: Inngest.Like,
+  timeoutMs = syncHookTimeoutMs,
+): Promise<void> => {
+  const { [syncHooksSymbol]: hooks, [internalLoggerSymbol]: logger } =
+    client as Partial<Pick<Inngest.Any, typeof syncHooksSymbol>> &
+      Partial<Pick<Inngest.Any, typeof internalLoggerSymbol>>;
+
+  for (const hook of hooks ?? []) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+      await Promise.race([
+        hook(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(`A sync hook took longer than ${timeoutMs}ms`));
+          }, timeoutMs);
+        }),
+      ]);
+    } catch (err) {
+      logger?.warn({ err }, "A sync hook failed");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+};
+
+/**
  * Symbol for accessing whether session propagation is enabled on this client.
  * @internal
  */

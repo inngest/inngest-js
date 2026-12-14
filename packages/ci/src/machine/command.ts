@@ -729,6 +729,9 @@ class CommandBuilder implements Command {
       settle: (stdout, exitCode) => {
         return this.settled(scope, start, stdout, exitCode);
       },
+      strip: (merged) => {
+        return stripShellReport(merged, start.marker);
+      },
     });
 
     await publishOutput(scope, stepId, "stdout", result.stdout);
@@ -1299,6 +1302,8 @@ const readResult = async (opts: {
   secrets: string[];
   /** Reads what a session added off stdout, before secrets are masked. */
   settle?: (stdout: string, exitCode: number) => string;
+  /** Takes what a session added off the merged output. */
+  strip?: (merged: string) => string;
 }): Promise<CommandResult> => {
   const { process } = opts;
 
@@ -1321,7 +1326,12 @@ const readResult = async (opts: {
     ),
     stderr: maskSecrets(output.stderr, opts.secrets),
     ...(output.merged
-      ? { merged: maskSecrets(output.merged, opts.secrets) }
+      ? {
+          merged: maskSecrets(
+            opts.strip ? opts.strip(output.merged) : output.merged,
+            opts.secrets,
+          ),
+        }
       : {}),
     truncated: output.truncated,
     ...processDuration(process),
