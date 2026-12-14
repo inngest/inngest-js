@@ -970,16 +970,11 @@ const lazySandbox = (
     created = raw.then(async (sandbox) => {
       // The checkout comes first, so skill files and setup can use it.
       if (resolvedRepo) {
-        const run = (runtime as SandboxRuntime).run;
-
         await checkoutRepo(
           sandbox,
           resolvedRepo,
           async () => {
-            // Minted inside a step, short-lived and read-only.
-            return run(`${name}:repo:token`, async () => {
-              return (await mintRepoToken(resolvedRepo.auth, "read")) ?? null;
-            });
+            return (await mintRepoToken(resolvedRepo.auth, "read")) ?? null;
           },
           `${name}:repo:checkout`,
         );

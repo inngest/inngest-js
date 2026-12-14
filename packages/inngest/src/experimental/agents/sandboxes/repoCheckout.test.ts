@@ -37,16 +37,21 @@ describe("checkoutRepo", () => {
       run: async (
         _id: unknown,
         argv: string[],
-        options: { environment?: Record<string, string> },
+        options: {
+          environment?: Record<string, string>;
+          "~environment"?: () => Promise<Record<string, string>>;
+        },
       ) => {
-        seen.push({
-          environment: options.environment ?? {},
-          script: argv.at(-1) ?? "",
-        });
+        const environment = {
+          ...options.environment,
+          ...(await options["~environment"]?.()),
+        };
+
+        seen.push({ environment, script: argv.at(-1) ?? "" });
 
         const result = spawnSync(argv[0] as string, argv.slice(1), {
           encoding: "utf8",
-          env: { ...env, ...options.environment },
+          env: { ...env, ...environment },
         });
 
         return {

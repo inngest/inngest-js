@@ -21,6 +21,7 @@ import {
   type SandboxOperationResultV1,
   type SandboxOperationV1,
   type SandboxRawTool,
+  withLateEnvironment,
 } from "./protocol.ts";
 import { createOneShotRunner, type OneShotRunner } from "./runners.ts";
 import { runCommandWithTools } from "./toolRunner.ts";
@@ -240,7 +241,10 @@ export class SandboxMiddleware extends Middleware.BaseMiddleware {
         async (recorded: SandboxOperationV1) => {
           const result = await executeAsStep(
             this.client,
-            restoreEnvironment(recorded, operation),
+            await withLateEnvironment(
+              restoreEnvironment(recorded, operation),
+              operation,
+            ),
           );
 
           return finish ? finish(result) : result;

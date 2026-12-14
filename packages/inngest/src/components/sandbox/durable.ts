@@ -34,6 +34,7 @@ import {
   type SandboxOperationV1,
   type SandboxRawToolResolver,
   type SandboxResultForAction,
+  setLateEnvironment,
   validateSandboxResult,
 } from "./protocol.ts";
 import { createShell } from "./shell.ts";
@@ -782,6 +783,7 @@ export const createDurableSandboxFacade = (
       exitCodes,
       shims,
       "~shell": shell,
+      "~environment": lateEnvironment,
       ...commandOptions
     } = options ?? {};
     // An MCP server in `tools` becomes its tools, named after its key; the
@@ -857,6 +859,16 @@ export const createDurableSandboxFacade = (
       target: sandboxTarget(ref),
       input: [input],
     });
+    if (lateEnvironment) {
+      if (tools) {
+        throw new SandboxValidationError(
+          "A command with a late environment can't have tools",
+        );
+      }
+
+      setLateEnvironment(operation, lateEnvironment);
+    }
+
     const toResult = (
       wire: SandboxResultForAction<"exec">,
     ): SandboxCommandResult => {

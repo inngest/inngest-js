@@ -273,6 +273,29 @@ describe("sandbox.shell()", () => {
     expect(JSON.stringify(steps)).not.toContain("hunter2");
   });
 
+  test("a late environment reaches the command and is in no step", async () => {
+    const { client } = realClient();
+    const fn = groupFunction(client, async (sandbox) => {
+      const result = await sandbox.commands.run(
+        "late",
+        ["/bin/sh", "-c", 'printf "%s" "${#LATE_TOKEN}"'],
+        {
+          environment: { LATE_TOKEN: "" },
+          "~environment": async () => {
+            return { LATE_TOKEN: "ghs_late_token" };
+          },
+        },
+      );
+
+      return result.stdout;
+    });
+
+    const { result, steps } = await runAll(fn);
+
+    expect(result).toMatchObject({ data: "14" });
+    expect(JSON.stringify(steps)).not.toContain("ghs_late_token");
+  });
+
   test("a value with newlines, a changed PATH, set -a all report cleanly", async () => {
     const { client } = realClient();
     const fn = groupFunction(client, async (sandbox) => {

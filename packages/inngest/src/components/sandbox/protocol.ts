@@ -769,6 +769,39 @@ export const restoreEnvironment = (
   return environment ? withEnvironment(recorded, environment) : recorded;
 };
 
+const lateEnvironments = new WeakMap<
+  object,
+  () => Promise<Record<string, string>>
+>();
+
+/**
+ * Gives an operation environment values that are read inside its step, as it
+ * runs, so a credential is never held outside the step or stored by one.
+ */
+export const setLateEnvironment = (
+  operation: SandboxOperationV1,
+  read: () => Promise<Record<string, string>>,
+): void => {
+  lateEnvironments.set(operation, read);
+};
+
+/**
+ * The operation to run, with the late environment of `original` read now.
+ */
+export const withLateEnvironment = async (
+  running: SandboxOperationV1,
+  original: SandboxOperationV1,
+): Promise<SandboxOperationV1> => {
+  const read = lateEnvironments.get(original);
+
+  return read
+    ? withEnvironment(running, {
+        ...environmentOf(running),
+        ...(await read()),
+      })
+    : running;
+};
+
 /**
  * The first error in `error`'s chain of causes that matches `schema`. A step's
  * failure reaches the handler as a `StepError`, with what the step threw

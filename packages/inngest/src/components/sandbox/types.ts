@@ -187,6 +187,11 @@ export interface SandboxCommandOptions {
    * and how to take its session report off stdout before the exit is judged.
    */
   "~shell"?: { text: string; strip: (stdout: string) => string };
+  /**
+   * @internal Environment read inside the command's step as it runs, over
+   * `environment`. Only a plain command takes it: no tools, no long timeout.
+   */
+  "~environment"?: () => Promise<Record<string, string>>;
 }
 
 /**
