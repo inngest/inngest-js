@@ -83,6 +83,22 @@ describe("waitForEvent", () => {
     });
   });
 
+  test("return TTL if compound duration string `timeout` given", async () => {
+    await expect(
+      step.waitForEvent("id", { event: "event", timeout: "1h30m" }),
+    ).resolves.toMatchObject({
+      opts: {
+        timeout: "1h30m",
+      },
+    });
+  });
+
+  test("rejects if unparseable string `timeout` given", async () => {
+    await expect(
+      step.waitForEvent("id", { event: "event", timeout: "not-a-duration" }),
+    ).rejects.toThrow(/Invalid time string/);
+  });
+
   test("round sub-second number `timeout` up to 1s", async () => {
     await expect(
       step.waitForEvent("id", { event: "event", timeout: 500 }),
@@ -743,6 +759,22 @@ describe("sleep", () => {
     await expect(step.sleep("id", "1m")).resolves.toMatchObject({
       name: "1m",
     });
+  });
+
+  test("parses compound duration string", async () => {
+    await expect(step.sleep("id", "1h30m")).resolves.toMatchObject({
+      name: "1h30m",
+    });
+    await expect(step.sleep("id", "1h 30m")).resolves.toMatchObject({
+      name: "1h30m",
+    });
+  });
+
+  test("rejects if unparseable duration string given", async () => {
+    await expect(step.sleep("id", "not-a-duration")).rejects.toThrow(
+      /Invalid time string/,
+    );
+    await expect(step.sleep("id", "")).rejects.toThrow(/Invalid time string/);
   });
 
   test("parses Temporal.Duration", async () => {
