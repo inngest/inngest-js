@@ -1,6 +1,6 @@
 import type { StaleDispatchError } from "../api/api.ts";
 import type { DeferredFunction } from "../components/DeferredFunction.ts";
-import type { LoopFunction } from "../components/LoopFunction.ts";
+import type { ObjectFunction } from "../components/ObjectFunction.ts";
 
 /**
  * Property name used to stamp SDK-internal metadata onto objects. The tilde
@@ -9,7 +9,7 @@ import type { LoopFunction } from "../components/LoopFunction.ts";
 export const markerKey = "~inngest" as const;
 
 export type Marker = {
-  kind?: "DeferredFunction" | "LoopFunction" | "StaleDispatchError";
+  kind?: "DeferredFunction" | "ObjectFunction" | "StaleDispatchError";
 };
 
 function getMarker(value: unknown): Marker | undefined {
@@ -29,8 +29,8 @@ export function isDeferredFunction(
   return getMarker(value)?.kind === "DeferredFunction";
 }
 
-export function isLoopFunction(value: unknown): value is LoopFunction.Any {
-  return getMarker(value)?.kind === "LoopFunction";
+export function isObjectFunction(value: unknown): value is ObjectFunction.Any {
+  return getMarker(value)?.kind === "ObjectFunction";
 }
 
 export function isStaleDispatchError(
