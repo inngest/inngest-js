@@ -1,6 +1,10 @@
 import { envKeys } from "../../helpers/consts.ts";
 import { getProcessEnv } from "../../helpers/env.ts";
-import { type Inngest, internalLoggerSymbol } from "../Inngest.ts";
+import {
+  type Inngest,
+  internalLoggerSymbol,
+  runSyncHooks,
+} from "../Inngest.ts";
 import { prepareConnectionConfig } from "./config.ts";
 import { getHostname } from "./os.ts";
 import { type ConnectionStrategy, createStrategy } from "./strategies/index.ts";
@@ -180,6 +184,15 @@ class WebSocketWorkerConnection implements WorkerConnection {
 
     // Delegate to the strategy
     await this.strategy.connect(attempt);
+
+    // The connection is active and the worker is ready, which is what a
+    // `serve()` sync means for a connect app: run the same hooks the comm
+    // handler runs through its PUT branch, so an app that only connects is
+    // discoverable too. They dedupe, so running them on every connect is
+    // safe.
+    for (const app of this.options.apps) {
+      await runSyncHooks(app.client);
+    }
   }
 }
 

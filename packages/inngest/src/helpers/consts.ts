@@ -232,6 +232,19 @@ export enum internalEvents {
    * Triggers a deferred function. The backend emits this.
    */
   DeferredSchedule = "inngest/deferred.schedule",
+
+  /**
+   * the backend sends this event to start an object run when the tick interval
+   * of the object passes.  `data.key` is the object key.
+   */
+  ObjectTick = "inngest/object.tick",
+
+  /**
+   * the backend sends this event to start an object run when a wake from
+   * `object.wake()` is due.  `data.key` is the object key and `data.id` is the
+   * wake id.
+   */
+  ObjectWake = "inngest/object.wake",
 }
 
 /**

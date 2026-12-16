@@ -19,6 +19,7 @@ import {
 import { undefinedToNull } from "../../helpers/functions.js";
 import {
   isDeferredFunction,
+  isObjectFunction,
   isStaleDispatchError,
 } from "../../helpers/marker.ts";
 import {
@@ -110,6 +111,11 @@ import {
   unseenSteps,
 } from "./inboxState.ts";
 import { isLazyOp, LazyOps } from "./lazyOps.ts";
+import {
+  type ObjectReturnData,
+  ObjectRun,
+  objectRejectedOps,
+} from "./object.ts";
 import { clientProcessorMap } from "./otel/access.ts";
 import {
   type AIMetadata,
@@ -149,6 +155,11 @@ function errorMessage(error: unknown): string {
  * Placeholder step ID used when completing a checkpointed run.
  */
 const RUN_COMPLETE_STEP_ID = "complete";
+
+/**
+ * the id and name of the `ObjectReturn` opcode that ends an object run.
+ */
+const OBJECT_RETURN_STEP_ID = "object";
 
 const STEP_NOT_FOUND_MAX_FOUND_STEPS = 25;
 
@@ -200,6 +211,12 @@ class InngestExecutionEngine
     return Promise.resolve();
   };
   private failuresAreFinal = false;
+
+  /**
+   * set when the function is an object and this request runs its main handler.
+   */
+  private objectRun?: ObjectRun;
+  private objectResult?: ObjectReturnData;
   private middlewareManager: MiddlewareManager;
   /**
    * Close the stream via {@link streamCloseSucceeded}, {@link streamCloseFailed},
@@ -286,12 +303,23 @@ class InngestExecutionEngine
         ),
     });
     this.state = this.createExecutionState();
+    this.objectRun = this.createObjectRun();
     this.fnArg = this.createFnArg();
 
-    // Setup middleware
+    // Setup middleware. A function's own middleware applies wherever the
+    // function executes: the comm handler appends it to the instances it
+    // builds, and an execution created any other way (a test, an internal
+    // call) builds it here, or a function whose body needs what its middleware
+    // adds would run without it. Listed once, however many levels name it.
+    const mwClasses = [
+      ...(this.options.client.middleware || []),
+      ...((this.options.fn.opts.middleware ?? []) as Middleware.Class[]),
+    ].filter((Cls, at, all) => {
+      return all.indexOf(Cls) === at;
+    });
     const mwInstances =
       this.options.middlewareInstances ??
-      (this.options.client.middleware || []).map((Cls) => {
+      mwClasses.map((Cls) => {
         return new Cls({ client: this.options.client });
       });
     this.middlewareManager = new MiddlewareManager(
@@ -332,6 +360,7 @@ class InngestExecutionEngine
             execution: {
               ctx: this.fnArg,
               instance: this,
+              functionId: this.options.fn.id(),
               executorCapabilities: this.options.executorCapabilities,
               inbox: {
                 read: (inbox: string, taken: number, wait: string) => {
@@ -429,6 +458,12 @@ class InngestExecutionEngine
 
               return this._start(() => {
                 span.end();
+                //
+                // A root span dropped by the sampler never reaches the
+                // processor when it ends, so say so explicitly.
+                clientProcessorMap
+                  .get(this.options.client)
+                  ?.clearStartingSpan(span);
                 if (aiMetadataScope) {
                   metadataSpanProcessor.endScope(aiMetadataScope);
                 }
@@ -1421,6 +1456,12 @@ class InngestExecutionEngine
           data = await this.options.createResponse(jsonResponse(resultData));
         }
 
+        // an object run ends with an `ObjectReturn` opcode in place of a plain 200.
+        // the executor fails an object run that ends without one.
+        if (this.objectRun && this.objectResult) {
+          return this.objectReturn(this.objectResult, data);
+        }
+
         // Terminal. `attachLazyOps` only adds `RunComplete` when lazy ops
         // (e.g. `defer` calls) are buffered, so the executor receives them
         // and finalizes in one round-trip. Otherwise this is a plain 200.
@@ -1533,6 +1574,23 @@ class InngestExecutionEngine
                 steps,
               };
             }
+          }
+
+          // the executor does not accept an `ObjectReturn` in a checkpoint.  the
+          // steps that are not checkpointed yet go in the same response,
+          // before the `ObjectReturn`, so the executor saves them before it
+          // commits the state.
+          if (
+            output?.type === "steps-found" &&
+            output.steps.some((step) => step.op === StepOpCode.ObjectReturn)
+          ) {
+            return {
+              ...output,
+              steps: [
+                ...this.state.checkpointingStepBuffer,
+                ...output.steps,
+              ] as [OutgoingOp, ...OutgoingOp[]],
+            };
           }
 
           if (output?.type === "steps-found" && lazyOps.length) {
@@ -1971,6 +2029,7 @@ class InngestExecutionEngine
     }
 
     const innerHandler: () => Promise<unknown> = async () => {
+      this.objectRun?.assertRequest();
       await this.validateEventSchemas();
       return this.userFnToRun(this.fnArg);
     };
@@ -1979,6 +2038,11 @@ class InngestExecutionEngine
 
     runAsPromise(runHandler)
       .then(async (data) => {
+        if (this.objectRun) {
+          const { state } = this.fnArg as unknown as { state?: unknown };
+          this.objectResult = this.objectRun.result(state);
+        }
+
         await this.middlewareManager.onRunComplete(data);
         this.state.setCheckpoint({ type: "function-resolved", data });
       })
@@ -2102,6 +2166,12 @@ class InngestExecutionEngine
       // schema. This catches type mismatches from serialization (e.g. a
       // Date that becomes an ISO string over the wire).
       await this.validateDeferEventSchema();
+      return;
+    }
+
+    // a tick, a wake, and a subscribed event are not in the triggers of the
+    // object, so they have no schema to check.
+    if (this.objectRun && this.objectRun.input.kind !== "event") {
       return;
     }
 
@@ -2253,6 +2323,68 @@ class InngestExecutionEngine
     }
   }
 
+  /**
+   * builds the result that ends an object run.  it holds one `ObjectReturn` opcode
+   * with the state the handler left in `ctx.state`.
+   */
+  private objectReturn(
+    objectResult: ObjectReturnData,
+    returned: unknown,
+  ): ExecutionResult {
+    if (returned !== undefined && returned !== null) {
+      this.options.client[internalLoggerSymbol].warn(
+        { runId: this.fnArg.runId },
+        "object handler returned a value.  the value is dropped.  change `state` to keep data",
+      );
+    }
+
+    return {
+      type: "steps-found",
+      ctx: this.fnArg,
+      ops: this.ops,
+      steps: [
+        {
+          op: StepOpCode.ObjectReturn,
+          id: hashId(OBJECT_RETURN_STEP_ID),
+          name: OBJECT_RETURN_STEP_ID,
+          data: objectResult,
+        },
+      ],
+    };
+  }
+
+  /**
+   * returns the object run for a request that runs the main handler of an object
+   * function.
+   */
+  private createObjectRun(): ObjectRun | undefined {
+    const { fn, handlerKind } = this.options;
+    if (!isObjectFunction(fn) || (handlerKind ?? "main") !== "main") {
+      return undefined;
+    }
+
+    return new ObjectRun({
+      kind: fn.object.kind,
+      fnId: fn.id(this.options.client.id),
+      initialState: fn.initialState,
+      request: this.options.object,
+      runId: this.options.runId,
+      fetchInbox: async (runId, inboxId) => {
+        const res = await this.options.client["inngestApi"].getObjectInbox(
+          runId,
+          inboxId,
+        );
+        if (!res.ok) {
+          throw new Error(
+            `failed to read object inbox "${inboxId}": ${res.error?.error}`,
+          );
+        }
+        return res.value;
+      },
+      isInStep: () => Boolean(this.state.executingStep),
+    });
+  }
+
   private createExecutionState(): ExecutionState {
     const d = createDeferredPromiseWithStack<Checkpoint>();
     let checkpointResolve = d.deferred.resolve;
@@ -2353,6 +2485,22 @@ class InngestExecutionEngine
       group: createGroupTools({ experimentStepRun }),
       defer,
     } as unknown as Context.Any;
+
+    fnArg.event = addEventIs(fnArg.event);
+    if (fnArg.events) {
+      fnArg.events = fnArg.events.map((event) => {
+        return addEventIs(event);
+      }) as typeof fnArg.events;
+    }
+
+    if (this.objectRun) {
+      Object.assign(fnArg, {
+        state: this.objectRun.state,
+        input: this.objectRun.input,
+        object: this.objectRun.tools,
+        defer: this.objectDefer(),
+      });
+    }
 
     fnArg.event = addEventIs(fnArg.event);
     if (fnArg.events) {
@@ -2657,6 +2805,15 @@ class InngestExecutionEngine
         );
       }
 
+      // an object waits with `object.wake` or `object.subscribe`.  the run fails
+      // without retry, because a retry makes the same call.
+      const rejected = this.objectRun ? objectRejectedOps[opId.op] : undefined;
+      if (rejected) {
+        throw new NonRetriableError(
+          `${rejected} is not allowed in an object handler.  use object.wake or object.subscribe instead`,
+        );
+      }
+
       // Opcode-only sync ops (e.g. `DeferAdd`) are fire-and-forget and
       // not user-addressable as steps: they have no handler, no
       // memoization, and shouldn't fire any step middleware (`wrapStep`,
@@ -2957,6 +3114,22 @@ class InngestExecutionEngine
     const defer = this.buildDefer(stepHandler);
 
     return { step: baseTools, defer };
+  }
+
+  /**
+   * returns the `defer` of an object handler.  the executor accepts only step
+   * outputs next to an `ObjectReturn`, so a `DeferAdd` opcode in the last
+   * response fails the run.  the call is logged and skipped.
+   */
+  private objectDefer(): DeferFn {
+    return () => {
+      this.options.client[internalLoggerSymbol].error(
+        { runId: this.fnArg.runId },
+        "defer skipped: defer is not supported in an object handler",
+      );
+
+      return { abort: () => {} };
+    };
   }
 
   /**

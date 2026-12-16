@@ -79,10 +79,12 @@ export {
 } from "./components/triggers/triggers.ts";
 export type {
   BaseContextWithTriggers,
+  ContextWithTriggers,
   EventIs,
   EventShape,
   EventTypeToShape,
   HandlerWithTriggers,
+  ReceivedEvent,
 } from "./components/triggers/typeHelpers";
 export {
   isInngest,

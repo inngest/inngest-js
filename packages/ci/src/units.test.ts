@@ -9,9 +9,11 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { snapshotName } from "inngest/experimental";
 import { describe, expect, test } from "vitest";
 import { cacheScopes, lookupCache } from "./cache/cache.ts";
-import { formatName } from "./cache/names.ts";
+import type { SnapshotName } from "./cache/names.ts";
+import { snapshotEntry } from "./cache/names.ts";
 import { CiUsageError, CommandFailedError } from "./errors.ts";
 import {
   batchAnnotations,
@@ -126,6 +128,50 @@ describe("$ parsing", () => {
         ["it's fine"] as any,
       ),
     ).toBe(`echo 'it'\\''s fine' && pnpm test`);
+  });
+
+  test.each([
+    "cat <<EOF\n",
+    "cat <<-EOF\n\t",
+    "cat <<'EOF'\n",
+    'cat <<"EOF"\n',
+    "cat <\\\n<EOF\n",
+    "# '\ncat <<EOF\n'\n",
+    'echo "$(cat <<EOF\n"\n',
+    "cat <<EOF\nstatic\nEOF\nprintf %s ",
+  ])("$.sh rejects interpolated heredocs in %j", (prefix) => {
+    expect(() => {
+      return buildShellString([prefix, "\nEOF"], ["$(printf INJECTED >&2)"]);
+    }).toThrow(CiUsageError);
+  });
+
+  test.each([
+    "echo `cat <\\\\\n<EOF\n",
+    "echo `cat <<EOF\n",
+    "echo `echo ",
+    'echo "`echo `" ',
+    "echo '`' ",
+    "echo \\` ",
+  ])("$.sh rejects values in a template with a backtick in %j", (prefix) => {
+    expect(() => {
+      return buildShellString([prefix, "\nEOF\n`"], ["$(printf INJECTED >&2)"]);
+    }).toThrow(CiUsageError);
+  });
+
+  test("$.sh preserves static backticks and backticks in data", () => {
+    expect(buildShellString(["echo `date`"], [])).toBe("echo `date`");
+    expect(buildShellString(["printf %s ", ""], ["`date`"])).toBe(
+      "printf %s '`date`'",
+    );
+  });
+
+  test("$.sh preserves static heredocs and heredoc markers in data", () => {
+    expect(buildShellString(["cat <<EOF\nstatic\nEOF"], [])).toBe(
+      "cat <<EOF\nstatic\nEOF",
+    );
+    expect(buildShellString(["printf %s ", ""], ["<<EOF"])).toBe(
+      "printf %s '<<EOF'",
+    );
   });
 
   test("shellEscape quotes quotes", () => {
@@ -770,13 +816,19 @@ describe("formatting", () => {
   });
 });
 
+/** The name a snapshot has. */
+const formatName = (name: SnapshotName): string => {
+  return snapshotName(snapshotEntry(name));
+};
+
 describe("looking a cached snapshot up by name", () => {
-  const name = formatName({
+  const entry = snapshotEntry({
     kind: "cache",
     scope: "global",
     jobId: "setup",
     ownKey: "k1",
   });
+  const name = snapshotName(entry);
 
   // One moment for every fixture, so two snapshots built apart still match.
   const now = Date.now();
@@ -820,7 +872,7 @@ describe("looking a cached snapshot up by name", () => {
     return lookupCache(
       scope,
       { key: "v1", scope: "global" },
-      { ownKey: "k1", key: {}, name },
+      { ownKey: "k1", key: {}, entry },
       exclude,
     );
   };
@@ -921,7 +973,10 @@ describe("snapshot names", () => {
       ownKey: "abd",
     });
 
-    expect(long).toHaveLength(255);
+    // Room is kept for the longest generation, so every generation of one
+    // entry shares a slot.
+    expect(long.length).toBeLessThanOrEqual(255);
+    expect(long.length).toBeGreaterThan(180);
     expect(long.startsWith("ci/main/jjj")).toBe(true);
     expect(long).not.toBe(other);
   });
@@ -936,7 +991,7 @@ describe("snapshot names", () => {
       });
     };
 
-    expect(name("j".repeat(300), "a")).toHaveLength(255);
+    expect(name("j".repeat(300), "a").length).toBeLessThanOrEqual(255);
     expect(name("j".repeat(300), "a").endsWith("/a")).toBe(true);
 
     // Differing only after the cut-off point of a long name.

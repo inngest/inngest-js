@@ -5,18 +5,23 @@
  * and the step IDs of commands that repeat or run together.
  */
 
-import { runFnWithStack } from "../../test/helpers.ts";
-import { type OutgoingOp, StepOpCode } from "../../types.ts";
-import { _internals } from "../execution/engine.ts";
-import type { InngestFunction } from "../InngestFunction.ts";
+import { spawnSync } from "node:child_process";
 import { StepError } from "../StepError.ts";
 import { clip, commandFailure, getCommandError } from "./commandError.ts";
 import {
   buildArgv,
   buildShellString,
   commandId,
+  createDollar,
   type DollarValue,
 } from "./dollar.ts";
+import {
+  createFakeClient,
+  findStep,
+  groupFunction,
+  rowSpans,
+  runAll,
+} from "./dollar-fixtures.ts";
 import {
   createClient,
   ranStep,
@@ -24,317 +29,6 @@ import {
   sandboxResource,
 } from "./test-helpers.ts";
 import { type DurableSandbox, SandboxValidationError } from "./types.ts";
-
-type Script = {
-  stdout?: string;
-  stderr?: string;
-  exitCode?: number;
-  /**
-   * The exec answers with the sandbox's timeout error.
-   */
-  timesOut?: boolean;
-  /**
-   * How many wait windows pass with a process still running.
-   */
-  runningWaits?: number;
-  /**
-   * A process never exits by itself, and ends when signalled.
-   */
-  neverExits?: boolean;
-  /**
-   * A process ends killed by this signal, with no exit code.
-   */
-  exitSignal?: number;
-  /**
-   * A process ends in this state, with no exit code.
-   */
-  endsAs?: "LOST" | "FAILED";
-};
-
-const base64 = (text: string): string => {
-  return Buffer.from(text).toString("base64");
-};
-
-type Exec = { body: Record<string, unknown> };
-
-type Process = { script: Script; waits: number; killedBy?: number };
-
-/**
- * A client whose commands answer from `script`, which is given the command's
- * text and the number of times that command has run. Every REST call is kept.
- */
-const createFakeClient = (
-  script: (text: string, count: number) => Script = (text, count) => {
-    return { stdout: `${text}#${count}` };
-  },
-) => {
-  const execs: Exec[] = [];
-  const signals: unknown[] = [];
-  const counts = new Map<string, number>();
-  const processes = new Map<string, Process>();
-
-  const run = (command: string[]) => {
-    const text = command[0] === "/bin/sh" ? command[2]! : command.join(" ");
-    const count = (counts.get(text) ?? 0) + 1;
-
-    counts.set(text, count);
-
-    return script(text, count);
-  };
-
-  const client = createClient((path, method, { body }) => {
-    if (path.endsWith("/exec")) {
-      const parsed = JSON.parse(String(body)) as { command: string[] };
-
-      execs.push({ body: parsed });
-      const result = run(parsed.command);
-
-      if (result.timesOut) {
-        return Response.json(
-          {
-            errors: [{ code: "sandbox_exec_timed_out", message: "timed out" }],
-          },
-          { status: 504 },
-        );
-      }
-
-      return Response.json({
-        data: {
-          stdout: base64(result.stdout ?? ""),
-          stderr: base64(result.stderr ?? ""),
-          encoding: "base64",
-          exitCode: result.exitCode ?? 0,
-        },
-      });
-    }
-
-    if (path.endsWith("/processes") && method === "POST") {
-      const parsed = JSON.parse(String(body)) as { command: string[] };
-      const id = `33333333-3333-4333-8333-${String(processes.size + 1).padStart(12, "0")}`;
-
-      execs.push({ body: parsed });
-      processes.set(id, { script: run(parsed.command), waits: 0 });
-
-      return Response.json(
-        {
-          data: {
-            id,
-            command: parsed.command,
-            pid: 7,
-            state: "RUNNING",
-            startedAt: "2026-07-28T00:00:00Z",
-          },
-        },
-        { status: 201 },
-      );
-    }
-
-    const id = /\/processes\/([^/]+)\//.exec(path)?.[1] ?? "";
-    const process = processes.get(id);
-
-    if (process && path.endsWith("/wait")) {
-      const { script: current } = process;
-
-      process.waits++;
-
-      if (process.killedBy !== undefined) {
-        return Response.json({
-          data: { id, state: "KILLED", terminationSignal: process.killedBy },
-        });
-      }
-
-      if (current.neverExits || process.waits <= (current.runningWaits ?? 0)) {
-        return Response.json(
-          {
-            errors: [
-              {
-                code: "sandbox_process_wait_timed_out",
-                message: "wait timed out",
-              },
-            ],
-          },
-          { status: 408 },
-        );
-      }
-
-      if (current.endsAs) {
-        return Response.json({ data: { id, state: current.endsAs } });
-      }
-
-      if (current.exitSignal !== undefined) {
-        return Response.json({
-          data: { id, state: "KILLED", terminationSignal: current.exitSignal },
-        });
-      }
-
-      return Response.json({
-        data: { id, state: "EXITED", exitCode: current.exitCode ?? 0 },
-      });
-    }
-
-    if (process && path.endsWith("/signals")) {
-      const signal = JSON.parse(String(body)) as { signal: number };
-
-      signals.push(signal);
-
-      process.killedBy = signal.signal;
-
-      return new Response(null, { status: 204 });
-    }
-
-    if (process && path.endsWith("/output")) {
-      return Response.json({
-        data: {
-          chunks: [
-            {
-              stream: "STDOUT",
-              data: base64(process.script.stdout ?? ""),
-              encoding: "base64",
-            },
-            {
-              stream: "STDERR",
-              data: base64(process.script.stderr ?? ""),
-              encoding: "base64",
-            },
-          ],
-        },
-      });
-    }
-
-    if (path === "/v2/sandboxes" && method === "GET") {
-      return Response.json({
-        data: [sandboxResource],
-        metadata: { fetchedAt: "2026-07-28T00:00:00Z" },
-        page: { hasMore: false, limit: 100 },
-      });
-    }
-
-    if (path === "/v2/sandboxes" && method === "POST") {
-      return Response.json({ data: sandboxResource }, { status: 201 });
-    }
-
-    if (path.endsWith("/pause") || path.endsWith("/resume")) {
-      return Response.json({ data: sandboxResource });
-    }
-
-    if (method === "DELETE") {
-      return new Response(null, { status: 204 });
-    }
-
-    return undefined;
-  });
-
-  return { client, execs, signals };
-};
-
-/**
- * Run `fn` request by request, running whatever steps each request finds, and
- * return the IDs that ran in order, the steps, and how the function ended.
- */
-const runAll = async (fn: InngestFunction.Any) => {
-  const priorDefers = Object.fromEntries(
-    ["box", "one", "two", "scoped"].map((name) => {
-      return [_internals.hashId(`${name}:cleanup`), {}];
-    }),
-  );
-  const ran: string[] = [];
-  const hashed: string[] = [];
-  const steps: OutgoingOp[] = [];
-  let stepState: Parameters<typeof runFnWithStack>[1] = {};
-
-  const memoize = (step: OutgoingOp) => {
-    ran.push(step.userland?.id ?? step.id);
-    hashed.push(step.id);
-    steps.push(step);
-    stepState = {
-      ...stepState,
-      [step.id]: step.error
-        ? { id: step.id, error: step.error }
-        : { id: step.id, data: step.data },
-    };
-  };
-
-  for (let request = 0; request < 80; request++) {
-    const result = await runFnWithStack(fn, stepState, { priorDefers });
-    const complete =
-      result.type === "steps-found"
-        ? result.steps.find((step) => {
-            return step.id === _internals.hashId("complete");
-          })
-        : undefined;
-
-    if (complete) {
-      return {
-        ran,
-        hashed,
-        steps,
-        result: {
-          type:
-            complete.op === StepOpCode.RunComplete
-              ? ("function-resolved" as const)
-              : ("function-rejected" as const),
-          data: complete.data,
-        },
-      };
-    }
-
-    if (result.type === "step-ran") {
-      memoize(result.step);
-    } else if (result.type === "steps-found") {
-      for (const found of result.steps) {
-        const done = await runFnWithStack(fn, stepState, {
-          runStep: found.id,
-          priorDefers,
-        });
-        const step = ranStep(done);
-
-        if (step) {
-          memoize(step);
-        }
-      }
-    } else {
-      return { ran, hashed, steps, result };
-    }
-  }
-
-  throw new Error("The function did not finish");
-};
-
-const findStep = (steps: OutgoingOp[], id: string) => {
-  return steps.find((step) => {
-    return step.userland?.id === id;
-  });
-};
-
-/**
- * The distinct `$` row spans of the steps of one command, so one means that
- * all its steps are one row.
- */
-const rowSpans = (steps: OutgoingOp[], id: string): Set<string> => {
-  return new Set(
-    steps
-      .filter((step) => {
-        return step.userland?.id?.startsWith(id);
-      })
-      .map((step) => {
-        return JSON.stringify(
-          (step.opts?.span as { kind: string; name: string }[]).at(-1),
-        );
-      }),
-  );
-};
-
-const groupFunction = (
-  client: ReturnType<typeof createFakeClient>["client"],
-  callback: (sandbox: DurableSandbox) => Promise<unknown>,
-) => {
-  return client.createFunction(
-    { id: "dollar", triggers: [{ event: "dollar/run" }] },
-    async ({ group }) => {
-      return group.sandbox("box", callback);
-    },
-  );
-};
 
 const argv = (
   strings: TemplateStringsArray,
@@ -395,6 +89,140 @@ describe("templates", () => {
     expect(() => {
       return shell`echo "a" ${"b"} 'c d' ${input} "e\\"f" ${input}`;
     }).not.toThrow();
+  });
+
+  test.each([
+    "cat <<EOF\n",
+    "cat <<-EOF\n\t",
+    "cat <<'EOF'\n",
+    'cat <<"EOF"\n',
+    "cat <<E'OF'\n",
+    "cat <<\\EOF\n",
+    "cat 3<<EOF\n",
+    "cat <<FIRST <<SECOND\n",
+    "cat <<EOF\n'\"\\\n",
+    "cat <\\\n<EOF\n",
+    "cat \\\n<<EOF\n",
+    "echo $(cat <<EOF\n",
+    "# '\ncat <<EOF\n'\n",
+    'echo "$(cat <<EOF\n"\n',
+    "cat <<EOF\nstatic\nEOF\nprintf %s ",
+  ])("$.sh refuses values after a heredoc operator in %j", (prefix) => {
+    expect(() => {
+      return buildShellString([prefix, "\nEOF"], ["$(printf INJECTED >&2)"]);
+    }).toThrow(SandboxValidationError);
+  });
+
+  test("$.sh refuses interpolated heredoc delimiters and arrays", () => {
+    expect(() => {
+      return shell`cat <<${"EOF"}\nstatic\nEOF`;
+    }).toThrow(SandboxValidationError);
+    expect(() => {
+      return shell`cat <<EOF\n${["$(printf INJECTED >&2)"]}\nEOF`;
+    }).toThrow(SandboxValidationError);
+  });
+
+  test("$.sh rejects heredoc injection before starting a command", () => {
+    const run = vi.fn<DurableSandbox["commands"]["run"]>();
+    const dollar = createDollar(run);
+    const input = "$(printf INJECTED >&2)";
+
+    expect(() => {
+      return dollar.sh`cat <<EOF
+${input}
+EOF`;
+    }).toThrow(SandboxValidationError);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  test("$.sh rejects values even outside the heredoc body", () => {
+    expect(() => {
+      return shell`printf %s ${"safe"}; cat <<EOF\nstatic\nEOF`;
+    }).toThrow(SandboxValidationError);
+  });
+
+  test("$.sh rejects quoted and escaped heredoc markers in static text", () => {
+    expect(() => {
+      return shell`printf %s '<<EOF' ${"safe"}`;
+    }).toThrow(SandboxValidationError);
+    expect(() => {
+      return shell`printf %s "<<EOF" ${"safe"}`;
+    }).toThrow(SandboxValidationError);
+    expect(() => {
+      return shell`printf %s \\<<EOF ${"safe"}`;
+    }).toThrow(SandboxValidationError);
+    expect(() => {
+      return shell`printf %s \\<\\<EOF ${"safe"}`;
+    }).not.toThrow();
+  });
+
+  test("$.sh preserves static heredocs, dropped values, and markers in data", () => {
+    expect(shell`cat <<EOF\nstatic\nEOF`).toBe("cat <<EOF\nstatic\nEOF");
+    expect(shell`cat <<EOF\n${false}${null}${undefined}\nEOF`).toBe(
+      "cat <<EOF\n\nEOF",
+    );
+    expect(shell`printf %s ${"<<EOF"} ${"safe"}`).toBe(
+      "printf %s '<<EOF' 'safe'",
+    );
+  });
+
+  test("$.sh rejects heredoc markers split by dropped values", () => {
+    expect(() => {
+      return shell`cat <${false}<EOF\n${"$(printf INJECTED >&2)"}\nEOF`;
+    }).toThrow(SandboxValidationError);
+  });
+
+  test.each([
+    "echo `cat <\\\\\n<EOF\n",
+    "echo `cat <<EOF\n",
+    "echo `echo ",
+    'echo "`echo `" ',
+    "echo '`' ",
+    "echo \\` ",
+  ])("$.sh refuses values in a template with a backtick in %j", (prefix) => {
+    expect(() => {
+      return buildShellString([prefix, "\nEOF\n`"], ["$(printf INJECTED >&2)"]);
+    }).toThrow(SandboxValidationError);
+  });
+
+  test("$.sh refuses values after a closed backtick substitution", () => {
+    expect(() => {
+      return shell`echo \`date\` ${"safe"}`;
+    }).toThrow(SandboxValidationError);
+  });
+
+  test("$.sh preserves static backticks, dropped values, and backticks in data", () => {
+    expect(shell`echo \`date\``).toBe("echo `date`");
+    expect(shell`echo \`date\` ${false}${null}${undefined}`).toBe(
+      "echo `date` ",
+    );
+    expect(shell`printf %s ${"`date`"}`).toBe("printf %s '`date`'");
+  });
+
+  test("$.sh keeps a value with backticks literal inside $()", () => {
+    const input = "x`; printf INJECTED >&2; echo `y";
+    const result = spawnSync(
+      "/bin/sh",
+      ["-c", shell`echo $(printf %s ${input})`],
+      {
+        encoding: "utf8",
+      },
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(`${input}\n`);
+    expect(result.stderr).toBe("");
+  });
+
+  test("$.sh writes untrusted text literally with printf", () => {
+    const input = "$(printf INJECTED >&2)\n`printf INJECTED >&2`\n'\nEOF";
+    const result = spawnSync("/bin/sh", ["-c", shell`printf %s ${input}`], {
+      encoding: "utf8",
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(input);
+    expect(result.stderr).toBe("");
   });
 
   test("the default step ID is the command, cut to 60 characters", () => {
@@ -1148,6 +976,110 @@ describe("step IDs", () => {
 
     expect(result).toMatchObject({ type: "function-resolved" });
     expect(new Set(hashed).size).toBe(hashed.length);
+  });
+
+  test("chaining options preserves a configured id, and an explicit id overrides it", async () => {
+    const { client, execs } = createFakeClient();
+    const fn = groupFunction(client, async (sandbox) => {
+      const migrate$ = sandbox.$({ id: "run-migrations", cwd: "/app" });
+
+      await migrate$({ timeout: 10_000 })`npx prisma migrate deploy`;
+      await migrate$({ id: undefined, env: { A: "1" } })`echo one`;
+      await migrate$({ id: "override-step" })`echo two`;
+      await migrate$`echo three`;
+    });
+
+    const { ran, hashed } = await runAll(fn);
+
+    expect(ran).toEqual([
+      "box",
+      "run-migrations",
+      "run-migrations",
+      "override-step",
+      "run-migrations",
+      "box:destroy",
+    ]);
+    expect(new Set(hashed).size).toBe(hashed.length);
+    expect(
+      execs.map((exec) => {
+        return exec.body;
+      }),
+    ).toMatchObject([
+      {
+        command: ["npx", "prisma", "migrate", "deploy"],
+        cwd: "/app",
+        timeout: "10000ms",
+      },
+      {
+        command: ["echo", "one"],
+        cwd: "/app",
+        environment: { A: "1" },
+      },
+      {
+        command: ["echo", "two"],
+        cwd: "/app",
+      },
+      {
+        command: ["echo", "three"],
+        cwd: "/app",
+      },
+    ]);
+  });
+
+  test("multi-level chaining preserves id across argv and $.sh, and defaults to commandId when unset", async () => {
+    const { client, execs } = createFakeClient();
+    const fn = groupFunction(client, async (sandbox) => {
+      const named$ = sandbox.$({ id: "deploy", cwd: "/app", env: { A: "1" } })({
+        timeout: "10s",
+        env: { B: "2" },
+      })({ exitCodes: [0, 1] });
+      const unnamed$ = sandbox.$({ cwd: "/app" })({ timeout: "10s" });
+
+      await named$`echo argv`;
+      await named$.sh`echo shell | cat`;
+      await unnamed$`echo default`;
+      await unnamed$.sh`echo default-sh | cat`;
+    });
+
+    const { ran, hashed } = await runAll(fn);
+
+    expect(ran).toEqual([
+      "box",
+      "deploy",
+      "deploy",
+      "echo default",
+      "echo default-sh | cat",
+      "box:destroy",
+    ]);
+    expect(new Set(hashed).size).toBe(hashed.length);
+    expect(
+      execs.map((exec) => {
+        return exec.body;
+      }),
+    ).toMatchObject([
+      {
+        command: ["echo", "argv"],
+        cwd: "/app",
+        environment: { A: "1", B: "2" },
+        timeout: "10000ms",
+      },
+      {
+        command: ["/bin/sh", "-c", "echo shell | cat"],
+        cwd: "/app",
+        environment: { A: "1", B: "2" },
+        timeout: "10000ms",
+      },
+      {
+        command: ["echo", "default"],
+        cwd: "/app",
+        timeout: "10000ms",
+      },
+      {
+        command: ["/bin/sh", "-c", "echo default-sh | cat"],
+        cwd: "/app",
+        timeout: "10000ms",
+      },
+    ]);
   });
 });
 

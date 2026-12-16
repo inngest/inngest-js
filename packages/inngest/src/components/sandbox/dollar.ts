@@ -46,6 +46,11 @@ export type DollarValue =
  */
 export interface DollarOptions {
   /**
+   * Names the step in place of one made from the command; the SDK numbers
+   * repeats.
+   */
+  id?: string;
+  /**
    * How long the command may run. Defaults to five minutes, the most that one
    * step can wait. A captured command keeps a 2 MiB output tail. A longer
    * timeout runs it as a process that steps follow, shown as one row, and
@@ -69,14 +74,20 @@ export interface DollarOptions {
    */
   exitCodes?: SandboxExitCodes;
   /**
+   * EXPERIMENTAL: Tools the command's code can call, as on
+   * `commands.run()`. A command with tools can run for as long as `timeout`
+   * allows.
+   */
+  tools?: SandboxToolsOptions["tools"];
+  /**
    * EXPERIMENTAL: Programs the command runs that call your app, made with
    * `tool.shim()`. A command with shims can run for as long as `timeout`
    * allows.
    */
   shims?: SandboxToolsOptions["shims"];
   /**
-   * EXPERIMENTAL: Limits for the calls shims make to your app, such as how
-   * long a handler may take (`toolTimeout`, 30s unless set).
+   * EXPERIMENTAL: Limits for the calls tools and shims make to your app, such
+   * as how long a handler may take (`toolTimeout`, 30s unless set).
    */
   toolOptions?: SandboxToolsOptions["toolOptions"];
 }
@@ -114,7 +125,12 @@ export interface DollarPromise extends Promise<SandboxCommandResult> {
  * the sandbox's `PATH` like any exec, not the shell profile's. For pipes,
  * redirects, `&&`, builtins or the profile's `PATH`, use
  * `` sandbox.$.sh`git status | head` ``, which runs a shell script with each
- * value quoted. A value can't go inside quotes of the script, which throws.
+ * value quoted.  values inside quotes or after a backslash throw because
+ * single quotes do not protect them there.  templates with values also reject
+ * `<<` in static text, including quoted or escaped literals, because heredoc
+ * bodies ignore single quotes.  use `printf %s ${value}` to pass text instead.
+ * templates with values reject backticks in static text too, because a
+ * backtick in a value ends the substitution.  use `$(command)` instead.
  *
  * `sandbox.$(options)` is a `$` with options set, to keep or to use once.
  * `sandbox.$({ id: "build" })` also names the step, in place of one made from
@@ -131,7 +147,6 @@ export interface DollarPromise extends Promise<SandboxCommandResult> {
 export interface SandboxDollar {
   (strings: TemplateStringsArray, ...values: DollarValue[]): DollarPromise;
   (options: DollarOptions): SandboxDollar;
-  (options: DollarOptions & { id: string }): DollarTag & { sh: DollarTag };
   sh: DollarTag;
 }
 
@@ -190,13 +205,13 @@ export const buildArgv = (
   return argv;
 };
 
-const shellEscape = (value: string): string => {
+export const shellEscape = (value: string): string => {
   return `'${value.split("'").join(`'\\''`)}'`;
 };
 
 /**
- * Whether the end of `text` is inside a quote or right after a backslash, so
- * that text appended there is not the shell's own word.
+ * quotes and backslashes prevent the shell from reading an escaped value as
+ * a separate word.
  */
 const endsInShellContext = (text: string): boolean => {
   let current = "";
@@ -227,14 +242,32 @@ const endsInShellContext = (text: string): boolean => {
 };
 
 /**
- * The shell string of a `$.sh` template, with each value escaped. A value
- * inside quotes of the template, or after a backslash, is an error: the
- * shell would not read its escaping as the value's own.
+ * each value in a `$.sh` template is escaped.  heredoc bodies ignore single
+ * quotes, so templates with values reject `<<` in static text, including
+ * quoted or escaped literals.  the shell removes one backslash level from
+ * text inside backticks and ends the substitution at a backtick in a value,
+ * so templates with values also reject backticks in static text.
  */
 export const buildShellString = (
   strings: readonly string[],
   values: readonly DollarValue[],
 ): string => {
+  if (values.some(isPresent)) {
+    const text = strings.join("");
+
+    if (text.includes("`")) {
+      throw new SandboxValidationError(
+        "A $.sh template with values can't contain a backtick in its static text, as backtick substitution removes backslashes and ends at a backtick in a value. Use $(command) instead.",
+      );
+    }
+
+    if (text.replace(/\\\n/g, "").includes("<<")) {
+      throw new SandboxValidationError(
+        "A $.sh template with values can't contain << in its static text, as heredoc bodies ignore shell quoting. Use printf %s ${value} to pass text without a heredoc.",
+      );
+    }
+  }
+
   let out = "";
 
   for (const [index, chunk] of strings.entries()) {
@@ -364,30 +397,36 @@ const mergeOptions = (
 /**
  * Build the `$` of a sandbox, which runs its commands with `run`
  * (`sandbox.commands.run`), one step each. `id` names the step of every
- * command it runs; only a call's own options give one.
+ * command it runs, and is preserved across chained options calls unless a
+ * later call overrides it.
  */
 export const createDollar = (
   run: DurableSandbox["commands"]["run"],
   defaults: DollarOptions = {},
   id?: string,
 ): SandboxDollar => {
+  const resolvedDefaults = id !== undefined ? { ...defaults, id } : defaults;
+
   const start = (command: SandboxCommand, text: string): DollarPromise => {
     const {
+      id: stepId,
       env,
       cwd,
       timeout = maxSandboxProcessTimeoutMs,
       exitCodes = [0],
+      tools,
       shims,
       toolOptions,
-    } = defaults;
+    } = resolvedDefaults;
 
     // Planned now, not when awaited, so `Promise.all` of several commands
     // plans them in the order they were written.
-    const result = run(id ?? commandId(text), command, {
+    const result = run(stepId ?? commandId(text), command, {
       ...(env && { environment: env }),
       ...(cwd !== undefined && { cwd }),
       timeout,
       exitCodes,
+      ...(tools && { tools }),
       ...(shims && { shims }),
       ...(toolOptions && { toolOptions }),
     }).catch((error: unknown) => {
@@ -398,15 +437,13 @@ export const createDollar = (
   };
 
   const dollar = ((
-    first: TemplateStringsArray | (DollarOptions & { id?: string }),
+    first: TemplateStringsArray | DollarOptions,
     ...values: DollarValue[]
   ) => {
     if (!isTemplate(first)) {
       validateDollarOptions(first);
 
-      const { id: callId, ...options } = first;
-
-      return createDollar(run, mergeOptions(defaults, options), callId);
+      return createDollar(run, mergeOptions(resolvedDefaults, first));
     }
 
     const argv = buildArgv(first, values);

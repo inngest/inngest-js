@@ -83,6 +83,22 @@ describe("waitForEvent", () => {
     });
   });
 
+  test("return TTL if compound duration string `timeout` given", async () => {
+    await expect(
+      step.waitForEvent("id", { event: "event", timeout: "1h30m" }),
+    ).resolves.toMatchObject({
+      opts: {
+        timeout: "1h30m",
+      },
+    });
+  });
+
+  test("rejects if unparseable string `timeout` given", async () => {
+    await expect(
+      step.waitForEvent("id", { event: "event", timeout: "not-a-duration" }),
+    ).rejects.toThrow(/Invalid time string/);
+  });
+
   test("round sub-second number `timeout` up to 1s", async () => {
     await expect(
       step.waitForEvent("id", { event: "event", timeout: 500 }),
@@ -743,6 +759,22 @@ describe("sleep", () => {
     await expect(step.sleep("id", "1m")).resolves.toMatchObject({
       name: "1m",
     });
+  });
+
+  test("parses compound duration string", async () => {
+    await expect(step.sleep("id", "1h30m")).resolves.toMatchObject({
+      name: "1h30m",
+    });
+    await expect(step.sleep("id", "1h 30m")).resolves.toMatchObject({
+      name: "1h30m",
+    });
+  });
+
+  test("rejects if unparseable duration string given", async () => {
+    await expect(step.sleep("id", "not-a-duration")).rejects.toThrow(
+      /Invalid time string/,
+    );
+    await expect(step.sleep("id", "")).rejects.toThrow(/Invalid time string/);
   });
 
   test("parses Temporal.Duration", async () => {
@@ -1510,5 +1542,58 @@ describe("step.sendEvent session propagation gating", () => {
     // Even with ctx.sessions populated, an off toggle must not stamp.
     const payload = await runSendEvent(false, { conv_id: "p1" });
     expect(payload).toEqual({ name: "app/child", data: {} });
+  });
+});
+
+describe("the global step with a tool the run does not have", () => {
+  test("throws a clear error naming the middleware to add", async () => {
+    const { getAsyncLocalStorage, runWithAsyncCtx } = await import(
+      "./execution/als.ts"
+    );
+
+    await getAsyncLocalStorage();
+    const { step } = await import("./InngestStepTools.ts");
+    const run = () => {
+      return runWithAsyncCtx(
+        {
+          app: {} as never,
+          execution: {
+            instance: {} as never,
+            ctx: { step: { run: () => undefined } } as never,
+          },
+        },
+        () => {
+          return (step as unknown as Record<string, unknown>).sandbox;
+        },
+      );
+    };
+
+    expect(run).toThrow(/step\.sandbox.*middleware/);
+  });
+
+  test("still returns the tools the run has", async () => {
+    const { getAsyncLocalStorage, runWithAsyncCtx } = await import(
+      "./execution/als.ts"
+    );
+
+    await getAsyncLocalStorage();
+    const { step } = await import("./InngestStepTools.ts");
+    const fake = () => {
+      return undefined;
+    };
+    const found = runWithAsyncCtx(
+      {
+        app: {} as never,
+        execution: {
+          instance: {} as never,
+          ctx: { step: { run: fake } } as never,
+        },
+      },
+      () => {
+        return step.run;
+      },
+    );
+
+    expect(found).toBe(fake);
   });
 });
