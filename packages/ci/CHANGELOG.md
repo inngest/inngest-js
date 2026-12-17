@@ -1,5 +1,21 @@
 # @inngest/ci
 
+## 0.8.0
+
+### Minor Changes
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - A cache entry that a changed key replaces is now deleted when the new one is saved, rather than left to expire. Existing caches stay warm: the names of cached jobs' snapshots are unchanged, and a build run already in flight when you upgrade still finishes. Requires `inngest` 4.28.0 or later, which adds `snapshotCache` to `inngest/experimental`.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - `cd` and `export` now carry between the commands of a job, like a terminal: `` await # @inngest/cicd app` `` then `` await # @inngest/cipnpm test` `` runs the test in `app`, and `` await $.sh`export CI=1` `` applies to the commands after it. A command's own `.cwd()` and `.env()` still apply to that command alone. Each machine has its own state, and a job starts from the default directory. Commands called together still run in parallel, each from the state when it was called. Requires `inngest` 4.28.0 or later.
+
+## 0.7.2
+
+### Patch Changes
+
+- [#1894](https://github.com/inngest/inngest-js/pull/1894) [`241046a5`](https://github.com/inngest/inngest-js/commit/241046a5d886629920227c678a5fbffeaa9539b0) Thanks [@tonyhb](https://github.com/tonyhb)! - Reject `$.sh` templates that combine interpolated values with `<<` in static text before starting the command. Heredoc bodies ignore the single quotes added around values, which allowed command substitution in untrusted text to execute. This conservative restriction includes quoted or escaped `<<` literals and values outside the heredoc body. Static heredocs and `<<` passed as data remain supported. Use `$.sh` with `printf %s ${value}` to write untrusted text instead.
+
+  Templates with interpolated values also reject backticks in static text, including quoted or escaped literals. The shell removes one level of backslashes inside backticks, which hid `<<` from the check, and a backtick in a value ended the substitution and ran the rest of the value as a command. Static backticks and backticks passed as data remain supported. Use `$(command)` instead.
+
 ## 0.7.1
 
 ### Patch Changes

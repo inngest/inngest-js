@@ -140,7 +140,9 @@ const scriptOf = (text: string, unset: string[], marker: string): string => {
     `command printf "\\n${marker}:set\\n"`,
     `LC_ALL=C command -p comm -13 "$__f" "$__f.2"`,
     `command printf "\\n${marker}:gone\\n"`,
-    `LC_ALL=C command -p comm -23 "$__f" "$__f.2"`,
+    // Names only: the value a variable had before it was changed or removed
+    // is never needed, and it may be a credential.
+    `LC_ALL=C command -p comm -23 "$__f" "$__f.2" | command -p sed "s/=.*/=/"`,
     `command -p rm -f "$__f" "$__f.2"`,
     `fi`,
     `command printf "\\n${marker}:end\\n"`,

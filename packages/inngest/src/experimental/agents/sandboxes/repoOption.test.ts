@@ -41,12 +41,18 @@ const fakeEnvironment = () => {
         run: async (
           id: unknown,
           command: unknown,
-          options?: { environment?: Record<string, string> },
+          options?: {
+            environment?: Record<string, string>;
+            "~environment"?: () => Promise<Record<string, string>>;
+          },
         ) => {
           const key = typeof id === "string" ? id : (id as { id: string }).id;
 
           order.push(key);
-          environments.push(options?.environment ?? {});
+          environments.push({
+            ...options?.environment,
+            ...(await options?.["~environment"]?.()),
+          });
 
           return key.endsWith("repo:checkout")
             ? { stdout: "repo:cloned:abc123\n", stderr: "", exitCode: 0 }
@@ -143,7 +149,7 @@ describe("the model's push tool", () => {
 });
 
 describe("the checkout", () => {
-  test("runs first, then setup, with the read token minted inside a step", async () => {
+  test("runs first, then setup, with the read token minted for the checkout command and in no step of its own", async () => {
     const env = fakeEnvironment();
     const work = sandbox({
       id: "work",
@@ -156,11 +162,11 @@ describe("the checkout", () => {
 
     await opened.work?.commands.run("first", ["ls"]);
 
-    expect(env.order.slice(0, 3)).toEqual([
-      "step:work:repo:token",
+    expect(env.order.slice(0, 2)).toEqual([
       "work:repo:checkout",
       "work:setup:sandbox:install",
     ]);
+    expect(JSON.stringify(env.order)).not.toContain("repo:token");
     expect(env.environments[0]?.GIT_TOKEN).toBe("read-token");
   });
 

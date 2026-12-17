@@ -24,7 +24,7 @@ import type {
   SandboxToolNames,
   TriggerEvent,
 } from "../index.ts";
-import type { ThreadInbox } from "../threads/threadLoop.ts";
+import type { ThreadInbox } from "../threads/threadObject.ts";
 
 test("every field of an AgentTypes bag can be named from the entry", () => {
   const client = new Inngest({

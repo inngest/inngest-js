@@ -3,7 +3,7 @@ import { getProcessEnv } from "../../helpers/env.ts";
 import {
   type Inngest,
   internalLoggerSymbol,
-  syncHooksSymbol,
+  runSyncHooks,
 } from "../Inngest.ts";
 import { prepareConnectionConfig } from "./config.ts";
 import { getHostname } from "./os.ts";
@@ -190,24 +190,8 @@ class WebSocketWorkerConnection implements WorkerConnection {
     // handler runs through its PUT branch, so an app that only connects is
     // discoverable too. They dedupe, so running them on every connect is
     // safe.
-    await this.runSyncHooks();
-  }
-
-  /**
-   * Runs the hooks each app's client registered for "the app was synced". A
-   * hook that throws is logged and never fails the connection.
-   */
-  private async runSyncHooks(): Promise<void> {
     for (const app of this.options.apps) {
-      const client = app.client as Inngest.Any;
-
-      for (const hook of client[syncHooksSymbol]) {
-        try {
-          await hook();
-        } catch (err) {
-          client[internalLoggerSymbol].warn({ err }, "A sync hook failed");
-        }
-      }
+      await runSyncHooks(app.client);
     }
   }
 }

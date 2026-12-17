@@ -134,7 +134,7 @@ const resolveAuth = async (
     headers.authorization = `Bearer ${await read(auth.bearer, true)}`;
   } else if (auth) {
     for (const [name, value] of Object.entries(auth.headers)) {
-      headers[name.toLowerCase()] = await read(value, isSecret(value));
+      headers[name.toLowerCase()] = await read(value, true);
     }
   }
 

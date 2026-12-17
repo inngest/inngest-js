@@ -48,18 +48,21 @@ const baseJsonErrorSchema = z.object({
   error: z.string().trim().optional(),
   message: z.string().trim().optional(),
   stack: z.string().trim().optional(),
+  code: z.unknown().optional(),
 });
 
 const maybeJsonErrorSchema: z.ZodType<{
   name: string;
   message: string;
   stack?: string;
+  code?: unknown;
   cause?: unknown;
 }> = z.lazy(() =>
   z.object({
     name: z.string().trim(),
     message: z.string().trim(),
     stack: z.string().trim().optional(),
+    code: z.unknown().optional(),
     cause: z.union([maybeJsonErrorSchema, z.unknown()]).optional(),
   }),
 );
@@ -290,6 +293,12 @@ export enum StepOpCode {
   DeferAbort = "DeferAbort",
 
   /**
+   * ends one run of an object.  the data holds the state to commit and the wake,
+   * end, subscribe, and unsubscribe calls from the handler.
+   */
+  ObjectReturn = "ObjectReturn",
+
+  /**
    * Opens an inbox: the executor writes one pause per source, then saves the
    * open record.
    */
@@ -312,12 +321,6 @@ export enum StepOpCode {
    * read waiting on it and saves a cut at the last message the inbox had.
    */
   SubscribeClose = "SubscribeClose",
-
-  /**
-   * ends one run of a loop.  the data holds the state to commit and the wake,
-   * end, subscribe, and unsubscribe calls from the handler.
-   */
-  LoopReturn = "LoopReturn",
 }
 
 /**
@@ -1724,10 +1727,10 @@ export interface Capabilities {
   connect: "v1";
 
   /**
-   * the server rejects a function with a `loop` block at sync when this is
+   * the server rejects a function with an `object` block at sync when this is
    * missing.
    */
-  loop: "v1";
+  object: "v1";
 }
 
 export interface InBandRegisterRequest
@@ -1920,9 +1923,9 @@ export const functionConfigSchema = z.strictObject({
         .max(2),
     ])
     .optional(),
-  loop: z
+  object: z
     .strictObject({
-      kind: z.enum(["loop", "fsm"]),
+      kind: z.enum(["object", "fsm"]),
       key: z.string(),
       tick: z.string().optional(),
       idle_ttl: z.string().optional(),

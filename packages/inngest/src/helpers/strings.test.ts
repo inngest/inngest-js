@@ -44,6 +44,49 @@ describe("timeStr", () => {
     expect(timeStr("1 day")).toEqual("1d");
   });
 
+  describe("compound duration strings", () => {
+    test.each([
+      ["1h30m", "1h30m"],
+      ["1h 30m", "1h30m"],
+      ["1w2d3h4m5s", "1w2d3h4m5s"],
+      ["2 hours 30 minutes", "2h30m"],
+      ["1h 90m", "2h30m"],
+      ["1h 500ms", "1h"],
+      ["200ms 300ms", "1s"],
+      [" 1h 30m ", "1h30m"],
+    ])("converts %j to %j", (input, expected) => {
+      expect(timeStr(input)).toEqual(expected);
+    });
+  });
+
+  describe("invalid inputs", () => {
+    test.each([
+      "",
+      "   ",
+      "soon",
+      "invalid",
+      "1h garbage",
+      "1h30",
+      "1h 30",
+      "-1h30m",
+      "-1h2h",
+      "PT1H30M",
+      "2025-01-01T00:00:00Z",
+    ])(
+      "throws on unparseable string %j instead of returning empty string",
+      (bad) => {
+        expect(() => timeStr(bad)).toThrow(/Invalid time string/);
+      },
+    );
+
+    test.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+      "throws on non-finite number %s",
+      (bad) => {
+        expect(() => timeStr(bad)).toThrow(/Invalid time value/);
+      },
+    );
+  });
+
   describe("sub-second durations", () => {
     test("rounds sub-second values up to 1s instead of dropping them", () => {
       expect(timeStr(1)).toEqual("1s");

@@ -12,6 +12,7 @@ import { jsonErrorSchema } from "../types.ts";
  */
 export class StepError extends Error {
   public override cause?: unknown;
+  declare code?: unknown;
 
   constructor(
     /**
@@ -28,6 +29,10 @@ export class StepError extends Error {
 
     // Don't show the internal stack trace if we don't have one.
     this.stack = parsedErr.stack ?? undefined;
+
+    if (parsedErr.code !== undefined) {
+      this.code = parsedErr.code;
+    }
 
     // Try setting the cause if we have one
     this.cause = parsedErr.cause

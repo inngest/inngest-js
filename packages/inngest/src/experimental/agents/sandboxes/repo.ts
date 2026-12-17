@@ -326,7 +326,7 @@ const urlOf = (url: string): string => {
 
 /**
  * Checks the repository out into the sandbox (see `checkoutScript`). Mints the
- * read token with `mintRead`, which the caller runs inside a step.
+ * read token with `mintRead` inside the checkout command's step.
  */
 export const checkoutRepo = async (
   sandbox: Pick<DurableSandbox, "commands">,
@@ -345,13 +345,17 @@ export const checkoutRepo = async (
   }
 
   const author = config.author ?? defaultAuthor;
-  const token = await mintRead();
   const result = await sandbox.commands.run(
     { id: step, name: `git checkout ${url}` },
     ["/bin/sh", "-c", checkoutScript],
     {
+      // The token is minted inside this command's step, as it runs, so it is
+      // in no step's output.
+      "~environment": async () => {
+        return { GIT_TOKEN: (await mintRead()) ?? "" };
+      },
       environment: {
-        GIT_TOKEN: token ?? "",
+        GIT_TOKEN: "",
         DIR: path,
         URL: urlOf(url),
         REF: ref === "HEAD" ? "" : (ref ?? ""),

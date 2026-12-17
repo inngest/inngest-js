@@ -207,9 +207,9 @@ export class InngestFunction<
       singleton,
     };
 
-    const loop = this.getConfigLoop();
-    if (loop) {
-      fn.loop = loop;
+    const object = this.getConfigObject();
+    if (object) {
+      fn.object = object;
     }
 
     if (cancelOn) {
@@ -313,10 +313,10 @@ export class InngestFunction<
   }
 
   /**
-   * returns the `loop` block of the sync config.  only `LoopFunction` returns
+   * returns the `object` block of the sync config.  only `ObjectFunction` returns
    * one.
    */
-  protected getConfigLoop(): FunctionConfig["loop"] {
+  protected getConfigObject(): FunctionConfig["object"] {
     return undefined;
   }
 

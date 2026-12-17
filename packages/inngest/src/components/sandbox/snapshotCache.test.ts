@@ -124,6 +124,15 @@ describe("snapshot names", () => {
     expect(a).not.toBe(b);
   });
 
+  test("generations of different lengths share the slot of a long entry", () => {
+    const key = "k".repeat(400);
+    const short = snapshotName({ scope: "s", key, generation: "g1" });
+    const long = snapshotName({ scope: "s", key, generation: "g".repeat(40) });
+
+    expect(long.length).toBeLessThanOrEqual(255);
+    expect(snapshotSlot(short)).toBe(snapshotSlot(long));
+  });
+
   test("rejects a generation too long to fit", () => {
     expect(() =>
       snapshotName({ ...entry, generation: "g".repeat(250) }),

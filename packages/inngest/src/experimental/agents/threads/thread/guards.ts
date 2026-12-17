@@ -72,7 +72,7 @@ const refused = (events: ThreadEvent[], thread: string): Reduced["effects"] => {
     ...(refusals.length > 0
       ? [{ kind: "send", step: stepIds.ended, events: refusals } as const]
       : []),
-    { kind: "endLoop" },
+    { kind: "endObject" },
   ];
 };
 
@@ -103,7 +103,7 @@ export const guard = (
       if (input.live) {
         return state.early?.length
           ? { state, effects: [] }
-          : { state, effects: [{ kind: "endLoop" }], halt: "ended" };
+          : { state, effects: [{ kind: "endObject" }], halt: "ended" };
       }
 
       // An agent makes a thread by starting it, or by a message to a key of
@@ -152,7 +152,7 @@ export const guard = (
     case "runFinished":
       return state.early?.length
         ? { state, effects: [] }
-        : { state, effects: [{ kind: "endLoop" }], halt: "ended" };
+        : { state, effects: [{ kind: "endObject" }], halt: "ended" };
 
     case "subscription":
     case "tick":

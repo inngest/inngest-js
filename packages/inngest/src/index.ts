@@ -77,6 +77,7 @@ export {
   staticSchema,
 } from "./components/triggers/triggers.ts";
 export type {
+  ContextWithTriggers,
   EventIs,
   EventShape,
   EventTypeToShape,

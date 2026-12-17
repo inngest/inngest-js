@@ -87,6 +87,7 @@ export const openRunSandboxes = async (options: {
               return step.run(id, fn) as ReturnType<typeof fn>;
             },
           }),
+          options.skills,
         )
       : {};
 

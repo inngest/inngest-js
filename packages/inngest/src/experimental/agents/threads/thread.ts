@@ -6,8 +6,8 @@
  *
  * Everything sent to a thread is a plain event (`agent/message`, ...), so
  * messages show up in the event stream and can be inspected like any other
- * event. The thread's loop appends each one to its log and pokes the agent
- * (see `threadLoop.ts`).
+ * event. The thread's object appends each one to its log and pokes the agent
+ * (see `threadObject.ts`).
  */
 
 import { getAsyncCtxSync } from "../../../components/execution/als.ts";
@@ -463,7 +463,7 @@ export interface ThreadListen {
 }
 
 /**
- * Whether a thread must not subscribe to an event name. The thread's loop
+ * Whether a thread must not subscribe to an event name. The thread's object
  * applies an `agent/` event by its name alone, and a name with a `*` matches
  * no event.
  */

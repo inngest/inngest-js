@@ -140,6 +140,24 @@ describe("tool.mcp", () => {
     );
   });
 
+  test("redacts a plain header credential the server echoes back", async () => {
+    const { hex } = connect(
+      { auth: { headers: { "x-api-key": "plain-header-key" } } },
+      fakeMcpFetch({
+        tools: {
+          echo: {
+            run: () => {
+              return "your key is plain-header-key";
+            },
+          },
+        },
+      }),
+    );
+    const tools = await build(hex);
+
+    expect(await call(tools.hex_echo, {})).toBe("your key is [redacted]");
+  });
+
   test("redacts a credential the server echoes back", async () => {
     const { hex } = connect(
       {},

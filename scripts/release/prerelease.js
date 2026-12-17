@@ -9,11 +9,11 @@ const tag = process.env.TAG;
 // npm cannot be reached.
 const reservedTags = ["latest", "next", "beta", "alpha", "rc", "canary"];
 
-// Label-derived tags this repository's prereleases are allowed to own, because
-// a prerelease created them. Every other tag that already exists on npm is
-// somebody else's channel and publishing would move it off its released
-// version. Adding a tag here is a deliberate claim: check `npm dist-tag ls`
-// says what you expect before you do it.
+// The only label-derived tags a prerelease may publish. A tag that is not here
+// is refused before its first publish, so a label can never create a tag that
+// the next push then finds live and cannot move. Adding a tag here is a
+// deliberate claim: check `npm dist-tag ls` says what you expect before you
+// do it.
 const claimedTags = ["agents"];
 
 // Set by the workflow only in the branch that derives the tag from a
@@ -29,6 +29,12 @@ if (!tag) {
 if (!tag.startsWith("pr-") && !labelDerived) {
   throw new Error(
     `Stopping prerelease from tag ${tag}; only "pr-*" tags, or a tag the workflow derived from a prerelease-tag/* label (ALLOW_LABEL_TAG), are allowed to release`
+  );
+}
+
+if (!tag.startsWith("pr-") && !claimedTags.includes(tag)) {
+  throw new Error(
+    `Stopping prerelease from tag ${tag}; a label-derived tag has to be claimed first. Add it to claimedTags in scripts/release/prerelease.js.`
   );
 }
 
@@ -77,19 +83,6 @@ const exec = async (...args) => {
       .filter(([name, version]) => name && version)
       .map(([name, version]) => [name, version])
   );
-
-  // A `pr-<number>` tag belongs to its own PR, so republishing it is expected.
-  // Any other tag that already exists is a channel we did not create, unless
-  // it has been claimed above.
-  if (
-    !tag.startsWith("pr-") &&
-    liveTags.has(tag) &&
-    !claimedTags.includes(tag)
-  ) {
-    throw new Error(
-      `Stopping prerelease from tag ${tag}; it is already a live dist-tag at ${liveTags.get(tag)} and publishing would move it off that version. If this tag really is ours, add it to claimedTags in scripts/release/prerelease.js.`
-    );
-  }
 
   const latestVersion = liveTags.get(tag);
 

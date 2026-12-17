@@ -43,7 +43,7 @@ import type { Json, JsonSchema } from "../json.ts";
 import { asksForInput, endsTurn } from "../loop/endsTurn.ts";
 import { reservedEventPrefix } from "../threads/contract.ts";
 import { sendMessage, threadHandle } from "../threads/thread.ts";
-import { threadExists, timersKept } from "../threads/threadLoop.ts";
+import { threadExists, timersKept } from "../threads/threadObject.ts";
 import { trackChild } from "./children.ts";
 import { nextCount } from "./executionCounter.ts";
 import { hasStarted } from "./grant.ts";

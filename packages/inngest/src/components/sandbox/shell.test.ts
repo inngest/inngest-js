@@ -84,6 +84,45 @@ describe("sandbox.shell()", () => {
     });
   });
 
+  test("the value a variable had before a command changed or removed it is not reported", async () => {
+    const seen: string[] = [];
+    const { client } = createFakeClient((text, _count, request) => {
+      const ran = spawnSync("/bin/sh", ["-c", text], {
+        cwd: request.cwd ?? root,
+        env: {
+          PATH: process.env.PATH ?? "",
+          NODE_ENV: "test",
+          ...request.environment,
+        },
+        encoding: "utf8",
+      });
+
+      seen.push(ran.stdout);
+
+      return {
+        stdout: ran.stdout,
+        stderr: ran.stderr,
+        exitCode: ran.status ?? 1,
+      };
+    });
+    const fn = groupFunction(client, async (sandbox) => {
+      const sh = sandbox.shell({
+        cwd: root,
+        env: { GONE: "old-gone-value", CHANGED: "old-changed-value" },
+      });
+
+      await sh.$.sh`unset GONE; export CHANGED=new`;
+
+      return [await sh.$.sh`echo "[$GONE|$CHANGED]"`.text(), sh.env];
+    });
+
+    const { result } = await runAll(fn);
+
+    expect(result).toMatchObject({ data: ["[|new]", { CHANGED: "new" }] });
+    expect(seen.join("\n")).not.toContain("old-gone-value");
+    expect(seen.join("\n")).not.toContain("old-changed-value");
+  });
+
   test("unexported variables stay in their command, and output is clean", async () => {
     const { client } = realClient();
     const fn = groupFunction(client, async (sandbox) => {
@@ -232,6 +271,29 @@ describe("sandbox.shell()", () => {
 
     expect(result).toMatchObject({ data: "hi\n" });
     expect(JSON.stringify(steps)).not.toContain("hunter2");
+  });
+
+  test("a late environment reaches the command and is in no step", async () => {
+    const { client } = realClient();
+    const fn = groupFunction(client, async (sandbox) => {
+      const result = await sandbox.commands.run(
+        "late",
+        ["/bin/sh", "-c", 'printf "%s" "${#LATE_TOKEN}"'],
+        {
+          environment: { LATE_TOKEN: "" },
+          "~environment": async () => {
+            return { LATE_TOKEN: "ghs_late_token" };
+          },
+        },
+      );
+
+      return result.stdout;
+    });
+
+    const { result, steps } = await runAll(fn);
+
+    expect(result).toMatchObject({ data: "14" });
+    expect(JSON.stringify(steps)).not.toContain("ghs_late_token");
   });
 
   test("a value with newlines, a changed PATH, set -a all report cleanly", async () => {

@@ -53,8 +53,11 @@ jobs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
       - id: set-matrix
+        env:
+          # Label names are data: they reach the script through the
+          # environment, never as shell source.
+          LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
         run: |
-          LABELS='${{ toJson(github.event.pull_request.labels.*.name) }}'
 
           MATRIX=$(jq -n --arg labels "$LABELS" '
             ($labels | fromjson) as $labelList |
@@ -106,8 +109,11 @@ jobs:
       - name: Determine prerelease tag
         id: prerelease-tag
         working-directory: .
+        env:
+          # Label names are data: they reach the script through the
+          # environment, never as shell source.
+          LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
         run: |
-          LABELS='${{ toJson(github.event.pull_request.labels.*.name) }}'
           FALLBACK_TAG="pr-${{ github.event.pull_request.number }}"
 
           # Collect every "prerelease-tag/<tag>" label (stripping the prefix),
@@ -138,9 +144,10 @@ jobs:
             # trimming leading/trailing hyphens.
             SANITISED=$(echo "$CHOSEN_RAW" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9-]+/-/g; s/^-+//; s/-+$//')
 
-            # Reject empty results, and anything that could be read as a
-            # version number (npm forbids a dist-tag that is a valid semver).
-            if [[ -z "$SANITISED" ]] || [[ "$SANITISED" =~ ^[0-9]+(-[0-9]+){0,2}$ ]]; then
+            # Reject empty results, anything that could be read as a version
+            # number (npm forbids a dist-tag that is a valid semver), and
+            # `pr-*`, which is another pull request's own tag.
+            if [[ -z "$SANITISED" ]] || [[ "$SANITISED" =~ ^[0-9]+(-[0-9]+){0,2}$ ]] || [[ "$SANITISED" == pr-* ]]; then
               echo "::warning::prerelease-tag label 'prerelease-tag/${CHOSEN_RAW}' sanitised to an invalid dist-tag ('${SANITISED}'); falling back to ${FALLBACK_TAG}"
               TAG="$FALLBACK_TAG"
             else

@@ -973,7 +973,10 @@ describe("snapshot names", () => {
       ownKey: "abd",
     });
 
-    expect(long).toHaveLength(255);
+    // Room is kept for the longest generation, so every generation of one
+    // entry shares a slot.
+    expect(long.length).toBeLessThanOrEqual(255);
+    expect(long.length).toBeGreaterThan(180);
     expect(long.startsWith("ci/main/jjj")).toBe(true);
     expect(long).not.toBe(other);
   });
@@ -988,7 +991,7 @@ describe("snapshot names", () => {
       });
     };
 
-    expect(name("j".repeat(300), "a")).toHaveLength(255);
+    expect(name("j".repeat(300), "a").length).toBeLessThanOrEqual(255);
     expect(name("j".repeat(300), "a").endsWith("/a")).toBe(true);
 
     // Differing only after the cut-off point of a long name.

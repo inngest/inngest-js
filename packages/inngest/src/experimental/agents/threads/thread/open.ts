@@ -20,8 +20,8 @@ import {
   threadIdOf,
   threadTopic,
 } from "./channel.ts";
-import { pullThreadPast } from "./loop.ts";
 import { messagesOf } from "./messages.ts";
+import { pullThreadPast } from "./object.ts";
 
 /**
  * A thread as a UI needs it: what it holds, and how to hear what comes next.

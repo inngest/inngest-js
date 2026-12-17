@@ -2,7 +2,7 @@
  * @module
  * EXPERIMENTAL: what starts an agent's run. An event of `triggers` reaches the
  * agent's routing function, which works out the thread it belongs to and
- * passes it on. Every event for a thread reaches the thread's loop, which
+ * passes it on. Every event for a thread reaches the thread's object, which
  * keeps the log and pokes the agent's function. The function is triggered by
  * the poke alone, one live run per thread.
  */
@@ -24,7 +24,7 @@ import {
   quote,
   sendMessage,
 } from "../../threads/thread.ts";
-import { createThreadLoop } from "../../threads/threadLoop.ts";
+import { createThreadObject } from "../../threads/threadObject.ts";
 import {
   compileTriggers,
   freshThread,
@@ -82,7 +82,7 @@ interface Route {
 }
 
 /**
- * The agent's triggers, the loop of its threads and the function that routes
+ * The agent's triggers, the object of its threads and the function that routes
  * events to them. An event of `triggers`, a cron tick and an event of a
  * placed inbox source reach the routing function, which runs `thread` and
  * sends the event on under the thread's key. An invocation starts the agent's
@@ -233,7 +233,7 @@ export const createAgentThread = (
       : undefined;
 
   const ownIdle = idleSeconds(config.limits?.idle);
-  const threadLoop = createThreadLoop(client, {
+  const threadObject = createThreadObject(client, {
     agentId: config.id,
     ...(ownIdle !== undefined && { idle: ownIdle * 1000 }),
     triggers: ownEvents.map((name) => {
@@ -282,7 +282,7 @@ export const createAgentThread = (
     });
   };
 
-  return { triggers, threadLoop, route, ownIdle, sourceSchemas };
+  return { triggers, threadObject, route, ownIdle, sourceSchemas };
 };
 
 /**
