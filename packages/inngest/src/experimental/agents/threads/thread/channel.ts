@@ -18,6 +18,12 @@ export const threadChannel = (
 export const threadTopic = "thread";
 
 /**
+ * What the id of a message that stands for a run that did not complete
+ * starts with. The run's id follows.
+ */
+export const endedPrefix = "ended:";
+
+/**
  * A piece of what an agent said in one message: text, or a tool it ran.
  */
 export type ThreadPart =

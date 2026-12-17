@@ -10,6 +10,7 @@ import { subscribe } from "../../components/realtime/subscribe/index.ts";
 import type { Realtime } from "../../components/realtime/types.ts";
 import {
   createThreadReader,
+  endedPrefix,
   inThreadOrder,
   type ThreadChanged,
   type ThreadMessage,
@@ -87,6 +88,8 @@ export type JoinedThread = {
 const readTries = 10;
 const readEveryMs = 300;
 const savedWithinMs = 3000;
+const reconnectMinMs = 250;
+const reconnectMaxMs = 5000;
 
 /**
  * Shows a thread and talks in it. With `thread` it shows that thread;
@@ -118,9 +121,11 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
     ? "loading"
     : "idle";
   let error: unknown;
+  let lost: Error | undefined;
   let closed = false;
   let stop: (() => void) | undefined;
   let reading: ReturnType<typeof setTimeout> | undefined;
+  let waiting: ReturnType<typeof setTimeout> | undefined;
   let state: ThreadView = { messages: [], status };
 
   const change = () => {
@@ -185,6 +190,25 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
     });
   };
 
+  // A run that did not complete is shown with what it had said here, which
+  // the thread never got.
+  const endRun = (run: string, message: ThreadMessage) => {
+    const entries = [...live.values()].filter(({ entry }) => {
+      return entry.startsWith(`${run}:`);
+    });
+    const parts = entries.flatMap((event) => {
+      return saved.some(({ id: at }) => at === event.entry) ? [] : event.parts;
+    });
+
+    for (const { entry } of entries) {
+      live.delete(entry);
+    }
+
+    gone.add(run);
+    ended = { ...message, parts, text: textOfParts(parts) };
+    saved = [...saved.filter(({ id: at }) => at !== message.id), ended];
+  };
+
   const take = (next: OpenedThread) => {
     id = next.thread;
 
@@ -206,14 +230,30 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
         ? [...next.messages.filter(({ id: at }) => at !== kept.id), kept]
         : next.messages;
       seq = next.seq;
+
+      // A run can end while the thread is not being heard, and what it was
+      // writing is then not being written any more.
+      for (const message of next.messages) {
+        const run = message.id.slice(endedPrefix.length);
+
+        if (
+          message.id.startsWith(endedPrefix) &&
+          [...live.keys()].some((entry) => entry.startsWith(`${run}:`))
+        ) {
+          endRun(run, message);
+        }
+      }
     }
 
     settle();
 
-    // A read that works is the end of an error.
-    error = undefined;
+    // A read that works is the end of an error, unless the connection is
+    // still lost: then later replies would not be heard.
+    error = lost;
 
-    if (status === "error") {
+    if (lost) {
+      status = "error";
+    } else if (status === "error") {
       status = "ready";
     }
   };
@@ -291,81 +331,132 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
     seq = Math.max(seq, said.changed);
 
     if (said.ended) {
-      const { run, message } = said.ended;
-      const parts = [...live.values()].flatMap((event) => {
-        return event.entry.startsWith(`${run}:`) &&
-          !saved.some(({ id: at }) => at === event.entry)
-          ? event.parts
-          : [];
-      });
-
-      for (const entry of [...live.keys()]) {
-        if (entry.startsWith(`${run}:`)) {
-          live.delete(entry);
-        }
-      }
-
-      gone.add(run);
-      ended = { ...message, parts, text: textOfParts(parts) };
-      saved = [...saved.filter(({ id: at }) => at !== message.id), ended];
+      endRun(said.ended.run, said.ended.message);
     }
 
     settle();
     change();
   };
 
-  const follow = async (token: OpenedThread["token"]) => {
-    const reader = createThreadReader();
+  const reader = createThreadReader();
 
-    const subscription = await subscribe({
+  const hear = (message: { data?: unknown; replayed?: boolean }) => {
+    const said = (message.data ?? {}) as Partial<ThreadChanged>;
+
+    if (typeof said.changed === "number") {
+      told(said as ThreadChanged, message.replayed);
+
+      return;
+    }
+
+    const event = reader.add({
+      ...(message.data as ThreadStreamPart),
+      replayed: message.replayed,
+    });
+
+    // What is replayed of a run that is known not to have completed is
+    // already shown.
+    if (!event || gone.has(event.entry.split(":")[0] ?? "")) {
+      return;
+    }
+
+    from(event.entry, event.replayed ? "replayed" : "streamed");
+    live.set(event.entry, event);
+    change();
+
+    // The thread says so when it has the entry: a read is for when
+    // that was missed.
+    if (event.done) {
+      readSoon(0, savedWithinMs);
+    }
+  };
+
+  /**
+   * Hears the thread until the connection ends, whoever ended it.
+   */
+  const connect = async (token: OpenedThread["token"], again: boolean) => {
+    const stream = await subscribe({
       channel: token.channel,
       topics: [threadTopic],
       key: token.key,
       apiBaseUrl: token.apiBaseUrl,
       replay: true,
-      onMessage: (message: { data: unknown; replayed?: boolean }) => {
-        if (closed) {
-          return;
-        }
-
-        const said = (message.data ?? {}) as Partial<ThreadChanged>;
-
-        if (typeof said.changed === "number") {
-          told(said as ThreadChanged, message.replayed);
-
-          return;
-        }
-
-        const event = reader.add({
-          ...(message.data as ThreadStreamPart),
-          replayed: message.replayed,
-        });
-
-        // What is replayed of a run that is known not to have completed is
-        // already shown.
-        if (!event || gone.has(event.entry.split(":")[0] ?? "")) {
-          return;
-        }
-
-        from(event.entry, event.replayed ? "replayed" : "streamed");
-        live.set(event.entry, event);
-        change();
-
-        // The thread says so when it has the entry: a read is for when
-        // that was missed.
-        if (event.done) {
-          readSoon(0, savedWithinMs);
-        }
-      },
-      onError: fail,
     });
 
     stop = () => {
-      void subscription.close();
+      stream.close();
     };
 
     if (closed) {
       stop();
+
+      return;
+    }
+
+    lost = undefined;
+
+    // What was said between the read that got the token and now was missed.
+    if (again) {
+      read(wanted, readTries).catch(fail);
+    }
+
+    const messages = stream.getReader();
+
+    for (;;) {
+      const { done, value } = await messages.read();
+
+      if (done || closed) {
+        return;
+      }
+
+      try {
+        hear(value);
+      } catch (caught) {
+        fail(caught);
+      }
+    }
+  };
+
+  /**
+   * Follows the thread until it is closed. A connection that drops is made
+   * again with a new token, and what was missed is read. It is only told of
+   * as an error once connecting again has failed.
+   */
+  const follow = async (first: OpenedThread["token"]) => {
+    let token = first;
+
+    for (let tries = 0, again = false; !closed; again = true) {
+      const started = Date.now();
+
+      try {
+        if (again && id) {
+          const next = await open(id);
+
+          if (closed) {
+            return;
+          }
+
+          take(next);
+          change();
+          token = next.token;
+        }
+
+        await connect(token, again);
+      } catch (cause) {
+        lost = new Error("The connection to the thread was lost", { cause });
+        fail(lost);
+      }
+
+      // One that lasted was a good one: start over.
+      tries = Date.now() - started > reconnectMaxMs ? 0 : tries + 1;
+
+      if (!closed) {
+        const delay = Math.min(reconnectMaxMs, reconnectMinMs * 2 ** tries);
+
+        await new Promise((resolve) => {
+          waiting = setTimeout(resolve, delay * (0.5 + Math.random() / 2));
+        });
+      }
     }
   };
 
@@ -376,7 +467,7 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
 
     if (!following) {
       following = true;
-      follow(first.token).catch(fail);
+      void follow(first.token);
     }
   };
 
@@ -448,6 +539,7 @@ export const joinThread = (open: OpenThread, thread?: string): JoinedThread => {
     close() {
       closed = true;
       clearTimeout(reading);
+      clearTimeout(waiting);
       stop?.();
     },
   };

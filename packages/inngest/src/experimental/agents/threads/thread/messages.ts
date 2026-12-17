@@ -7,6 +7,7 @@ import type { LastRun } from "../../agent/recovery.ts";
 import { agentMessage, type SenderData } from "../../inbox/events.ts";
 import { type ThreadEntry, threadTurnEntry } from "../contract.ts";
 import {
+  endedPrefix,
   inThreadOrder,
   type ThreadMessage,
   type ThreadPart,
@@ -106,7 +107,7 @@ export const messageOf = (
  * The id of the message that stands for a run that did not complete.
  */
 export const endedId = (run: string): string => {
-  return `ended:${run}`;
+  return `${endedPrefix}${run}`;
 };
 
 /**
