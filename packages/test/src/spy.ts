@@ -546,6 +546,7 @@ function enhanceSpy<T extends Procedure>(
     cb: () => void | Promise<void>
   ): MockInstance<T> | Promise<MockInstance<T>> {
     const originalImplementation = implementation;
+    const originalTemporaryState = implementationChangedTemporarily;
 
     implementation = fn;
     state.willCall(mockCall);
@@ -553,21 +554,31 @@ function enhanceSpy<T extends Procedure>(
 
     const reset = () => {
       implementation = originalImplementation;
-      implementationChangedTemporarily = false;
+      implementationChangedTemporarily = originalTemporaryState;
     };
 
-    const result = cb();
+    try {
+      const result = cb();
 
-    if (result instanceof Promise) {
-      return result.then(() => {
-        reset();
-        return stub;
-      });
+      if (result instanceof Promise) {
+        return result.then(
+          () => {
+            reset();
+            return stub;
+          },
+          (error) => {
+            reset();
+            throw error;
+          },
+        );
+      }
+
+      reset();
+      return stub;
+    } catch (error) {
+      reset();
+      throw error;
     }
-
-    reset();
-
-    return stub;
   }
 
   stub.withImplementation = withImplementation;
