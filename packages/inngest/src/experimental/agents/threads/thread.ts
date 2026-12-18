@@ -19,6 +19,7 @@ import {
 } from "../../../components/inbox/Inbox.ts";
 import { addEventIs } from "../../../components/triggers/triggers.ts";
 import { internalEvents } from "../../../helpers/consts.ts";
+import { trackChild } from "../agent/children.ts";
 import { nextCount } from "../agent/executionCounter.ts";
 import {
   hasStarted,
@@ -195,11 +196,7 @@ export function sendMessage<TOutput = unknown>(
     sessions?: Record<string, string>;
     agents?: (id: string) => object;
 
-    /**
-     * Set when nothing reads the result here: no inbox is opened for it,
-     * and the ID says the sender does not wait, so none is sent.
-     */
-    unread?: true;
+    via?: "start_agent" | "message_agent";
   } = {},
 ): MessageCall<TOutput> {
   const meta = { sessions: extra.sessions ?? threadSessions(key) };
@@ -212,7 +209,7 @@ export function sendMessage<TOutput = unknown>(
   }
 
   const n = nextCount(execution.instance, "message");
-  const id = `${extra.unread ? "sent" : "msg"}:${execution.ctx.runId}.${n}`;
+  const id = `${extra.via ? "sent" : "msg"}:${execution.ctx.runId}.${n}`;
   // A message from the thread that started a child keeps the
   // child's grant alive for another 7 days.
   const self = execution.agent;
@@ -233,7 +230,11 @@ export function sendMessage<TOutput = unknown>(
       agent,
       thread: key,
       content,
-      from: { ...senderOf(execution), ...extra.from },
+      from: {
+        ...senderOf(execution),
+        ...extra.from,
+        ...(extra.via && { via: extra.via }),
+      },
       ...(extra.agents && { "::agents": extra.agents(id) }),
       ...(renew && { "::agents": { renew } }),
     } satisfies AgentMessageData,
@@ -245,7 +246,7 @@ export function sendMessage<TOutput = unknown>(
   // `subscribe` only types once `inboxMiddleware()` is registered - true at
   // runtime (`createAgents` always adds it), but invisible to the ambient
   // `step` singleton's generic type. See `StepWithSubscribe`.
-  const answers = extra.unread
+  const answers = extra.via
     ? undefined
     : (step as StepWithSubscribe).subscribe(id, {
         event: agentMessageResultEvent,
@@ -304,6 +305,9 @@ export function sendMessage<TOutput = unknown>(
   // awaited does not run in parallel with the steps after it. A failure to send
   // reaches whoever awaits it.
   const called = ready.then(() => {
+    if (extra.via) {
+      trackChild(execution.instance, key, [id]);
+    }
     return handle;
   });
 

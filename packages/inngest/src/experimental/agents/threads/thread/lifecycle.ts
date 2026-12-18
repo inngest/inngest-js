@@ -27,6 +27,7 @@ import {
 } from "./effects.ts";
 import { earlyHoldMs } from "./guards.ts";
 import { appended, hasUnread } from "./log.ts";
+import { finishedNotices } from "./settle.ts";
 
 /**
  * How long a thread nothing touches is kept when no limit says otherwise.
@@ -97,11 +98,19 @@ export const endThread = (
   live = true, // whether a run of the thread may be live
 ): Reduced => {
   const settled = state.settled ?? 0;
-  const waiting = state.log
-    .filter((entry) => {
-      return entry.seq > settled || state.owed?.includes(entry.seq);
-    })
-    .filter(awaitsResult);
+  const unsettled = state.log.filter((entry) => {
+    return (
+      !entry.own && (entry.seq > settled || state.owed?.includes(entry.seq))
+    );
+  });
+  const waiting = unsettled.filter(awaitsResult);
+  const notified =
+    reason === "dismissed" || reason === "parent"
+      ? []
+      : finishedNotices(self, unsettled, {
+          outcome: "failed",
+          error: `Thread "${self.key}" has ended.`,
+        });
 
   return {
     state,
@@ -126,6 +135,7 @@ export const endThread = (
               status: "stopped",
             });
           }),
+          ...notified,
           ...Object.entries(state.children ?? {}).map(([thread, agent]) => {
             return threadEnd.create({ agent, thread, reason: "parent" });
           }),

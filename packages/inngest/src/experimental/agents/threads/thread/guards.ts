@@ -23,6 +23,7 @@ import {
   type ThreadSelf,
   type ThreadSend,
 } from "./effects.ts";
+import { finishedNotices } from "./settle.ts";
 
 /**
  * How long what arrives ahead of a thread's start is held for it.
@@ -31,11 +32,12 @@ export const earlyHoldMs = 5000;
 
 /**
  * What tells the sender of something that reached a thread that has ended:
- * a question is refused, and a message a handle waits on failed.
+ * a question is refused, and a message a handle or parent agent waits on
+ * fails.
  */
 export const refusalOf = (
   made: ThreadEvent,
-  thread: string, // the key of the thread that has ended
+  self: Pick<ThreadSelf, "agent" | "key">,
 ): ThreadSend[] => {
   if (made.name === agentQuestion.name) {
     return [
@@ -54,19 +56,42 @@ export const refusalOf = (
           id: made.id,
           run_id: "",
           status: "failed",
-          error: `Thread "${thread}" has ended.`,
+          error: `Thread "${self.key}" has ended.`,
         },
       },
     ];
   }
 
-  return [];
+  return finishedNotices(self, [made], {
+    outcome: "failed",
+    error: `Thread "${self.key}" has ended.`,
+  });
 };
 
-const refused = (events: ThreadEvent[], thread: string): Reduced["effects"] => {
-  const refusals = events.flatMap((event) => {
-    return refusalOf(event, thread);
-  });
+const refused = (
+  events: ThreadEvent[],
+  self: Pick<ThreadSelf, "agent" | "key">,
+): Reduced["effects"] => {
+  const direct: ThreadEvent[] = [];
+  const via: ThreadEvent[] = [];
+
+  for (const event of events) {
+    if (event.name === agentQuestion.name || awaitsResult(event)) {
+      direct.push(event);
+    } else {
+      via.push(event);
+    }
+  }
+
+  const refusals = [
+    ...direct.flatMap((event) => {
+      return refusalOf(event, self);
+    }),
+    ...finishedNotices(self, via, {
+      outcome: "failed",
+      error: `Thread "${self.key}" has ended.`,
+    }),
+  ];
 
   return [
     ...(refusals.length > 0
@@ -91,7 +116,7 @@ export const guard = (
     case "wake":
       return {
         state,
-        effects: refused(state.early ?? [], self.key),
+        effects: refused(state.early ?? [], self),
         halt: "ended",
       };
 
@@ -132,7 +157,7 @@ export const guard = (
       if (from?.kind === "agent" && !startsThread(made.name)) {
         return {
           state,
-          effects: refused([made], self.key),
+          effects: refused([made], self),
           halt: "ended",
         };
       }

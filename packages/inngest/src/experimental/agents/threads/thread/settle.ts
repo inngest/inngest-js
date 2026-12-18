@@ -9,21 +9,98 @@ import {
   awaitsResult,
   outcomeOfEnd,
   runStatusOf,
+  type Starter,
   starterOf,
   type ThreadAppendEnd,
   type ThreadOutcome,
   type ThreadState,
   threadContinueEntry,
 } from "../contract.ts";
-import { type Reduced, stepIds, type ThreadSelf } from "./effects.ts";
+import {
+  type Reduced,
+  stepIds,
+  type ThreadSelf,
+  type ThreadSend,
+} from "./effects.ts";
 import { appended } from "./log.ts";
 
 const endedKept = 20;
 
 /**
- * Settles a run's ending: an agent that started a run with `start_agent`
- * hears how it ended, as a message on its own thread, and `settled` catches
- * up with `taken`.
+ * Builds one `agent/finished` notice per `(from.address, from.key)` for
+ * entries sent with `start_agent` or `message_agent`, aggregating their
+ * message IDs so a parent is woken once per run or refusal.
+ */
+export const finishedNotices = (
+  self: Pick<ThreadSelf, "agent" | "key">,
+  entries: ReadonlyArray<{
+    id?: string;
+    seq?: number;
+    data?: unknown;
+    own?: true;
+  }>,
+  outcome: ThreadOutcome,
+  noticeId?: (first: { seq?: number; id?: string }) => string | undefined,
+): ThreadSend[] => {
+  const recipients = new Map<
+    string,
+    { seq?: number; id?: string; from: Starter; messageIds: string[] }
+  >();
+
+  for (const entry of entries) {
+    if (entry.own) {
+      continue;
+    }
+
+    const from = starterOf(entry.data);
+
+    if (from?.kind !== "agent" || from.via === undefined) {
+      continue;
+    }
+
+    const key = JSON.stringify([from.address, from.key]);
+    let recipient = recipients.get(key);
+
+    if (!recipient) {
+      recipient = {
+        ...(entry.seq !== undefined && { seq: entry.seq }),
+        ...(entry.id !== undefined && { id: entry.id }),
+        from,
+        messageIds: [],
+      };
+      recipients.set(key, recipient);
+    }
+
+    if (entry.id) {
+      recipient.messageIds.push(entry.id);
+    }
+  }
+
+  return Array.from(recipients.values(), ({ seq, id, from, messageIds }) => {
+    const eventId = noticeId?.({ seq, id });
+
+    return {
+      ...(eventId !== undefined && { id: eventId }),
+      name: agentFinished.name,
+      data: {
+        agent: from.address,
+        thread: from.key,
+        from: {
+          kind: "agent",
+          address: from.target ?? self.agent,
+          key: from.thread ?? self.key,
+        },
+        ...(messageIds.length > 0 && { messageIds }),
+        ...outcome,
+      },
+    };
+  });
+};
+
+/**
+ * Settles a run's ending: an agent that started or messaged a run with
+ * `start_agent` or `message_agent` hears how it ended, as a message on its
+ * own thread, and `settled` catches up with `taken`.
  */
 export const settled = (
   self: ThreadSelf,
@@ -43,16 +120,16 @@ export const settled = (
   const { run, outcome } = ending;
   const before = state.settled ?? 0;
   const owed = state.owed ?? [];
-  const told = state.log.flatMap((entry) => {
+  const told = state.log.filter((entry) => {
     const from = starterOf(entry.data);
 
-    return entry.own ||
-      (entry.seq <= before && !owed.includes(entry.seq)) ||
-      entry.seq > state.taken ||
-      from?.kind !== "agent" ||
-      from.via === undefined
-      ? []
-      : [{ seq: entry.seq, from }];
+    return (
+      !entry.own &&
+      (entry.seq > before || owed.includes(entry.seq)) &&
+      entry.seq <= state.taken &&
+      from?.kind === "agent" &&
+      from.via !== undefined
+    );
   });
   // A message a handle waits on has no result while the work is open: the
   // run that closes it sends the result.
@@ -69,23 +146,14 @@ export const settled = (
   // A run that needs input does: its starter is who it asked.
   const unfinished =
     outcome.outcome === "waiting" || outcome.outcome === "needs_input";
-  const heard = outcome.outcome === "waiting" ? [] : told;
-  const notices = heard.map(({ seq, from }) => {
-    return {
-      id: `finished-${run}-${seq}`,
-      name: agentFinished.name,
-      data: {
-        agent: from.address,
-        thread: from.key,
-        from: {
-          kind: "agent",
-          address: from.target ?? self.agent,
-          key: from.thread ?? self.key,
-        },
-        ...outcome,
-      },
-    };
-  });
+  // A run can read a start and several follow-ups from one parent: send one
+  // result so the same answer cannot wake that parent twice.
+  const notices =
+    outcome.outcome === "waiting"
+      ? []
+      : finishedNotices(self, told, outcome, ({ seq }) => {
+          return `finished-${run}-${seq}`;
+        });
   const { owed: _owed, live: _live, ...rest } = state;
 
   // A machine the run still held when it ended is the thread's again: it is

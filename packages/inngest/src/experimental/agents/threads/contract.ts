@@ -170,6 +170,7 @@ export type ThreadTimerData = AgentRouting & {
  */
 export type ThreadOpen = {
   agents?: string[];
+  pendingMessages?: Record<string, string[]>;
   questions?: Record<string, string>;
 
   /**
