@@ -19,6 +19,7 @@ import {
 } from "../../../../components/Inngest.ts";
 import type { InngestFunction } from "../../../../components/InngestFunction.ts";
 import { createObject } from "../../../../components/ObjectFunction.ts";
+import { RetryAfterError } from "../../../../components/RetryAfterError.ts";
 import { internalEvents } from "../../../../helpers/consts.ts";
 import { UnreachableError } from "../../../../helpers/errors.ts";
 import { startGrantOf } from "../../agent/grant.ts";
@@ -130,6 +131,68 @@ export const pullThreadPast = async (
     : { state: result.state ?? empty(), version: result.version };
 };
 
+const initialPullDelaysMs = [50, 100, 200, 400] as const;
+
+const waitMs = (ms: number): Promise<void> => {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+};
+
+/**
+ * Pulls a thread's committed state for the first read of a poked run, waiting
+ * briefly for `ObjectReturn` to commit `expectedPokeId`. Returns
+ * `{ ready: false }` once polling (and at most one delayed retry) is exhausted
+ * so the run can exit cleanly with `stateNotReady`.
+ */
+export const pullInitialThread = async (options: {
+  pull: () => Promise<{ state?: ThreadState; version: string }>;
+  expectedPokeId?: string;
+  attempt: number;
+  maxAttempts: number;
+  delaysMs?: readonly number[];
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<
+  { ready: true; state?: ThreadState; version: string } | { ready: false }
+> => {
+  const {
+    pull,
+    expectedPokeId,
+    attempt,
+    maxAttempts,
+    delaysMs = initialPullDelaysMs,
+    sleep = waitMs,
+  } = options;
+
+  const isReady = (state: ThreadState | undefined) => {
+    return expectedPokeId === undefined || state?.pokeId === expectedPokeId;
+  };
+
+  let pulled = await pull();
+
+  if (isReady(pulled.state)) {
+    return { ready: true, state: pulled.state, version: pulled.version };
+  }
+
+  for (const delay of delaysMs) {
+    await sleep(delay);
+    pulled = await pull();
+
+    if (isReady(pulled.state)) {
+      return { ready: true, state: pulled.state, version: pulled.version };
+    }
+  }
+
+  if (attempt === 0 && attempt + 1 < maxAttempts) {
+    throw new RetryAfterError(
+      "Waiting for thread object state to commit",
+      "1s",
+    );
+  }
+
+  return { ready: false };
+};
+
 /**
  * Defines the thread object of an agent.
  */
@@ -192,13 +255,14 @@ export const createThreadObject = (
       key: `event.name == "${internalEvents.FunctionFinished}" ? event.data.event.data.thread : event.data.thread`,
       state: empty(),
     },
-    async ({ event, input, state, step, object }) => {
+    async ({ event, input, state, step, object, runId }) => {
       const now = event.ts ?? Date.now();
       const self: ThreadSelf = {
         agent: ref,
         key: input.key ?? "",
         idle: options.idle ?? defaultIdleMs,
         ...(options.sources && { sources: options.sources }),
+        pokeId: runId,
       };
 
       const started = async (): Promise<ReducerInput> => {
@@ -272,9 +336,14 @@ export const createThreadObject = (
             case "poke": {
               await step.sendEvent(stepIds.poke, {
                 name: threadPoke.name,
-                // The poke carries the thread as it now stands: a run reads
-                // nothing else.
-                data: { agent: ref, thread: input.key, state: held },
+                // The poke carries only the commit identifier (and seq for
+                // diagnostics); the agent run pulls committed state itself.
+                data: {
+                  agent: ref,
+                  thread: input.key,
+                  pokeId: held.pokeId ?? runId,
+                  seq: held.lastSeq ?? held.log.at(-1)?.seq ?? 0,
+                },
               });
               break;
             }

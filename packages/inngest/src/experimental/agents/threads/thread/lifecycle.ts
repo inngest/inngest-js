@@ -44,7 +44,11 @@ export const sandboxWarm = { ms: 5 * 60 * 1000 };
  * Not while a run is live: it may be using one.
  */
 export const cooled = (state: ThreadState, now: number): Reduced => {
-  if (state.live !== undefined || state.awaiting !== undefined) {
+  if (
+    state.live !== undefined ||
+    state.awaiting !== undefined ||
+    state.pokeAfter !== undefined
+  ) {
     return only(state);
   }
 
@@ -303,6 +307,7 @@ export const lapsed = (state: ThreadState, now: number): ThreadState => {
     open?.since === undefined ||
     state.live !== undefined ||
     state.awaiting !== undefined ||
+    state.pokeAfter !== undefined ||
     open.since + openGiveUp.ms > now
   ) {
     return state;
@@ -400,7 +405,9 @@ export const wakeAfter = (
   now: number,
 ): number => {
   const warm =
-    state.live === undefined && state.awaiting === undefined
+    state.live === undefined &&
+    state.awaiting === undefined &&
+    state.pokeAfter === undefined
       ? Object.values(state.sandboxes ?? {}).flatMap((record) => {
           return record.warm === true
             ? [Math.max((record.warmAt ?? 0) + sandboxWarm.ms - now, 1000)]
@@ -411,7 +418,8 @@ export const wakeAfter = (
   const open =
     state.open?.since === undefined ||
     state.live !== undefined ||
-    state.awaiting !== undefined
+    state.awaiting !== undefined ||
+    state.pokeAfter !== undefined
       ? []
       : [Math.max(state.open.since + openGiveUp.ms - now, 1000)];
 
@@ -438,9 +446,15 @@ const restAfter = (
   // for. A run can end just before an arrival it never read, so the thread
   // looks again until `taken` catches up.
   if (hasUnread(state)) {
-    return state.awaiting && state.awaitingUntil !== undefined
-      ? Math.max(1000, state.awaitingUntil - now)
-      : repokeAfterMs;
+    if (state.awaiting && state.awaitingUntil !== undefined) {
+      return Math.max(1000, state.awaitingUntil - now);
+    }
+
+    if (state.pokeAfter !== undefined) {
+      return Math.max(1000, state.pokeAfter - now);
+    }
+
+    return repokeAfterMs;
   }
 
   // Nothing unread: the idle window, from when the thread was last active.

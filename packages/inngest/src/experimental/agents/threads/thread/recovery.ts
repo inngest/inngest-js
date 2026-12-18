@@ -109,6 +109,19 @@ export const runFinished = (
  */
 export const liveGiveUp = { ms: 5 * 60 * 1000 };
 
+const poked = (state: ThreadState, now: number, pokeId?: string): Reduced => {
+  const { pokeAfter: _after, ...kept } = state;
+
+  return {
+    state: {
+      ...kept,
+      live: now,
+      ...(pokeId !== undefined && { pokeId }),
+    },
+    effects: [{ kind: "poke" }],
+  };
+};
+
 /**
  * Offers what is unread to a run. A run that is live reads the thread before
  * each model call, and what it leaves unread starts the next run when it
@@ -119,16 +132,23 @@ export const offered = (
   state: ThreadState,
   input: ReducerInput,
   now: number,
+  pokeId?: string,
 ): Reduced => {
   if (state.awaiting) {
     if (input.kind !== "wake" || now < (state.awaitingUntil ?? 0)) {
       return only(state);
     }
-    const { awaiting, awaitingUntil: _until, ...kept } = state;
+    const {
+      awaiting,
+      awaitingUntil: _until,
+      pokeAfter: _after,
+      ...kept
+    } = state;
     return {
       state: {
         ...kept,
         live: now,
+        ...(pokeId !== undefined && { pokeId }),
         retried: { run: awaiting, taken: state.taken },
       },
       effects: [{ kind: "poke" }],
@@ -142,14 +162,22 @@ export const offered = (
     if (input.kind === "wake") {
       return now - state.live < liveGiveUp.ms
         ? only(state)
-        : { state: { ...state, live: now }, effects: [{ kind: "poke" }] };
+        : poked(state, now, pokeId);
     }
 
     // A run is live: nothing starts another.
     return only(state);
   }
 
-  return { state: { ...state, live: now }, effects: [{ kind: "poke" }] };
+  if (state.pokeAfter !== undefined) {
+    if (input.kind !== "wake" || now < state.pokeAfter) {
+      return only(state);
+    }
+
+    return poked(state, now, pokeId);
+  }
+
+  return poked(state, now, pokeId);
 };
 
 // completion does not confirm that the thread saved the final append.

@@ -73,6 +73,13 @@ export type RunEnding =
   | { kind: "nothingToRead" }
 
   /**
+   * The thread object's committed state did not reflect this run's poke in
+   * time. Nothing is settled; the thread clears `live` and schedules another
+   * poke with backoff only if `pokeId` is still current.
+   */
+  | { kind: "stateNotReady"; pokeId: string }
+
+  /**
    * EXPERIMENTAL: the run stopped mid-job for a later run to carry on. `woke`
    * is the `seq` of the entry that started the job.
    */
@@ -285,6 +292,21 @@ export const createThreadWriter = (options: {
         await send(
           "thread:end",
           eventOf({ end: { kind: "end", run: runId, idle: true } }),
+        );
+
+        return;
+      }
+
+      if (ending.kind === "stateNotReady") {
+        await send(
+          "thread:end",
+          eventOf({
+            end: {
+              kind: "end",
+              run: runId,
+              notReady: { pokeId: ending.pokeId },
+            },
+          }),
         );
 
         return;

@@ -221,6 +221,15 @@ export type ThreadAppendEnd = {
   idle?: boolean;
 
   /**
+   * Set by a run whose poke's committed thread state was not yet visible:
+   * nothing is settled, and the thread schedules another poke if this poke
+   * is still current.
+   */
+  notReady?: {
+    pokeId: string;
+  };
+
+  /**
    * EXPERIMENTAL: set by a run that stopped mid-job for a later run to carry
    * on. `woke` is the `seq` of the entry that started the job. Nothing is
    * settled and nobody is told.
@@ -284,15 +293,29 @@ export const threadAppend = eventType("agent/thread.append", {
  * run is live. A poke starts a run.
  */
 export const threadPoke = eventType("agent/thread.poke", {
-  schema: staticSchema<AgentRouting & { state?: ThreadState }>(),
+  schema: staticSchema<
+    AgentRouting & {
+      pokeId?: string;
+      seq?: number;
+      state?: ThreadState;
+    }
+  >(),
 });
 
 /**
- * EXPERIMENTAL: the thread's state as a poke carries it, so a run needs no
- * read of its own.
+ * EXPERIMENTAL: the thread's state as a legacy poke carried it, when present.
  */
 export const pokedStateOf = (data: unknown): ThreadState | undefined => {
   return (data as { state?: ThreadState } | undefined)?.state;
+};
+
+/**
+ * EXPERIMENTAL: the commit identifier of the poke that started a run.
+ */
+export const pokedIdOf = (data: unknown): string | undefined => {
+  const pokeId = (data as { pokeId?: unknown } | undefined)?.pokeId;
+
+  return typeof pokeId === "string" && pokeId !== "" ? pokeId : undefined;
 };
 
 /**
@@ -867,10 +890,28 @@ export type ThreadState = {
 
   /**
    * EXPERIMENTAL: when the thread last started a run it has not heard the end
-   * of. While set, nothing starts another: a run starts from the state its
-   * poke carries, so a second one would start from a stale copy.
+   * of. While set, nothing starts another: a second run would race with it.
    */
   live?: number;
+
+  /**
+   * Commit identifier (the object's `runId`) of the currently active poke.
+   * The started agent run waits until `getObjectState` reflects this `pokeId`,
+   * and a `stateNotReady` reply only clears `live` when its `pokeId` matches.
+   */
+  pokeId?: string;
+
+  /**
+   * Earliest time (ms) at which the thread may poke again after a
+   * `stateNotReady` reply, implementing bounded backoff.
+   */
+  pokeAfter?: number;
+
+  /**
+   * Consecutive `stateNotReady` replies for unread work, used to back off
+   * repokes. Cleared once a run settles or yields.
+   */
+  pokeRetries?: number;
 
   /**
    * How the thread's last run ended. A run that found nothing to read is not

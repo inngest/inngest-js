@@ -200,7 +200,7 @@ export const reduce = (
 
   step = followedBy(step, (held) => {
     return hasUnread(held)
-      ? offered(held, input, now)
+      ? offered(held, input, now, self.pokeId)
       : rested(self, held, now);
   });
 

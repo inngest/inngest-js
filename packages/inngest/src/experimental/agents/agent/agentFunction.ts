@@ -78,6 +78,7 @@ import {
   agentAnswer,
   answerReOf,
   finishedOutcomeOf,
+  pokedIdOf,
   pokedStateOf,
   pokedThreadOf,
   type ThreadEntry,
@@ -103,6 +104,7 @@ import {
 } from "../threads/thread.ts";
 import {
   pulledInbox,
+  pullInitialThread,
   pullThreadPast,
   timersKept,
   unreadOf,
@@ -423,7 +425,7 @@ export function createAgentFunction(
   const fn = client.createFunction(
     runFunctionOptions(config, ref),
     async (ctx) => {
-      const { event, step, runId, logger } = ctx;
+      const { event, step, runId, logger, attempt, maxAttempts } = ctx;
       const { events: _events, ...functionContext } = ctx;
 
       if (event.name === internalEvents.FunctionInvoked) {
@@ -470,29 +472,58 @@ export function createAgentFunction(
         // senders have had no result because of it.
         let openBefore: ThreadOpen | undefined;
         let owedBefore: AwaitedMessage[] = [];
+        const expectedPokeId = pokedIdOf(event.data);
         let offered = pokedStateOf(event.data);
-        const firstEvent = offered?.first;
-        const checked = [
-          ...triggers,
-          ...sourceSchemas(
-            firstEvent && { thread: threadKey, event: firstEvent },
-          ),
-        ];
+        let firstEvent = offered?.first;
+        let timersBefore = offered ? Object.keys(offered.timers ?? {}) : [];
+        let stateNotReady = false;
         const read = async (): Promise<ThreadEntry[]> => {
           const first = reads === 0;
           const from = pulled;
-          // The thread's state comes with the poke that started the run.
-          // After that the run reads it, so what arrives mid-job is seen
-          // before the next model call.
+          // Legacy pokes carried state directly; current pokes carry `pokeId`
+          // and the run pulls committed thread state on its first read (and
+          // again mid-job so new arrivals reach the next model call).
           const given = offered;
           const have = version;
 
           offered = undefined;
 
           const cut = (await step.run(`thread:read:${reads++}`, async () => {
-            const pulledNow = given
-              ? undefined
-              : await pullThreadPast(client, config.id, threadKey, have);
+            let pulledNow: { state?: ThreadState; version: string } | undefined;
+
+            if (!given) {
+              if (first) {
+                const initial = await pullInitialThread({
+                  pull: () => {
+                    return pullThreadPast(client, config.id, threadKey, have);
+                  },
+                  ...(expectedPokeId !== undefined && { expectedPokeId }),
+                  attempt,
+                  maxAttempts: maxAttempts ?? (config.retries ?? 3) + 1,
+                });
+
+                if (!initial.ready) {
+                  return {
+                    past: from,
+                    entries: [],
+                    process: processId,
+                    notReady: true as const,
+                  };
+                }
+
+                pulledNow = {
+                  ...(initial.state !== undefined && { state: initial.state }),
+                  version: initial.version,
+                };
+              } else {
+                pulledNow = await pullThreadPast(
+                  client,
+                  config.id,
+                  threadKey,
+                  have,
+                );
+              }
+            }
             const state = given ?? pulledNow?.state;
             const at = pulledNow?.version ?? have;
 
@@ -557,6 +588,9 @@ export function createAgentFunction(
                 },
               }),
               ...(first && {
+                ...(typeof config.inbox === "function" &&
+                  state.first && { first: state.first }),
+                timers: Object.keys(state.timers ?? {}),
                 ...(state.open && { open: state.open }),
                 owed: state.log
                   .filter((entry) => {
@@ -600,6 +634,9 @@ export function createAgentFunction(
             entries: ThreadEntry[];
             process: string;
             version?: string;
+            notReady?: true;
+            first?: ThreadState["first"];
+            timers?: string[];
             remembered?: Remembered;
             before?: ThreadBefore;
             open?: ThreadOpen;
@@ -608,6 +645,15 @@ export function createAgentFunction(
           };
 
           if (first) {
+            if (cut.notReady) {
+              stateNotReady = true;
+            }
+            if (cut.first) {
+              firstEvent = cut.first;
+            }
+            if (cut.timers) {
+              timersBefore = cut.timers;
+            }
             remembered = cut.remembered;
             before = cut.before ?? {};
             resume = cut.resume;
@@ -661,8 +707,16 @@ export function createAgentFunction(
         });
 
         // The first read hands over everything unread, oldest first. A poke
-        // that finds nothing (another run read it) ends the run.
+        // whose committed state was not yet visible exits cleanly without
+        // settling; a poke that finds nothing (another run read it) ends idle.
         const unread = await read();
+
+        if (stateNotReady && expectedPokeId) {
+          await writer.end({ kind: "stateNotReady", pokeId: expectedPokeId });
+
+          return undefined;
+        }
+
         const woke = resume?.woke ?? unread[0];
 
         bridge.resuming = resume !== undefined;
@@ -672,6 +726,13 @@ export function createAgentFunction(
 
           return undefined;
         }
+
+        const checked = [
+          ...triggers,
+          ...sourceSchemas(
+            firstEvent && { thread: threadKey, event: firstEvent },
+          ),
+        ];
 
         // The entry that woke the run is the event as it was sent: who sent
         // it, what it grants and what it asks for are read from it.
@@ -1064,9 +1125,7 @@ export function createAgentFunction(
         // Sets a timer on the thread, or cancels one. The thread rings it,
         // so it outlives the run.
         let timers = 0;
-        const timersHeld = new Set(
-          Object.keys(pokedStateOf(event.data)?.timers ?? {}),
-        );
+        const timersHeld = new Set(timersBefore);
         const timer = async (
           asked: { name: string; after?: number; note?: string },
           remove?: boolean,
