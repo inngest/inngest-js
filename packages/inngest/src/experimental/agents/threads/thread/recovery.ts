@@ -21,6 +21,7 @@ import {
   type ThreadSelf,
 } from "./effects.ts";
 import { repokeAfterMs } from "./lifecycle.ts";
+import { hasUnread } from "./log.ts";
 import { rememberEnd, settled } from "./settle.ts";
 
 /**
@@ -181,20 +182,33 @@ export const offered = (
 };
 
 // completion does not confirm that the thread saved the final append.
-// after a second timeout, fail the stalled input so later messages can run.
+// after a second timeout (or the first timeout when nothing unread remains
+// to retry), fail the stalled input so waiting callers hear and later
+// messages can run.
 export const recoverStalled = (
   self: ThreadSelf,
   state: ThreadState,
   now: number,
 ): Reduced => {
   const { awaiting, awaitingUntil, ...rest } = state;
-  if (
-    !awaiting ||
-    now < (awaitingUntil ?? 0) ||
-    state.retried?.taken !== state.taken
-  ) {
+  if (!awaiting || now < (awaitingUntil ?? 0)) {
     return only(state);
   }
+
+  const unread = hasUnread(state);
+  if (unread && state.retried?.taken !== state.taken) {
+    return only(state);
+  }
+
+  if (!unread && state.taken <= (state.settled ?? 0)) {
+    const {
+      live: _live,
+      pokeId: _pokeId,
+      ...kept
+    } = rememberEnd(rest, awaiting);
+    return only(kept);
+  }
+
   return runFinished(
     self,
     rest,
@@ -202,8 +216,9 @@ export const recoverStalled = (
     {
       status: "failed",
       error: {
-        message:
-          "The thread did not receive the final append after retrying the same input.",
+        message: unread
+          ? "The thread did not receive the final append after retrying the same input."
+          : "The thread did not receive the final append.",
         nonRetriable: true,
       },
     },

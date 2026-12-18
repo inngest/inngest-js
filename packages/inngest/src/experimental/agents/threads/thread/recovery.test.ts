@@ -137,3 +137,87 @@ test("cursor progress gives the next input its own retry", () => {
   expect(next.state.retried?.taken).toBe(1);
   expect(next.state.last).toBeUndefined();
 });
+
+test("a missing final append after an earlier turn append times out and notifies waiters even with nothing unread", () => {
+  const midTurnData = {
+    agent: self.agent,
+    thread: self.key,
+    taken: 1,
+    entries: [{ name: "agent/turn", data: { messages: [] } }],
+  };
+  const afterMidTurn = reduce(
+    initial,
+    {
+      kind: "append",
+      data: midTurnData,
+      messages: appendMessagesOf(midTurnData),
+    },
+    10,
+    self,
+  ).state;
+
+  const waiting = reduce(
+    afterMidTurn,
+    { kind: "runFinished", run: "first", finished: { status: "completed" } },
+    100,
+    self,
+  );
+  expect(waiting.effects).toContainEqual({ kind: "wake", ms: 30_000 });
+
+  const early = wake(waiting.state, 10_000);
+  expect(early.state.awaiting).toBe("first");
+  expect(early.effects).toContainEqual({ kind: "wake", ms: 20_100 });
+
+  const failed = wake(early.state, 30_100);
+  expect(poked(failed)).toBe(false);
+  expect(failed.state).toMatchObject({
+    taken: 1,
+    settled: 1,
+    last: { status: "failed", runId: "first" },
+  });
+  expect(failed.state.awaiting).toBeUndefined();
+  expect(failed.state.awaitingUntil).toBeUndefined();
+  expect(failed.state.live).toBeUndefined();
+  const events = failed.effects.flatMap((effect) =>
+    effect.kind === "send" ? effect.events : [],
+  );
+  expect(events).toMatchObject([
+    { name: "agent/message.result", data: { id: "msg:1", status: "failed" } },
+    {
+      name: "agent/finished",
+      data: { messageIds: ["msg:1"], outcome: "failed" },
+    },
+  ]);
+
+  const late = append(failed.state, "first", 40_000);
+  expect(late.state.last?.status).toBe("failed");
+
+  const idle = wake(failed.state, 650_000);
+  expect(idle.halt).toBe("ended");
+});
+
+test("a missing final append with nothing unread and nothing unsettled clears awaiting without failing owed work", () => {
+  const waiting = reduce(
+    {
+      ...initial,
+      taken: 1,
+      settled: 1,
+      owed: [1],
+      open: { agents: ["child-1"], since: 10 },
+      last: { runId: "prev", status: "completed", at: 50 },
+    },
+    { kind: "runFinished", run: "idle-run", finished: { status: "completed" } },
+    100,
+    self,
+  );
+  expect(waiting.effects).toContainEqual({ kind: "wake", ms: 30_000 });
+
+  const cleared = wake(waiting.state, 30_100);
+  expect(cleared.state.awaiting).toBeUndefined();
+  expect(cleared.state.awaitingUntil).toBeUndefined();
+  expect(cleared.state.live).toBeUndefined();
+  expect(cleared.state.owed).toEqual([1]);
+  expect(cleared.state.last?.runId).toBe("prev");
+  expect(cleared.state.ended).toContain("idle-run");
+  expect(cleared.effects.some((effect) => effect.kind === "send")).toBe(false);
+});

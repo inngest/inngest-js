@@ -442,14 +442,18 @@ const restAfter = (
     return held.ts + earlyHoldMs - now;
   }
 
-  // Something unread: a poke was sent, or a run's last append is waited
-  // for. A run can end just before an arrival it never read, so the thread
-  // looks again until `taken` catches up.
-  if (hasUnread(state)) {
-    if (state.awaiting && state.awaitingUntil !== undefined) {
-      return Math.max(1000, state.awaitingUntil - now);
-    }
+  // A completed run's final append is waited for, whether or not unread
+  // entries remain (an earlier turn append may have already moved `taken`).
+  if (state.awaiting) {
+    return state.awaitingUntil !== undefined
+      ? Math.max(1000, state.awaitingUntil - now)
+      : repokeAfterMs;
+  }
 
+  // Something unread: a poke was sent, or a repoke backoff is pending. A run
+  // can end just before an arrival it never read, so the thread looks again
+  // until `taken` catches up.
+  if (hasUnread(state)) {
     if (state.pokeAfter !== undefined) {
       return Math.max(1000, state.pokeAfter - now);
     }
