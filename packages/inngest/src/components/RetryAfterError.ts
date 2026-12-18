@@ -21,7 +21,7 @@ export class RetryAfterError extends Error {
 
   /**
    * The time after which the function should be retried. Represents either a
-   * number of milliseconds or a RFC3339 date.
+   * number of seconds or a RFC3339 date.
    */
   public readonly retryAfter: string;
 
