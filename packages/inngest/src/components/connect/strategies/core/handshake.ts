@@ -66,9 +66,11 @@ export async function sendStartRequest(
     }),
   );
 
+  const fetchFn = config.fetch ?? fetch;
+
   let resp;
   try {
-    resp = await fetch(targetUrl, {
+    resp = await fetchFn(targetUrl, {
       method: "POST",
       body: new Uint8Array(msg),
       headers: headers,
