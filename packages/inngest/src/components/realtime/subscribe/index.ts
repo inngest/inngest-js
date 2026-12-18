@@ -25,6 +25,11 @@ type SubscribeBaseArgs<
   topics: InputTopics;
   validate?: boolean;
   apiBaseUrl?: string;
+
+  /**
+   * Also receive the messages the channel's publishers asked it to hold.
+   */
+  replay?: boolean;
 };
 
 type SubscribeCallbackArgs<
@@ -79,6 +84,7 @@ export async function subscribe<
     apiBaseUrl: token.apiBaseUrl ?? app?.apiBaseUrl,
     getSubscriptionToken,
     validate: token.validate,
+    replay: token.replay,
   });
 
   await subscription.connect();

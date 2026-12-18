@@ -1,7 +1,8 @@
 /**
  * @module
  * EXPERIMENTAL: who a message is from, read from the running function: an agent
- * is its address and the key of its thread; any other function is its run.
+ * is its address and the key of its thread; any other function is its ID
+ * and its run.
  */
 
 import type { getAsyncCtxSync } from "../../../components/execution/als.ts";
@@ -39,7 +40,8 @@ export const senderOf = (
       }
     : {
         kind: "function",
-        id: ctx.runId as string,
+        // The function's ID says what sent it, and the run says which time.
+        id: execution.functionId ?? (ctx.runId as string),
         key: ctx.runId as string,
         depth: depth + 1,
       };

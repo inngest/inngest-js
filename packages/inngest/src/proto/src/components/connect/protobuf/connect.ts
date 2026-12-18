@@ -379,6 +379,13 @@ export interface SDKResponse {
   systemTraceCtx: Uint8Array;
   userTraceCtx: Uint8Array;
   runId: string;
+  /** response headers the executor reads, as an HTTP response would carry them */
+  headers: { [key: string]: string };
+}
+
+export interface SDKResponse_HeadersEntry {
+  key: string;
+  value: string;
 }
 
 export interface WorkerReplyAckData {
@@ -2031,6 +2038,7 @@ function createBaseSDKResponse(): SDKResponse {
     systemTraceCtx: new Uint8Array(0),
     userTraceCtx: new Uint8Array(0),
     runId: "",
+    headers: {},
   };
 }
 
@@ -2075,6 +2083,9 @@ export const SDKResponse: MessageFns<SDKResponse> = {
     if (message.runId !== "") {
       writer.uint32(106).string(message.runId);
     }
+    Object.entries(message.headers).forEach(([key, value]) => {
+      SDKResponse_HeadersEntry.encode({ key: key as any, value }, writer.uint32(114).fork()).join();
+    });
     return writer;
   },
 
@@ -2189,6 +2200,17 @@ export const SDKResponse: MessageFns<SDKResponse> = {
           message.runId = reader.string();
           continue;
         }
+        case 14: {
+          if (tag !== 114) {
+            break;
+          }
+
+          const entry14 = SDKResponse_HeadersEntry.decode(reader, reader.uint32());
+          if (entry14.value !== undefined) {
+            message.headers[entry14.key] = entry14.value;
+          }
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -2213,6 +2235,12 @@ export const SDKResponse: MessageFns<SDKResponse> = {
       systemTraceCtx: isSet(object.systemTraceCtx) ? bytesFromBase64(object.systemTraceCtx) : new Uint8Array(0),
       userTraceCtx: isSet(object.userTraceCtx) ? bytesFromBase64(object.userTraceCtx) : new Uint8Array(0),
       runId: isSet(object.runId) ? globalThis.String(object.runId) : "",
+      headers: isObject(object.headers)
+        ? Object.entries(object.headers).reduce<{ [key: string]: string }>((acc, [key, value]) => {
+          acc[key] = String(value);
+          return acc;
+        }, {})
+        : {},
     };
   },
 
@@ -2257,6 +2285,15 @@ export const SDKResponse: MessageFns<SDKResponse> = {
     if (message.runId !== "") {
       obj.runId = message.runId;
     }
+    if (message.headers) {
+      const entries = Object.entries(message.headers);
+      if (entries.length > 0) {
+        obj.headers = {};
+        entries.forEach(([k, v]) => {
+          obj.headers[k] = v;
+        });
+      }
+    }
     return obj;
   },
 
@@ -2278,6 +2315,88 @@ export const SDKResponse: MessageFns<SDKResponse> = {
     message.systemTraceCtx = object.systemTraceCtx ?? new Uint8Array(0);
     message.userTraceCtx = object.userTraceCtx ?? new Uint8Array(0);
     message.runId = object.runId ?? "";
+    message.headers = Object.entries(object.headers ?? {}).reduce<{ [key: string]: string }>((acc, [key, value]) => {
+      if (value !== undefined) {
+        acc[key] = globalThis.String(value);
+      }
+      return acc;
+    }, {});
+    return message;
+  },
+};
+
+function createBaseSDKResponse_HeadersEntry(): SDKResponse_HeadersEntry {
+  return { key: "", value: "" };
+}
+
+export const SDKResponse_HeadersEntry: MessageFns<SDKResponse_HeadersEntry> = {
+  encode(message: SDKResponse_HeadersEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.key !== "") {
+      writer.uint32(10).string(message.key);
+    }
+    if (message.value !== "") {
+      writer.uint32(18).string(message.value);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): SDKResponse_HeadersEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    let end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseSDKResponse_HeadersEntry();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.key = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.value = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): SDKResponse_HeadersEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: SDKResponse_HeadersEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SDKResponse_HeadersEntry>, I>>(base?: I): SDKResponse_HeadersEntry {
+    return SDKResponse_HeadersEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SDKResponse_HeadersEntry>, I>>(object: I): SDKResponse_HeadersEntry {
+    const message = createBaseSDKResponse_HeadersEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
     return message;
   },
 };

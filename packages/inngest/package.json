@@ -237,6 +237,22 @@
       "import": "./experimental/agents/index.js",
       "require": "./experimental/agents/index.cjs"
     },
+    "./experimental/agents/ui": {
+      "types": {
+        "import": "./experimental/agents/ui.d.ts",
+        "require": "./experimental/agents/ui.d.cts"
+      },
+      "import": "./experimental/agents/ui.js",
+      "require": "./experimental/agents/ui.cjs"
+    },
+    "./experimental/agents/ui/react": {
+      "types": {
+        "import": "./experimental/agents/ui/react.d.ts",
+        "require": "./experimental/agents/ui/react.d.cts"
+      },
+      "import": "./experimental/agents/ui/react.js",
+      "require": "./experimental/agents/ui/react.cjs"
+    },
     "./experimental/durable-endpoints": {
       "types": {
         "import": "./experimental/durable-endpoints/index.d.ts",

@@ -122,6 +122,7 @@ export namespace Realtime {
         .transform((v) => (v ? new Date(v) : undefined)),
 
       env_id: z.string().optional(),
+      replayed: z.boolean().optional(),
       stream_id: z.string().optional(),
       kind: z.enum([
         "step",
@@ -160,6 +161,12 @@ export namespace Realtime {
               fnId?: string;
               createdAt: Date;
               envId?: string;
+
+              /**
+               * Set when the server sent this from what it held for a
+               * `replay` subscription, not as it was published.
+               */
+              replayed?: boolean;
               kind: "data";
             }
           | {
@@ -168,6 +175,7 @@ export namespace Realtime {
               data: Subscribe.InferTopicSubscribeData<TTopics[K]>;
               runId?: string;
               fnId?: string;
+              replayed?: boolean;
               kind: "datastream-start" | "datastream-end" | "chunk";
               streamId: string;
               stream: ReadableStream<
@@ -183,6 +191,7 @@ export namespace Realtime {
         fnId?: string;
         createdAt: Date;
         envId?: string;
+        replayed?: boolean;
         kind: "run";
       };
 
@@ -212,6 +221,7 @@ export namespace Realtime {
         fn_id?: string;
         created_at?: Date;
         env_id?: string;
+        replayed?: boolean;
         kind:
           | "step" // step data
           | "run" // run results
