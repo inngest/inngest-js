@@ -12,7 +12,7 @@ import { agentMessageResult, type WaitingOn } from "../../inbox/events.ts";
 import type { QuestionBook } from "../../inbox/questionBook.ts";
 import type { Json } from "../../json.ts";
 import type { RememberedTurn } from "../../loop/loop.ts";
-import { openChildren } from "../children.ts";
+import { openChildren, pendingMessages } from "../children.ts";
 import type { ThreadWriter } from "./threadWriter.ts";
 
 /**
@@ -135,7 +135,10 @@ export const runToItsEnd = async (run: {
         ...(asked !== undefined && { input: asked }),
         open: {
           ...(asked !== undefined && { input: asked }),
-          ...(openAgents.length > 0 && { agents: openAgents }),
+          ...(openAgents.length > 0 && {
+            agents: openAgents,
+            pendingMessages: pendingMessages(instance),
+          }),
           ...(Object.keys(openQuestions).length > 0 && {
             questions: openQuestions,
           }),

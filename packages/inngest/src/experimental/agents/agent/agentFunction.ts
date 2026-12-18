@@ -45,6 +45,7 @@ import {
 import { sharedToolsFor } from "../discovery/sharedTools.ts";
 import { answerQuestion } from "../inbox/answer.ts";
 import {
+  type AgentFinishedData,
   type AgentQuestionData,
   agentMessage,
   type SenderData,
@@ -844,7 +845,7 @@ export function createAgentFunction(
         // A job that spans runs: the agents and questions the last run left
         // open are still open in this one.
         for (const key of openBefore?.agents ?? []) {
-          trackChild(instance, key);
+          trackChild(instance, key, openBefore?.pendingMessages?.[key]);
         }
 
         for (const [id, text] of Object.entries(openBefore?.questions ?? {})) {
@@ -960,7 +961,11 @@ export function createAgentFunction(
               finishedOutcomeOf(unwrapped.data) !== "waiting" &&
               finishedOutcomeOf(unwrapped.data) !== "needs_input"
             ) {
-              settleChild(instance, sender.key);
+              settleChild(
+                instance,
+                sender.key,
+                (unwrapped.data as AgentFinishedData).messageIds,
+              );
             }
 
             if (unwrapped.name === agentAnswer.name) {

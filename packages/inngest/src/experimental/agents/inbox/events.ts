@@ -48,9 +48,10 @@ export type AgentRouting = {
  * Who sent a message, as it travels in `data.from`. An agent is its address
  * and the key of the thread that sent; a plain function is its ID and key.
  * `depth` is how many agents deep the chain that led here is, and `via` marks
- * a run a model started with `start_agent`, whose end is reported back to it
- * (`target` is the agent started and `thread` its thread); all of these are
- * internal and the public `Sender` leaves them out.
+ * a message that needs an `agent/finished` reply (`start_agent` or
+ * `message_agent`). Only a start carries the new thread key (`thread`) because
+ * the receiver checks its signed grant. All of these are internal and the
+ * public `Sender` leaves them out.
  */
 export type SenderData = (
   | {
@@ -58,7 +59,7 @@ export type SenderData = (
       address: string;
       key: string;
       depth?: number;
-      via?: "start_agent";
+      via?: "start_agent" | "message_agent";
       target?: string;
     }
   | { kind: "function"; id: string; key: string; depth?: number }
@@ -122,9 +123,14 @@ export type AgentAnswerData = Partial<AgentRouting> & {
   );
 
 /**
- * The data of `agent/finished`: how a run an agent started ended.
+ * The data of `agent/finished`: how a run an agent started or messaged ended.
  */
 export type AgentFinishedData = AgentRouting & {
+  /**
+   * The IDs of the `start_agent` / `message_agent` messages settled by this
+   * reply, so an earlier reply cannot close a later request to the same child.
+   */
+  messageIds?: string[];
   /**
    * The agent and thread that finished.
    */

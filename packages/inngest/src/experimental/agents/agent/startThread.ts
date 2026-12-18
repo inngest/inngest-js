@@ -193,14 +193,13 @@ export function startThread<TOutput>(
         from: {
           thread: key,
           ...(target.typed && { typed: true }),
-          ...(target.via && { via: target.via, target: target.address }),
+          ...(target.via && { target: target.address }),
         },
         agents: (id) => {
           return proofOf(target.client, grant, id, key);
         },
 
-        // A model's start hears of its child on its own thread.
-        ...(target.via === "start_agent" && { unread: true as const }),
+        ...(target.via && { via: target.via }),
       },
     );
   };
