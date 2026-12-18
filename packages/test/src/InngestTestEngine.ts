@@ -356,46 +356,27 @@ export class InngestTestEngine {
       );
     }
 
-    // if this is not a runnable step, return it now
-    // runnable steps should return void
-    //
-    // some of these ops are nonsensical for the checkpoint we're waiting for,
-    // but we consider them anyway to ensure that this type requires attention
-    // if we add more opcodes
     const baseRet: InngestTestRun.RunStepOutput = {
       ctx: foundSteps.ctx,
       state: foundSteps.state,
       step,
     };
 
-    const opHandlers: Record<
-      StepOpCode,
-      () => InngestTestRun.RunStepOutput | void
-    > = {
-      // runnable, so do nothing now
-      [StepOpCode.StepPlanned]: () => {},
-
-      [StepOpCode.InvokeFunction]: () => baseRet,
-      [StepOpCode.Sleep]: () => baseRet,
-      [StepOpCode.StepError]: () => ({ ...baseRet, error: step.error }),
-      [StepOpCode.StepNotFound]: () => baseRet,
-      [StepOpCode.StepRun]: () => ({ ...baseRet, result: step.data }),
-      [StepOpCode.WaitForEvent]: () => baseRet,
-      [StepOpCode.WaitForSignal]: () => baseRet,
-      [StepOpCode.Step]: () => ({ ...baseRet, result: step.data }),
-      [StepOpCode.StepFailed]: () => ({ ...baseRet, error: step.error }),
-      [StepOpCode.AiGateway]: () => baseRet,
-      [StepOpCode.Gateway]: () => baseRet,
-      [StepOpCode.RunComplete]: () => baseRet,
-      [StepOpCode.DiscoveryRequest]: () => baseRet,
-    };
-
-    const result = opHandlers[step.op]();
-    if (result) {
-      return result;
+    switch (step.op) {
+      case StepOpCode.StepError:
+      case StepOpCode.StepFailed:
+        return { ...baseRet, error: step.error };
+      case StepOpCode.StepRun:
+      case StepOpCode.Step:
+        return { ...baseRet, result: step.data };
+      case StepOpCode.StepPlanned:
+        break;
+      default:
+        // Non-runnable operations are handled by the executor, including
+        // operations introduced by newer versions of the SDK.
+        return baseRet;
     }
 
-    // otherwise, run the step and return the output
     const runOutput = await run.waitFor("step-ran", {
       step: { id: stepId },
     });

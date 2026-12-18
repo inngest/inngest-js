@@ -1,6 +1,7 @@
 import { ConsoleLogger, Inngest } from "inngest";
-import { expect, it } from "vitest";
-import { InngestTestEngine } from "./index";
+import type { StepOpCode } from "inngest/types";
+import { expect, it, vi } from "vitest";
+import { InngestTestEngine, InngestTestRun } from "./index";
 
 const silentLogger = new ConsoleLogger({ level: "silent" });
 
@@ -93,4 +94,35 @@ it("should return error when a step throws", async () => {
   const t = new InngestTestEngine({ function: fn });
   const output = await t.executeStep("failing-step");
   expect(output.error).toBeDefined();
+});
+
+it("should return a newer SDK operation without trying to run it", async () => {
+  const inngest = new Inngest({ id: "test-app" });
+  const fn = inngest.createFunction(
+    { id: "test-fn", triggers: [{ event: "test/event" }] },
+    ({ step }) => step.sleep("wait", "1d"),
+  );
+  const t = new InngestTestEngine({ function: fn });
+  // The locked SDK predates this opcode. Simulate a newer SDK reporting it.
+  const deferOpcode = "DeferAdd" as StepOpCode;
+  const originalWaitFor = InngestTestRun.prototype.waitFor;
+  const waitFor = vi
+    .spyOn(InngestTestRun.prototype, "waitFor")
+    .mockImplementationOnce(
+      async function (this: InngestTestRun, checkpoint, subset) {
+        const output = await originalWaitFor.call(this, checkpoint, subset);
+        const result = output.result as InngestTestRun.Checkpoint<"steps-found">;
+        result.steps[0].op = deferOpcode;
+        return output;
+      },
+    );
+
+  try {
+    const output = await t.executeStep("wait");
+    expect(output.step.op).toBe(deferOpcode);
+    expect(output.result).toBeUndefined();
+    expect(waitFor).toHaveBeenCalledTimes(1);
+  } finally {
+    waitFor.mockRestore();
+  }
 });
