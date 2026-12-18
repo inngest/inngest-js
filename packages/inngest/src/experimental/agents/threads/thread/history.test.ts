@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { Inngest } from "../../../../components/Inngest.ts";
 import type { ModelMessage, RememberedTurn } from "../../loop/loop.ts";
 import {
   type ThreadState,
@@ -7,6 +8,7 @@ import {
 } from "../contract.ts";
 import { rememberedIn, trimHistory } from "./history.ts";
 import { appended, turned } from "./log.ts";
+import { createThreadObject } from "./object.ts";
 
 const empty: ThreadState = { log: [], seen: [], taken: 0 };
 const user = (content: string): ModelMessage => ({ role: "user", content });
@@ -239,4 +241,88 @@ test("keeps a small compaction summary when unrelated unread state exceeds the h
     compaction: { upTo: 0, summary: "keep this summary" },
   });
   expect(warn).toHaveBeenCalledWith(bytes(next));
+});
+
+test("a timer note can trigger eviction without changing the log", async () => {
+  const client = new Inngest({
+    id: "app",
+    logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  });
+  const thread = createThreadObject(client, { agentId: "test", triggers: [] });
+  const state = turn(
+    { ...empty, first: { name: "input", data: {} } },
+    { messages: [user("x".repeat(1_900_000))] },
+  );
+  const timer = { name: "later", after: 60000, note: "y".repeat(2_300_000) };
+  await thread["fn"]({
+    event: {
+      name: "agent/thread.listen",
+      ts: 1,
+      data: { agent: "app/test", thread: "job", timer },
+    },
+    input: { kind: "event", key: "job" },
+    state,
+    object: { wake: vi.fn() },
+  });
+  expect(bytes(state)).toBeLessThanOrEqual(4 * 1024 * 1024);
+  expect(state.timers?.later?.note).toBe(timer.note);
+  expect(state.log).toHaveLength(0);
+});
+
+test("an oversized summary leaves the latest completed exchange intact", () => {
+  const messages: ModelMessage[] = [
+    user("hi"),
+    { role: "assistant", content: "answer" },
+  ];
+  const next = trim(
+    turn(empty, { messages, compaction: { upTo: 0, summary: huge } }),
+  );
+  expect(rememberedIn(next.log)).toEqual({ history: messages });
+});
+
+const exchange: ModelMessage[] = [
+  { role: "assistant", content: "call" },
+  { role: "tool", results: [] },
+];
+
+test.each([
+  { promptSize: 1_900_000, summarySize: 7, keep: "summary" },
+  { promptSize: 2, summarySize: 1_900_000, keep: "prompt" },
+  { promptSize: 960_000, summarySize: 960_000, keep: "summary" },
+])(
+  "keeps the $keep when a $promptSize byte prompt and $summarySize byte summary exceed the commit limit",
+  ({ promptSize, summarySize, keep }) => {
+    const prompt = user("p".repeat(promptSize));
+    const compaction = { upTo: 0, summary: "s".repeat(summarySize) };
+    const state = appended(
+      turn(empty, { messages: [prompt, ...exchange], compaction }),
+      { name: "in", ts: 1, data: "x".repeat(2_300_000) },
+    );
+    const next = trim(state);
+    expect(bytes(next)).toBeLessThanOrEqual(4 * 1024 * 1024);
+    expect(next.log.at(-1)).toBe(state.log.at(-1));
+    expect(rememberedIn(next.log)).toEqual(
+      keep === "summary"
+        ? { history: exchange, compaction }
+        : { history: [prompt, ...exchange] },
+    );
+  },
+);
+
+test("a resume prompt fits at the exact commit limit but not one byte over", () => {
+  const withPadding = (length: number) =>
+    appended(
+      turn(empty, {
+        messages: [user("resume"), ...exchange],
+        compaction: { upTo: 0, summary: "earlier" },
+      }),
+      { name: "in", ts: 1, data: "x".repeat(length) },
+    );
+  const limit = 4 * 1024 * 1024;
+  const padding = limit - bytes(withPadding(0));
+  const exact = trim(withPadding(padding));
+  expect(bytes(exact)).toBe(limit);
+  const over = trim(withPadding(padding + 1));
+  expect(bytes(over)).toBeLessThan(limit);
+  expect(rememberedIn(over.log)?.history).toEqual(exchange);
 });

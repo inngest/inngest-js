@@ -7,6 +7,7 @@ import {
   threadTurnEntry,
 } from "../contract.ts";
 
+const maxObjectStateSize = 4 * 1024 * 1024;
 const highWatermark = 2 * 1024 * 1024;
 const lowWatermark = 1536 * 1024;
 const encoder = new TextEncoder();
@@ -135,51 +136,35 @@ export const trimHistory = (
         }
       }
       cut = start;
-
-      // keep the latest turn whenever it fits under the high watermark.
-      if (size <= highWatermark) break;
-
-      // a completed turn that still exceeds the high watermark on its own is
-      // dropped so the thread stays bounded.
-      if (!resume) {
-        if (prompt) {
-          size -= bytes(prompt) + (cut < history.length ? 1 : 0);
-          prompt = undefined;
-        }
-        for (; cut < history.length; cut++) {
-          size -= bytes(history[cut]) + (cut + 1 < history.length ? 1 : 0);
-        }
-      }
       break;
     }
     turn.messages = history.slice(cut);
     if (prompt) turn.messages.unshift(prompt);
 
-    if (exceedsHighWatermark(next)) {
-      if (resume && prompt) {
-        const savedPrompt = prompt;
-        turn.messages.shift();
-        if (exceedsHighWatermark(next)) {
-          if (turn.compaction) {
-            const savedCompaction = turn.compaction;
-            delete turn.compaction;
-            if (!exceedsHighWatermark(next)) {
-              turn.messages.unshift(savedPrompt);
-              if (exceedsHighWatermark(next)) turn.messages.shift();
-            } else {
-              turn.messages.unshift(savedPrompt);
-              turn.compaction = savedCompaction;
-            }
-          } else {
-            turn.messages.unshift(savedPrompt);
-          }
-        }
-      } else if (turn.compaction) {
-        const savedCompaction = turn.compaction;
-        delete turn.compaction;
-        if (exceedsHighWatermark(next)) {
-          turn.compaction = savedCompaction;
-        }
+    if (size > highWatermark) {
+      // the object can still commit when pending work exceeds the target.
+      // keep the last tool exchange so the next run can resume.
+      const { messages, compaction } = turn;
+      turn.messages = resume ? messages.slice(prompt ? 1 : 0) : [];
+      delete turn.compaction;
+
+      // the messages replace the existing JSON array.  the summary adds
+      // one field and a comma to the same record.
+      const messageBytes = bytes(messages) - bytes(turn.messages);
+      const summaryBytes = compaction ? bytes({ compaction }) - 1 : 0;
+      const base = size - messageBytes - summaryBytes;
+      const limit = base > highWatermark ? maxObjectStateSize : highWatermark;
+      let available = limit - base;
+      if (resume && compaction && summaryBytes <= available) {
+        turn.compaction = compaction;
+        available -= summaryBytes;
+      }
+      if ((resume || base <= highWatermark) && messageBytes <= available) {
+        turn.messages = messages;
+        available -= messageBytes;
+      }
+      if (!resume && compaction && summaryBytes <= available) {
+        turn.compaction = compaction;
       }
     }
 

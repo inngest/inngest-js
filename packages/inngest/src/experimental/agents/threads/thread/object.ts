@@ -237,6 +237,7 @@ export const createThreadObject = (
         const shouldTrim =
           reduced.halt !== "ended" &&
           (reduced.state.log !== held.log ||
+            reduced.state.timers !== held.timers ||
             reduced.state.settled !== held.settled ||
             reduced.state.owed !== held.owed ||
             next.kind === "append" ||
