@@ -1,5 +1,17 @@
 # inngest
 
+## 4.28.1
+
+### Patch Changes
+
+- [#1942](https://github.com/inngest/inngest-js/pull/1942) [`8cb4c61f`](https://github.com/inngest/inngest-js/commit/8cb4c61f7b7303284d7f7c6ac1e24a479c5f3436) Thanks [@tonyhb](https://github.com/tonyhb)! - Return a specialist's result to the parent agent when `message_agent` continues a completed thread. Messages handled in one run produce one reply per parent.
+
+- [#1943](https://github.com/inngest/inngest-js/pull/1943) [`bd763e59`](https://github.com/inngest/inngest-js/commit/bd763e595c8c2c76796f51b5008099434c1d13e6) Thanks [@tonyhb](https://github.com/tonyhb)! - Trim old agent history when thread state exceeds 2 MiB. The thread keeps pending messages, the latest context and existing summaries. Evicted messages cannot be retrieved.
+
+- [#1943](https://github.com/inngest/inngest-js/pull/1943) [`bd763e59`](https://github.com/inngest/inngest-js/commit/bd763e595c8c2c76796f51b5008099434c1d13e6) Thanks [@tonyhb](https://github.com/tonyhb)! - Stop embedding full thread state in `agent/thread.poke` events. Pokes now carry a commit identifier (`pokeId`), and agent runs pull committed thread state on start, waiting briefly for the commit and backing off cleanly via `stateNotReady` if the commit is not yet visible.
+
+- [#1943](https://github.com/inngest/inngest-js/pull/1943) [`bd763e59`](https://github.com/inngest/inngest-js/commit/bd763e595c8c2c76796f51b5008099434c1d13e6) Thanks [@tonyhb](https://github.com/tonyhb)! - Retry a missing final thread append once. If the retry also completes without advancing the read cursor and its final append never arrives, report the failure to waiting callers and allow later messages to run.
+
 ## 4.28.0
 
 ### Minor Changes
