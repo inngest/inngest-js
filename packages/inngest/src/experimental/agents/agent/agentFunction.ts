@@ -87,8 +87,8 @@ import {
   threadListen,
   threadPoke,
   threadTimer,
-  threadTurnEntry,
 } from "../threads/contract.ts";
+import { rememberedIn, rememberedWith } from "../threads/thread/history.ts";
 import {
   agentFinishedEvent,
   agentMessageEvent,
@@ -181,31 +181,6 @@ import type {
  * The entries whose drop was already logged, so a replay does not log it again.
  */
 const dropWarned = new Set<string>();
-
-const rememberedWith = (
-  known: Remembered | undefined,
-  turn: RememberedTurn,
-): Remembered => {
-  const compaction = turn.compaction ?? known?.compaction;
-
-  return {
-    history: turn.replace
-      ? turn.messages
-      : [...(known?.history ?? []), ...turn.messages],
-    ...(compaction && { compaction }),
-  };
-};
-
-/**
- * What a thread's log remembers of the agent's talk with its model.
- */
-const rememberedIn = (log: ThreadEntry[]): Remembered | undefined => {
-  return log.reduce<Remembered | undefined>((known, entry) => {
-    return entry.own && entry.name === threadTurnEntry
-      ? rememberedWith(known, entry.data as RememberedTurn)
-      : known;
-  }, undefined);
-};
 
 /**
  * The loop of one run, made from the agent's definition: its `model`, `system`
@@ -616,7 +591,7 @@ export function createAgentFunction(
                       } catch {
                         return limits;
                       }
-                    }, undefined),
+                    }, state.inherited),
                 } satisfies ThreadBefore,
               }),
             };
@@ -1029,7 +1004,15 @@ export function createAgentFunction(
               // before it is sent now, unless the run is stopping mid-job.
               const earlier = bridge.yielded ? [] : heldTurns.splice(0);
 
-              heldTurns.push(turn);
+              heldTurns.push(
+                turn.compaction
+                  ? {
+                      ...turn,
+                      uncompacted:
+                        remembered.history.length - turn.compaction.upTo,
+                    }
+                  : turn,
+              );
 
               for (const sent of earlier) {
                 await writer.turn(sent);

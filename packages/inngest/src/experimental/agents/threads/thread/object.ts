@@ -13,11 +13,15 @@
  * nothing, and nothing else touches the object or its step tools.
  */
 
-import type { Inngest } from "../../../../components/Inngest.ts";
+import {
+  type Inngest,
+  internalLoggerSymbol,
+} from "../../../../components/Inngest.ts";
 import type { InngestFunction } from "../../../../components/InngestFunction.ts";
 import { createObject } from "../../../../components/ObjectFunction.ts";
 import { internalEvents } from "../../../../helpers/consts.ts";
 import { UnreachableError } from "../../../../helpers/errors.ts";
+import { startGrantOf } from "../../agent/grant.ts";
 import {
   parseThreadEvent,
   type ThreadState,
@@ -29,6 +33,7 @@ import {
 } from "../contract.ts";
 import type { ThreadListen } from "../thread.ts";
 import { type ReducerInput, stepIds, type ThreadSelf } from "./effects.ts";
+import { trimHistory } from "./history.ts";
 import { defaultIdleMs } from "./lifecycle.ts";
 import { reduce } from "./reduce.ts";
 
@@ -229,7 +234,21 @@ export const createThreadObject = (
       ) {
         const reduced = reduce(held, next, now, self);
 
-        held = reduced.state;
+        held = trimHistory(
+          reduced.state,
+          (entry) => {
+            try {
+              return startGrantOf(client, entry, self.key)?.limits;
+            } catch {
+              return undefined;
+            }
+          },
+          (size) => {
+            client[internalLoggerSymbol].warn(
+              `Agent ${ref} still has ${size} bytes of thread state after trimming history`,
+            );
+          },
+        );
         next = undefined;
 
         for (const effect of reduced.effects) {

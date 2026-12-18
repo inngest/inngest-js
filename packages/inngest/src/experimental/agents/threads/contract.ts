@@ -20,6 +20,7 @@ import {
 } from "../../../components/triggers/triggers.ts";
 import { internalEvents } from "../../../helpers/consts.ts";
 import { idleOfLine } from "../agent/grant.ts";
+import type { EffectiveLimits } from "../agent/limits.ts";
 import {
   type Finished,
   finishedOf,
@@ -804,27 +805,10 @@ export const runStatusOf = (outcome: ThreadOutcome["outcome"]): RunOutcome => {
   }
 };
 
-/**
- * What a thread's object keeps for one thread.
- *
- * The log only grows, and `seq` is an entry's place in it. Three cursors
- * point into it, and they hold `settled <= taken <= log.at(-1).seq`:
- *
- * - `taken`: the agent's runs have read up to here;
- * - `settled`: the senders of everything up to here have been told how the
- *   run that took it ended;
- * - `owed`: starts and awaited messages at or before `settled` whose sender
- *   is still to hear how the work ends, because the run that took them left
- *   something open.
- *
- * A thread exists once `first` is set. Before that only `early` may hold
- * anything.
- */
 export type ThreadState = {
-  /**
-   * Every entry, oldest first. `seq` rises by one and is never reused. An
-   * entry is never changed or removed.
-   */
+  // the last entry can leave the log.  its sequence number must not be reused.
+  lastSeq?: number;
+  inherited?: EffectiveLimits;
   log: ThreadEntry[];
 
   /**
