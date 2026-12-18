@@ -26,6 +26,14 @@ import { appended } from "./log.ts";
 
 const endedKept = 20;
 
+export const rememberEnd = (state: ThreadState, run: string): ThreadState => {
+  const { retried, ...rest } = state;
+  const ended = [...(state.ended ?? [])];
+  if (retried && retried.run !== run) ended.push(retried.run);
+  ended.push(run);
+  return { ...rest, ended: ended.slice(-endedKept) };
+};
+
 /**
  * Builds one `agent/finished` notice per `(from.address, from.key)` for
  * entries sent with `start_agent` or `message_agent`, aggregating their
@@ -219,21 +227,22 @@ export const runEnded = (
   end: ThreadAppendEnd,
   now: number,
 ): Reduced => {
+  state = rememberEnd(state, end.run);
+  if (state.awaiting === end.run) {
+    const { awaiting: _awaiting, awaitingUntil: _until, ...rest } = state;
+    state = rest;
+  }
   // A run that stopped mid-job is not settled: the job is still held, and an
   // entry for the next run to carry it on is unread.
   if (end.yield) {
-    const { awaiting: waited, live: _live, ...held } = state;
+    const { live: _live, ...held } = state;
 
     return {
-      state: appended(
-        {
-          ...held,
-          ...(waited !== undefined &&
-            waited !== end.run && { awaiting: waited }),
-          ended: [...(state.ended ?? []), end.run].slice(-endedKept),
-        },
-        { name: threadContinueEntry, data: end.yield, ts: now },
-      ),
+      state: appended(held, {
+        name: threadContinueEntry,
+        data: end.yield,
+        ts: now,
+      }),
       effects: [],
     };
   }
@@ -248,7 +257,7 @@ export const runEnded = (
     },
     now,
   );
-  const { awaiting, open: _open, ...kept } = step.state;
+  const { open: _open, ...kept } = step.state;
   const open = end.idle
     ? step.state.open
     : end.open && { ...end.open, since: now };
@@ -257,8 +266,6 @@ export const runEnded = (
     state: {
       ...kept,
       ...(open && { open }),
-      ...(awaiting !== undefined && awaiting !== end.run && { awaiting }),
-      ended: [...(step.state.ended ?? []), end.run].slice(-endedKept),
     },
     effects: step.effects,
   };

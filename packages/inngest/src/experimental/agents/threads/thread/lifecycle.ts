@@ -79,7 +79,7 @@ export const cooled = (state: ThreadState, now: number): Reduced => {
 };
 
 // How long a poke is given to move `taken` before the thread pokes again.
-const repokeAfterMs = 30_000;
+export const repokeAfterMs = 30_000;
 
 /**
  * How long the thread is kept with nothing happening, in milliseconds.
@@ -438,7 +438,9 @@ const restAfter = (
   // for. A run can end just before an arrival it never read, so the thread
   // looks again until `taken` catches up.
   if (hasUnread(state)) {
-    return repokeAfterMs;
+    return state.awaiting && state.awaitingUntil !== undefined
+      ? Math.max(1000, state.awaitingUntil - now)
+      : repokeAfterMs;
   }
 
   // Nothing unread: the idle window, from when the thread was last active.

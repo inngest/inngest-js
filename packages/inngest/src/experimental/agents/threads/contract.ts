@@ -859,6 +859,11 @@ export type ThreadState = {
    * Never a run that is in `ended`.
    */
   awaiting?: string;
+  awaitingUntil?: number;
+
+  // a completed run can lose its final append.  retry the same unread
+  // input once so a failed write cannot start a run on every wake.
+  retried?: { run: string; taken: number };
 
   /**
    * EXPERIMENTAL: when the thread last started a run it has not heard the end

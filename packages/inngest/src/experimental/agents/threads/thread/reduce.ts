@@ -38,7 +38,7 @@ import {
   turned,
   used,
 } from "./log.ts";
-import { offered, runFinished } from "./recovery.ts";
+import { offered, recoverStalled, runFinished } from "./recovery.ts";
 import { runEnded } from "./settle.ts";
 import { expired, listened, watched } from "./sources.ts";
 
@@ -97,6 +97,11 @@ const applied = (
       return only(childGone(state, input.data, now));
 
     case "append":
+      // a late final append includes the turn and its cursor.  applying
+      // either after settlement would change the next run's history.
+      if (input.data.end && state.ended?.includes(input.data.end.run)) {
+        return only(state);
+      }
       return input.messages.reduce((step, message) => {
         return followedBy(step, (held) => {
           return written(self, held, message, now);
@@ -132,6 +137,7 @@ const applied = (
       return only(input.events.reduce(arrived, state));
 
     case "wake":
+      return recoverStalled(self, state, now);
     case "tick":
       return only(state);
   }

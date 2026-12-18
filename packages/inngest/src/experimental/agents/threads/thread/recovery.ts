@@ -20,7 +20,8 @@ import {
   stepIds,
   type ThreadSelf,
 } from "./effects.ts";
-import { settled } from "./settle.ts";
+import { repokeAfterMs } from "./lifecycle.ts";
+import { rememberEnd, settled } from "./settle.ts";
 
 /**
  * The executor's word on how a run ended.
@@ -33,7 +34,11 @@ export const runFinished = (
   now: number,
 ): Reduced => {
   // A run that said it completed has been settled.
-  if (state.ended?.includes(run)) {
+  if (
+    state.ended?.includes(run) ||
+    state.retried?.run === run ||
+    state.awaiting === run
+  ) {
     return only(state);
   }
 
@@ -41,7 +46,11 @@ export const runFinished = (
   // and this event are not ordered, so when this one is first the thread
   // waits for the other.
   if (finished.status === "completed") {
-    return only({ ...state, awaiting: run });
+    return only({
+      ...state,
+      awaiting: run,
+      awaitingUntil: now + repokeAfterMs,
+    });
   }
 
   // A run that did not complete told nobody. What it had read is past
@@ -66,7 +75,7 @@ export const runFinished = (
 
   return followedBy(
     {
-      state: { ...state, taken },
+      state: rememberEnd({ ...state, taken }, run),
       effects:
         told.length > 0
           ? [
@@ -111,15 +120,19 @@ export const offered = (
   input: ReducerInput,
   now: number,
 ): Reduced => {
-  // The timer gave up on a run's last append.
-  if (input.kind === "wake" && state.awaiting) {
-    const { awaiting: _awaiting, ...kept } = state;
-
-    return { state: { ...kept, live: now }, effects: [{ kind: "poke" }] };
-  }
-
   if (state.awaiting) {
-    return only(state);
+    if (input.kind !== "wake" || now < (state.awaitingUntil ?? 0)) {
+      return only(state);
+    }
+    const { awaiting, awaitingUntil: _until, ...kept } = state;
+    return {
+      state: {
+        ...kept,
+        live: now,
+        retried: { run: awaiting, taken: state.taken },
+      },
+      effects: [{ kind: "poke" }],
+    };
   }
 
   if (state.live !== undefined) {
@@ -137,4 +150,35 @@ export const offered = (
   }
 
   return { state: { ...state, live: now }, effects: [{ kind: "poke" }] };
+};
+
+// completion does not confirm that the thread saved the final append.
+// after a second timeout, fail the stalled input so later messages can run.
+export const recoverStalled = (
+  self: ThreadSelf,
+  state: ThreadState,
+  now: number,
+): Reduced => {
+  const { awaiting, awaitingUntil, ...rest } = state;
+  if (
+    !awaiting ||
+    now < (awaitingUntil ?? 0) ||
+    state.retried?.taken !== state.taken
+  ) {
+    return only(state);
+  }
+  return runFinished(
+    self,
+    rest,
+    awaiting,
+    {
+      status: "failed",
+      error: {
+        message:
+          "The thread did not receive the final append after retrying the same input.",
+        nonRetriable: true,
+      },
+    },
+    now,
+  );
 };
