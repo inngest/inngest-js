@@ -32,4 +32,4 @@ npm install --no-save ../../../packages/inngest/inngest.tgz
 npm run dev
 ```
 
-This starts the Inngest dev server and the example app. After syncing, it sends 5 upload events and subscribes to status updates from the first upload only.
+This starts the Inngest Dev Server and the example app. The app uses dev mode, so it connects to the local server without Inngest Cloud keys. After syncing, it subscribes to updates for the first upload before sending five upload events.
