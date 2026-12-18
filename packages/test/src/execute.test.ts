@@ -84,3 +84,36 @@ it("should pass custom event data to the function", async () => {
   expect(output.result).toBe("hi");
   expect(receivedEvent.data.greeting).toBe("hi");
 });
+
+it.each([false, true])(
+  "should honor inline context transformations (constructor transform: %s)",
+  async (hasConstructorTransform) => {
+    const inngest = new Inngest({ id: "test-app" });
+    const fn = inngest.createFunction(
+      { id: "test-fn", triggers: [{ event: "test/event" }] },
+      async ({ event }) => event.data.marker ?? "original",
+    );
+    const t = new InngestTestEngine({
+      function: fn,
+      transformCtx: hasConstructorTransform
+        ? (ctx) => ({
+            ...ctx,
+            event: { ...ctx.event, data: { marker: "constructor" } },
+          })
+        : undefined,
+    });
+
+    const inlineOutput = await t.execute({
+      transformCtx: (ctx) => ({
+        ...ctx,
+        event: { ...ctx.event, data: { marker: "inline" } },
+      }),
+    });
+    expect(inlineOutput.result).toBe("inline");
+
+    const defaultOutput = await t.execute();
+    expect(defaultOutput.result).toBe(
+      hasConstructorTransform ? "constructor" : "original",
+    );
+  },
+);
