@@ -23,10 +23,101 @@ type ValidatorsByTrigger = Record<string, EventValidator>;
  */
 type SchemasByTrigger = Record<string, AnySchema[]>;
 
+/**
+ * Structural view of a validation issue. Standard Schema only guarantees
+ * `message` and `path`, but validators such as Zod attach the per-field
+ * details of a failed union (or record key/element) as nested issues:
+ * Zod v4 uses `errors: Issue[][]` / `issues: Issue[]`, Zod v3 uses
+ * `unionErrors: { issues: Issue[] }[]`. Without expanding those, a union
+ * failure collapses to a bare "value: Invalid input".
+ */
+type IssueLike = {
+  readonly message?: unknown;
+  readonly path?: readonly unknown[];
+  readonly errors?: unknown;
+  readonly unionErrors?: unknown;
+  readonly issues?: unknown;
+};
+
+function formatIssuePath(path: readonly unknown[]): string {
+  if (path.length === 0) {
+    return "value";
+  }
+  let formatted = "";
+  for (const segment of path) {
+    // Standard Schema path segments may be `{ key }` objects.
+    const key =
+      segment !== null && typeof segment === "object" && "key" in segment
+        ? (segment as { key: unknown }).key
+        : segment;
+    if (typeof key === "number") {
+      formatted += `[${key}]`;
+    } else {
+      formatted += formatted ? `.${String(key)}` : String(key);
+    }
+  }
+  return formatted;
+}
+
+/**
+ * Collects `path: message` lines for an issue and any nested issues,
+ * de-duplicated (union branches often repeat the same field failure).
+ */
+function collectIssueLines(
+  issue: IssueLike,
+  parentPath: readonly unknown[],
+  lines: string[],
+  seen: Set<string>,
+): void {
+  const path = issue.path ?? [];
+  // Nested paths may already be absolute or relative to the parent issue.
+  const fullPath =
+    parentPath.length > 0 &&
+    !parentPath.every((segment, i) => segment === path[i])
+      ? [...parentPath, ...path]
+      : path;
+
+  if (typeof issue.message === "string") {
+    const line = `${formatIssuePath(fullPath)}: ${issue.message}`;
+    if (!seen.has(line)) {
+      seen.add(line);
+      lines.push(line);
+    }
+  }
+
+  const nested = issue.errors ?? issue.unionErrors ?? issue.issues;
+  if (Array.isArray(nested)) {
+    for (const entry of nested) {
+      if (Array.isArray(entry)) {
+        for (const subIssue of entry) {
+          collectIssueLines(subIssue as IssueLike, fullPath, lines, seen);
+        }
+      } else if (entry !== null && typeof entry === "object") {
+        // Zod v3 wraps each union branch in an error with its own `issues`;
+        // its `message` is a JSON dump, not a per-field line.
+        const branchIssues = (entry as IssueLike).issues;
+        if (Array.isArray(branchIssues) && entry instanceof Error) {
+          for (const subIssue of branchIssues) {
+            collectIssueLines(subIssue as IssueLike, fullPath, lines, seen);
+          }
+        } else {
+          collectIssueLines(entry as IssueLike, fullPath, lines, seen);
+        }
+      }
+    }
+  }
+}
+
 class EventValidationError extends NonRetriableError {
-  constructor(message: string) {
-    super(message);
+  /** The full validation issues, including any nested union details. */
+  readonly issues?: readonly StandardSchemaV1.Issue[];
+
+  constructor(message: string, issues?: readonly StandardSchemaV1.Issue[]) {
+    // Keep the original issues on `cause` too, so they survive
+    // serialization of the error sent to Inngest.
+    super(message, issues ? { cause: { issues } } : undefined);
     this.name = this.constructor.name;
+    this.issues = issues;
   }
 
   static fromIssues(
@@ -37,17 +128,13 @@ class EventValidationError extends NonRetriableError {
       return new EventValidationError("Validation failed");
     }
 
-    const message = issues
-      .map((issue) => {
-        let path = "value";
-        if (issue.path && issue.path.length > 0) {
-          path = issue.path.join(".");
-        }
-        return `${path}: ${issue.message}`;
-      })
-      .join(", ");
+    const lines: string[] = [];
+    const seen = new Set<string>();
+    for (const issue of issues) {
+      collectIssueLines(issue, [], lines, seen);
+    }
 
-    return new EventValidationError(message);
+    return new EventValidationError(lines.join(", "), issues);
   }
 }
 

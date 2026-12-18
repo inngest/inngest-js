@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod/v3";
+import { z as z4 } from "zod/v4";
 import { internalEvents } from "../../helpers/consts";
 import { cron, eventType, invoke } from "./triggers";
 import { validateEvents } from "./utils";
@@ -88,6 +89,36 @@ describe("eventType: failure", async () => {
         message: "msg: Expected string, received number",
       }),
     );
+  });
+
+  test("union schema includes per-field details from every branch", async () => {
+    const events = [
+      { name: "evt", data: { ingredientIds: [1, 2] } },
+    ] as const;
+    const triggers = [
+      eventType("evt", {
+        schema: z4.union([
+          z4.object({ all: z4.literal(true), context: z4.string().nullable() }),
+          z4.object({
+            ingredientIds: z4.array(z4.string()),
+            context: z4.string().nullable(),
+          }),
+        ]),
+      }),
+    ] as const;
+
+    const error = (await validateEvents(events, triggers).catch(
+      (e: unknown) => e,
+    )) as Error & { issues?: unknown; cause?: unknown };
+
+    // Not just the top-level "value: Invalid input"
+    expect(error.message).toContain("all:");
+    expect(error.message).toContain("ingredientIds[0]:");
+    expect(error.message).toContain("ingredientIds[1]:");
+    expect(error.message).toContain("context:");
+    // The full issues stay attached to the error
+    expect(error.issues).toHaveLength(1);
+    expect(error.cause).toEqual({ issues: error.issues });
   });
 
   test("2nd event fails both schemas", async () => {
