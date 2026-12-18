@@ -11,6 +11,13 @@ const highWatermark = 2 * 1024 * 1024;
 const lowWatermark = 1536 * 1024;
 const encoder = new TextEncoder();
 const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
+const exceedsHighWatermark = (value: unknown) => {
+  const json = JSON.stringify(value);
+  return (
+    json.length * 3 > highWatermark &&
+    encoder.encode(json).length > highWatermark
+  );
+};
 
 const isTurn = (entry: ThreadEntry) =>
   entry.own && entry.name === threadTurnEntry;
@@ -54,7 +61,7 @@ export const trimHistory = (
   limitsOf: (entry: ThreadEntry) => EffectiveLimits | undefined,
   warn: (size: number) => void,
 ): ThreadState => {
-  if (bytes(state) <= highWatermark) return state;
+  if (!exceedsHighWatermark(state)) return state;
 
   const protectedSeq = new Set(state.owed);
   for (const entry of state.log) {
@@ -106,30 +113,76 @@ export const trimHistory = (
     while (size > lowWatermark && cut < history.length) {
       let end = cut + 1;
       while (end < history.length && history[end]?.role !== "user") end++;
-      if (end === history.length && resume) {
-        // one request can span many tool calls.  keep the prompt and the
-        // last call with its results so the next run can continue.
-        prompt = history[cut]?.role === "user" ? history[cut] : undefined;
-        const lastCall = Math.max(cut, history.length - 2);
-        let start = cut + (prompt ? 1 : 0);
-        while (start < lastCall && size > lowWatermark) {
+      if (end < history.length) {
+        for (; cut < end; cut++) {
+          size -= bytes(history[cut]) + 1;
+        }
+        continue;
+      }
+
+      // one request can span many tool calls. keep the prompt and the final
+      // exchange (the last call with its results, or the final reply).
+      prompt = history[cut]?.role === "user" ? history[cut] : undefined;
+      let tail = history.length - 1;
+      while (tail > cut && history[tail]?.role === "tool") tail--;
+      let start = cut + (prompt ? 1 : 0);
+      while (start < tail && size > lowWatermark) {
+        size -= bytes(history[start]) + 1;
+        start++;
+        while (start < tail && history[start]?.role === "tool") {
           size -= bytes(history[start]) + 1;
           start++;
-          while (start < lastCall && history[start]?.role === "tool") {
-            size -= bytes(history[start]) + 1;
-            start++;
-          }
         }
-        cut = start;
-        break;
       }
-      for (; cut < end; cut++) {
-        size -= bytes(history[cut]) + (cut + 1 < history.length ? 1 : 0);
+      cut = start;
+
+      // keep the latest turn whenever it fits under the high watermark.
+      if (size <= highWatermark) break;
+
+      // a completed turn that still exceeds the high watermark on its own is
+      // dropped so the thread stays bounded.
+      if (!resume) {
+        if (prompt) {
+          size -= bytes(prompt) + (cut < history.length ? 1 : 0);
+          prompt = undefined;
+        }
+        for (; cut < history.length; cut++) {
+          size -= bytes(history[cut]) + (cut + 1 < history.length ? 1 : 0);
+        }
       }
+      break;
     }
     turn.messages = history.slice(cut);
     if (prompt) turn.messages.unshift(prompt);
-    if (size > highWatermark) delete turn.compaction;
+
+    if (exceedsHighWatermark(next)) {
+      if (resume && prompt) {
+        const savedPrompt = prompt;
+        turn.messages.shift();
+        if (exceedsHighWatermark(next)) {
+          if (turn.compaction) {
+            const savedCompaction = turn.compaction;
+            delete turn.compaction;
+            if (!exceedsHighWatermark(next)) {
+              turn.messages.unshift(savedPrompt);
+              if (exceedsHighWatermark(next)) turn.messages.shift();
+            } else {
+              turn.messages.unshift(savedPrompt);
+              turn.compaction = savedCompaction;
+            }
+          } else {
+            turn.messages.unshift(savedPrompt);
+          }
+        }
+      } else if (turn.compaction) {
+        const savedCompaction = turn.compaction;
+        delete turn.compaction;
+        if (exceedsHighWatermark(next)) {
+          turn.compaction = savedCompaction;
+        }
+      }
+    }
+
     if (!turn.messages.length && !turn.compaction) log.pop();
     else log.sort((a, b) => a.seq - b.seq);
   }

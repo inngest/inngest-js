@@ -141,3 +141,102 @@ test("a long tool loop keeps the prompt and the last complete exchange", () => {
   );
   expect(rememberedIn(next.log)?.history).toEqual([user("go"), ...recent]);
 });
+
+test("keeps the latest completed turn when it fits under the high watermark", () => {
+  const older: ModelMessage[] = [
+    user("a".repeat(600 * 1024)),
+    { role: "assistant", content: "first reply" },
+  ];
+  const latest: ModelMessage[] = [
+    user("b".repeat(800 * 1024)),
+    { role: "assistant", content: "c".repeat(800 * 1024) },
+  ];
+  const state = turn(empty, { messages: [...older, ...latest] });
+  const next = trim(state);
+  expect(rememberedIn(next.log)?.history).toEqual(latest);
+  expect(bytes(next)).toBeGreaterThan(1536 * 1024);
+  expect(bytes(next)).toBeLessThanOrEqual(2 * 1024 * 1024);
+});
+
+test("a completed turn with many tool calls trims intermediate calls before dropping the turn", () => {
+  const reply: ModelMessage = { role: "assistant", content: "final answer" };
+  const next = trim(
+    turn(empty, {
+      messages: [
+        user("go"),
+        { role: "assistant", content: huge },
+        { role: "tool", results: [] },
+        reply,
+      ],
+    }),
+  );
+  expect(rememberedIn(next.log)?.history).toEqual([user("go"), reply]);
+});
+
+test("a resume loop with consecutive tool messages keeps the assistant call that made them", () => {
+  const trailing: ModelMessage[] = [
+    { role: "assistant", content: "latest call" },
+    { role: "tool", results: [] },
+    { role: "tool", results: [] },
+  ];
+  const next = trim(
+    turn(empty, {
+      messages: [
+        user("go"),
+        { role: "assistant", content: huge },
+        { role: "tool", results: [] },
+        ...trailing,
+      ],
+    }),
+  );
+  expect(rememberedIn(next.log)?.history).toEqual([user("go"), ...trailing]);
+});
+
+test("an oversized resume prompt is dropped before deleting a valid compaction summary", () => {
+  const trailing: ModelMessage[] = [
+    { role: "assistant", content: "latest call" },
+    { role: "tool", results: [] },
+  ];
+  const next = trim(
+    turn(empty, {
+      messages: [user(huge), ...trailing],
+      compaction: { upTo: 0, summary: "keep this summary" },
+    }),
+  );
+  expect(rememberedIn(next.log)).toEqual({
+    history: trailing,
+    compaction: { upTo: 0, summary: "keep this summary" },
+  });
+  expect(bytes(next)).toBeLessThanOrEqual(2 * 1024 * 1024);
+});
+
+test("an oversized summary in a resume loop is dropped while keeping a small prompt", () => {
+  const recent: ModelMessage[] = [
+    user("go"),
+    { role: "assistant", content: "latest call" },
+    { role: "tool", results: [] },
+  ];
+  const next = trim(
+    turn(empty, {
+      messages: recent,
+      compaction: { upTo: 0, summary: huge },
+    }),
+  );
+  expect(rememberedIn(next.log)).toEqual({ history: recent });
+  expect(bytes(next)).toBeLessThanOrEqual(2 * 1024 * 1024);
+});
+
+test("keeps a small compaction summary when unrelated unread state exceeds the high watermark", () => {
+  const warn = vi.fn();
+  const withSummary = turn(empty, {
+    messages: [user("hi"), { role: "assistant", content: "ok" }],
+    compaction: { upTo: 0, summary: "keep this summary" },
+  });
+  const state = appended(withSummary, { name: "in", ts: 1, data: huge });
+  const next = trimHistory(state, () => undefined, warn);
+  expect(rememberedIn(next.log)).toEqual({
+    history: [],
+    compaction: { upTo: 0, summary: "keep this summary" },
+  });
+  expect(warn).toHaveBeenCalledWith(bytes(next));
+});

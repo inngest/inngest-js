@@ -234,21 +234,31 @@ export const createThreadObject = (
       ) {
         const reduced = reduce(held, next, now, self);
 
-        held = trimHistory(
-          reduced.state,
-          (entry) => {
-            try {
-              return startGrantOf(client, entry, self.key)?.limits;
-            } catch {
-              return undefined;
-            }
-          },
-          (size) => {
-            client[internalLoggerSymbol].warn(
-              `Agent ${ref} still has ${size} bytes of thread state after trimming history`,
-            );
-          },
-        );
+        const shouldTrim =
+          reduced.halt !== "ended" &&
+          (reduced.state.log !== held.log ||
+            reduced.state.settled !== held.settled ||
+            reduced.state.owed !== held.owed ||
+            next.kind === "append" ||
+            reduced.effects.some((effect) => effect.kind === "poke"));
+
+        held = shouldTrim
+          ? trimHistory(
+              reduced.state,
+              (entry) => {
+                try {
+                  return startGrantOf(client, entry, self.key)?.limits;
+                } catch {
+                  return undefined;
+                }
+              },
+              (size) => {
+                client[internalLoggerSymbol].warn(
+                  `Agent ${ref} still has ${size} bytes of thread state after trimming history`,
+                );
+              },
+            )
+          : reduced.state;
         next = undefined;
 
         for (const effect of reduced.effects) {
