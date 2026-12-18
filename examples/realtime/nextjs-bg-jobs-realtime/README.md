@@ -15,9 +15,12 @@ It uses:
 - A Neon Postgres instance (https://neon.tech/)
 - An OpenAI API key (for AI features)
 
+Optional:
+
+- `ADMIN_EMAIL`, `RESEND_API_KEY`, and a verified `RESEND_FROM_EMAIL` to send a notification after importing contacts. Leave `ADMIN_EMAIL` blank to skip the notification.
+
 For deployment only:
 
-- A Resend API key (for email sending)
 - An Inngest account
 - A Vercel account
 
@@ -27,7 +30,7 @@ For deployment only:
 
    ```bash
    cp .env.example .env
-   # Edit .env to add your Neon, OpenAI, and Resend credentials
+   # Edit .env to add your Neon and OpenAI credentials
    ```
 
 2. **Create a Neon Postgres instance:**
@@ -69,7 +72,7 @@ From the import page, select [fake_contacts.csv](./fake_contacts.csv) and import
 
 You should see the import process run in the Inngest DevServer.
 
-Navigate to the home page and click `Create Campaign`. Create a campaign by selecting a segment, generate content, and send it.
+Navigate to the home page and click `Create Campaign`. Select a segment, generate content, and run the simulated send.
 You will see realtime progress updates on the campaign page while the send job runs.
 
 ## Notes
