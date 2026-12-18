@@ -17,6 +17,7 @@ import {
   threadContinueEntry,
 } from "../contract.ts";
 import {
+  only,
   type Reduced,
   stepIds,
   type ThreadSelf,
@@ -25,6 +26,16 @@ import {
 import { appended } from "./log.ts";
 
 const endedKept = 20;
+const notReadyBaseMs = 2_000;
+const notReadyMaxMs = 30_000;
+
+export const rememberEnd = (state: ThreadState, run: string): ThreadState => {
+  const { retried, ...rest } = state;
+  const ended = [...(state.ended ?? [])];
+  if (retried && retried.run !== run) ended.push(retried.run);
+  ended.push(run);
+  return { ...rest, ended: ended.slice(-endedKept) };
+};
 
 /**
  * Builds one `agent/finished` notice per `(from.address, from.key)` for
@@ -154,7 +165,14 @@ export const settled = (
       : finishedNotices(self, told, outcome, ({ seq }) => {
           return `finished-${run}-${seq}`;
         });
-  const { owed: _owed, live: _live, ...rest } = state;
+  const {
+    owed: _owed,
+    live: _live,
+    pokeId: _pokeId,
+    pokeAfter: _pokeAfter,
+    pokeRetries: _pokeRetries,
+    ...rest
+  } = state;
 
   // A machine the run still held when it ended is the thread's again: it is
   // left running, and paused like any other once nothing uses it.
@@ -219,21 +237,57 @@ export const runEnded = (
   end: ThreadAppendEnd,
   now: number,
 ): Reduced => {
+  if (end.notReady) {
+    const ended = [...(state.ended ?? []), end.run].slice(-endedKept);
+    let next: ThreadState = { ...state, ended };
+
+    if (next.awaiting === end.run) {
+      const { awaiting: _awaiting, awaitingUntil: _until, ...rest } = next;
+      next = rest;
+    }
+
+    // Only clear `live` and schedule a repoke when this poke is still current;
+    // a stale poke must not disturb a newer run or settle outstanding work.
+    if (next.pokeId === end.notReady.pokeId) {
+      const { live: _live, pokeId: _pokeId, ...rest } = next;
+      const retries = (next.pokeRetries ?? 0) + 1;
+      const delay = Math.min(
+        notReadyMaxMs,
+        notReadyBaseMs * 2 ** (retries - 1),
+      );
+
+      next = {
+        ...rest,
+        pokeAfter: now + delay,
+        pokeRetries: retries,
+      };
+    }
+
+    return only(next);
+  }
+
+  state = rememberEnd(state, end.run);
+  if (state.awaiting === end.run) {
+    const { awaiting: _awaiting, awaitingUntil: _until, ...rest } = state;
+    state = rest;
+  }
   // A run that stopped mid-job is not settled: the job is still held, and an
   // entry for the next run to carry it on is unread.
   if (end.yield) {
-    const { awaiting: waited, live: _live, ...held } = state;
+    const {
+      live: _live,
+      pokeId: _pokeId,
+      pokeAfter: _pokeAfter,
+      pokeRetries: _pokeRetries,
+      ...held
+    } = state;
 
     return {
-      state: appended(
-        {
-          ...held,
-          ...(waited !== undefined &&
-            waited !== end.run && { awaiting: waited }),
-          ended: [...(state.ended ?? []), end.run].slice(-endedKept),
-        },
-        { name: threadContinueEntry, data: end.yield, ts: now },
-      ),
+      state: appended(held, {
+        name: threadContinueEntry,
+        data: end.yield,
+        ts: now,
+      }),
       effects: [],
     };
   }
@@ -248,7 +302,7 @@ export const runEnded = (
     },
     now,
   );
-  const { awaiting, open: _open, ...kept } = step.state;
+  const { open: _open, ...kept } = step.state;
   const open = end.idle
     ? step.state.open
     : end.open && { ...end.open, since: now };
@@ -257,8 +311,6 @@ export const runEnded = (
     state: {
       ...kept,
       ...(open && { open }),
-      ...(awaiting !== undefined && awaiting !== end.run && { awaiting }),
-      ended: [...(step.state.ended ?? []), end.run].slice(-endedKept),
     },
     effects: step.effects,
   };
