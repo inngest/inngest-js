@@ -21,6 +21,27 @@ it("should wait for function-resolved checkpoint", async () => {
   expect(output.result.data).toBe("done");
 });
 
+it("should reject a terminal checkpoint that does not match its subset", async () => {
+  const inngest = new Inngest({ id: "test-app" });
+  const fn = inngest.createFunction(
+    { id: "test-fn", triggers: [{ event: "test/event" }] },
+    async () => ({ status: "done", count: 1 }),
+  );
+
+  const t = new InngestTestEngine({ function: fn });
+  const { run } = await t["individualExecution"]();
+  await expect(
+    run.waitFor("function-resolved", { data: { status: "pending" } }),
+  ).rejects.toMatchObject({
+    result: { type: "function-resolved", data: { status: "done", count: 1 } },
+  });
+  await expect(
+    run.waitFor("function-resolved", { data: { status: "done" } }),
+  ).resolves.toMatchObject({
+    result: { type: "function-resolved", data: { status: "done", count: 1 } },
+  });
+});
+
 it("should wait for a specific step by id using subset matching", async () => {
   const inngest = new Inngest({ id: "test-app" });
   const fn = inngest.createFunction(

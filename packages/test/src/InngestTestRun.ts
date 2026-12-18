@@ -59,6 +59,7 @@ export class InngestTestRun {
 
   /**
    * Keep executing the function until a specific checkpoint is reached.
+   * Rejects with the last execution output if execution stops before a match.
    *
    * @TODO What if the thing we're waiting for has already happened?
    */
@@ -86,14 +87,9 @@ export class InngestTestRun {
     const { promise, resolve, reject } =
       createDeferredPromise<InngestTestEngine.ExecutionOutput<T>>();
 
-    const finish = (output: InngestTestEngine.ExecutionOutput) => {
+    const rejectCheckpoint = (output: InngestTestEngine.ExecutionOutput) => {
       finished = true;
-
-      if (output.result.type !== checkpoint) {
-        return reject(output);
-      }
-
-      resolve(output as InngestTestEngine.ExecutionOutput<T>);
+      reject(output);
     };
 
     /**
@@ -140,7 +136,8 @@ export class InngestTestRun {
         exec.result.type === checkpoint &&
         (!sanitizedSubset || isDeeplyEqual(sanitizedSubset, exec.result))
       ) {
-        return finish(exec);
+        finished = true;
+        return resolve(exec as InngestTestEngine.ExecutionOutput<T>);
       }
 
       InngestTestRun.updateState(runningState, exec.result);
@@ -149,8 +146,8 @@ export class InngestTestRun {
         keyof InngestExecution.ExecutionResults,
         () => void
       > = {
-        "function-resolved": () => finish(exec),
-        "function-rejected": () => finish(exec),
+        "function-resolved": () => rejectCheckpoint(exec),
+        "function-rejected": () => rejectCheckpoint(exec),
         "step-not-found": () => processChain(),
         "steps-found": () => {
           // run all
@@ -166,7 +163,7 @@ export class InngestTestRun {
 
           // if this is an error, we should stop. Later we model retries.
           if (result.step.error) {
-            return finish(exec);
+            return rejectCheckpoint(exec);
           }
 
           processChain();
