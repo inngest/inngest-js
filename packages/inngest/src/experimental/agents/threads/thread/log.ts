@@ -53,9 +53,11 @@ export const appended = (
   state: ThreadState,
   entry: Omit<ThreadEntry, "seq">,
 ): ThreadState => {
+  const seq = (state.lastSeq ?? state.log.at(-1)?.seq ?? 0) + 1;
   return {
     ...state,
-    log: [...state.log, { ...entry, seq: (state.log.at(-1)?.seq ?? 0) + 1 }],
+    lastSeq: seq,
+    log: [...state.log, { ...entry, seq }],
   };
 };
 

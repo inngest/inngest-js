@@ -1297,6 +1297,7 @@ export interface Remembered {
  * the history it read, or with `replace` the whole history.
  */
 export interface RememberedTurn {
+  uncompacted?: number;
   messages: ModelMessage[];
   replace?: true;
   compaction?: AgentCompaction;

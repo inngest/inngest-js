@@ -36,6 +36,12 @@ export type ThreadSelf = {
     thread: string;
     event: { name: string; data?: unknown };
   }) => ThreadListen[];
+
+  /**
+   * Identifier of the current object run, stamped onto `state.pokeId` and
+   * emitted with `agent/thread.poke` when this run pokes the agent.
+   */
+  pokeId?: string;
 };
 
 /**

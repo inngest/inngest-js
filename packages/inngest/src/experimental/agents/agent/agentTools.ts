@@ -44,7 +44,7 @@ import { asksForInput, endsTurn } from "../loop/endsTurn.ts";
 import { reservedEventPrefix } from "../threads/contract.ts";
 import { sendMessage, threadHandle } from "../threads/thread.ts";
 import { threadExists, timersKept } from "../threads/threadObject.ts";
-import { trackChild } from "./children.ts";
+import { settleChild } from "./children.ts";
 import { nextCount } from "./executionCounter.ts";
 import { hasStarted } from "./grant.ts";
 import {
@@ -155,8 +155,6 @@ const startAgent = (options: AgentToolSetOptions) => {
       card.input ? prepared : (prepared ?? ""),
     );
 
-    trackChild(execution.instance, started.key);
-
     return { thread: started.key };
   };
 };
@@ -212,6 +210,7 @@ const stopAgent = async ({ thread }: { thread: string }) => {
   checkReach("stop_agent", thread);
 
   await threadHandle(clientOf(), agentOfKey(thread) ?? "", thread).dismiss();
+  settleChild(executionOf().instance, thread);
 
   return { ok: true as const };
 };
@@ -252,7 +251,7 @@ const messageAgent = async ({
 
   await checkThere("message_agent", thread);
   await sendMessage(clientOf(), addressOfThread(thread), thread, content, {
-    unread: true,
+    via: "message_agent",
   });
 
   return { ok: true as const };

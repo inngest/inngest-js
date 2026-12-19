@@ -20,7 +20,9 @@ import {
   stepIds,
   type ThreadSelf,
 } from "./effects.ts";
-import { settled } from "./settle.ts";
+import { repokeAfterMs } from "./lifecycle.ts";
+import { hasUnread } from "./log.ts";
+import { rememberEnd, settled } from "./settle.ts";
 
 /**
  * The executor's word on how a run ended.
@@ -33,7 +35,11 @@ export const runFinished = (
   now: number,
 ): Reduced => {
   // A run that said it completed has been settled.
-  if (state.ended?.includes(run)) {
+  if (
+    state.ended?.includes(run) ||
+    state.retried?.run === run ||
+    state.awaiting === run
+  ) {
     return only(state);
   }
 
@@ -41,7 +47,11 @@ export const runFinished = (
   // and this event are not ordered, so when this one is first the thread
   // waits for the other.
   if (finished.status === "completed") {
-    return only({ ...state, awaiting: run });
+    return only({
+      ...state,
+      awaiting: run,
+      awaitingUntil: now + repokeAfterMs,
+    });
   }
 
   // A run that did not complete told nobody. What it had read is past
@@ -66,7 +76,7 @@ export const runFinished = (
 
   return followedBy(
     {
-      state: { ...state, taken },
+      state: rememberEnd({ ...state, taken }, run),
       effects:
         told.length > 0
           ? [
@@ -100,6 +110,19 @@ export const runFinished = (
  */
 export const liveGiveUp = { ms: 5 * 60 * 1000 };
 
+const poked = (state: ThreadState, now: number, pokeId?: string): Reduced => {
+  const { pokeAfter: _after, ...kept } = state;
+
+  return {
+    state: {
+      ...kept,
+      live: now,
+      ...(pokeId !== undefined && { pokeId }),
+    },
+    effects: [{ kind: "poke" }],
+  };
+};
+
 /**
  * Offers what is unread to a run. A run that is live reads the thread before
  * each model call, and what it leaves unread starts the next run when it
@@ -110,16 +133,27 @@ export const offered = (
   state: ThreadState,
   input: ReducerInput,
   now: number,
+  pokeId?: string,
 ): Reduced => {
-  // The timer gave up on a run's last append.
-  if (input.kind === "wake" && state.awaiting) {
-    const { awaiting: _awaiting, ...kept } = state;
-
-    return { state: { ...kept, live: now }, effects: [{ kind: "poke" }] };
-  }
-
   if (state.awaiting) {
-    return only(state);
+    if (input.kind !== "wake" || now < (state.awaitingUntil ?? 0)) {
+      return only(state);
+    }
+    const {
+      awaiting,
+      awaitingUntil: _until,
+      pokeAfter: _after,
+      ...kept
+    } = state;
+    return {
+      state: {
+        ...kept,
+        live: now,
+        ...(pokeId !== undefined && { pokeId }),
+        retried: { run: awaiting, taken: state.taken },
+      },
+      effects: [{ kind: "poke" }],
+    };
   }
 
   if (state.live !== undefined) {
@@ -129,12 +163,65 @@ export const offered = (
     if (input.kind === "wake") {
       return now - state.live < liveGiveUp.ms
         ? only(state)
-        : { state: { ...state, live: now }, effects: [{ kind: "poke" }] };
+        : poked(state, now, pokeId);
     }
 
     // A run is live: nothing starts another.
     return only(state);
   }
 
-  return { state: { ...state, live: now }, effects: [{ kind: "poke" }] };
+  if (state.pokeAfter !== undefined) {
+    if (input.kind !== "wake" || now < state.pokeAfter) {
+      return only(state);
+    }
+
+    return poked(state, now, pokeId);
+  }
+
+  return poked(state, now, pokeId);
+};
+
+// completion does not confirm that the thread saved the final append.
+// after a second timeout (or the first timeout when nothing unread remains
+// to retry), fail the stalled input so waiting callers hear and later
+// messages can run.
+export const recoverStalled = (
+  self: ThreadSelf,
+  state: ThreadState,
+  now: number,
+): Reduced => {
+  const { awaiting, awaitingUntil, ...rest } = state;
+  if (!awaiting || now < (awaitingUntil ?? 0)) {
+    return only(state);
+  }
+
+  const unread = hasUnread(state);
+  if (unread && state.retried?.taken !== state.taken) {
+    return only(state);
+  }
+
+  if (!unread && state.taken <= (state.settled ?? 0)) {
+    const {
+      live: _live,
+      pokeId: _pokeId,
+      ...kept
+    } = rememberEnd(rest, awaiting);
+    return only(kept);
+  }
+
+  return runFinished(
+    self,
+    rest,
+    awaiting,
+    {
+      status: "failed",
+      error: {
+        message: unread
+          ? "The thread did not receive the final append after retrying the same input."
+          : "The thread did not receive the final append.",
+        nonRetriable: true,
+      },
+    },
+    now,
+  );
 };

@@ -19,6 +19,7 @@ export { defaultIdleMs, timersKept } from "./thread/lifecycle.ts";
 export { hasUnread, unreadOf } from "./thread/log.ts";
 export {
   createThreadObject,
+  pullInitialThread,
   pullThread,
   pullThreadPast,
   threadExists,
