@@ -44,7 +44,8 @@ export const azureOpenai: AiAdapter.ModelCreator<
     url: url.href,
     format: "azure-openai" as const,
     onCall(_, body) {
-      Object.assign(body, options.defaultParameters);
+      // Defaults first, so call-time values in `body` take precedence.
+      Object.assign(body, { ...options.defaultParameters, ...body });
       body.model ||= options.model;
     },
     // Override headers to use Azure's API key format
