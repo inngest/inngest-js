@@ -36,7 +36,8 @@ export const anthropic: AiAdapter.ModelCreator<
     authKey,
     format: "anthropic",
     onCall(_, body) {
-      Object.assign(body, options.defaultParameters);
+      // Defaults first, so call-time values in `body` take precedence.
+      Object.assign(body, { ...options.defaultParameters, ...body });
       body.model ||= options.model;
     },
     headers,
