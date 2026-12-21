@@ -1,8 +1,10 @@
 /**
  * @module
- * EXPERIMENTAL: reads whether the functions of an app are paused or archived
- * (`GET /v2/apps/{app}/functions`), for discovery's current cards and for
- * `start_agent`'s check just before it starts an agent.
+ * EXPERIMENTAL: reads functions from the platform: the functions of the
+ * environment that carry a metadata type (`GET /v2/functions`), which is how
+ * discovery finds cards, and whether the functions of one app are paused or
+ * archived (`GET /v2/apps/{app}/functions`), for `start_agent`'s check just
+ * before it starts an agent.
  */
 
 import type { Inngest } from "../../../components/Inngest.ts";
@@ -79,8 +81,11 @@ export const readAppFunctions = async (
         slug?: string;
         id?: string;
         name?: string;
+        app?: { id?: unknown } | null;
         is_paused?: boolean;
+        isPaused?: boolean;
         is_archived?: boolean;
+        isArchived?: boolean;
       };
       const id = fn.slug ?? fn.id ?? fn.name;
 
@@ -88,10 +93,18 @@ export const readAppFunctions = async (
         continue;
       }
 
-      found.set(id.startsWith(`${app}-`) ? id.slice(app.length + 1) : id, {
-        paused: fn.is_paused === true,
-        archived: fn.is_archived === true,
-      });
+      // An entry that names its app carries the function's own ID, so an ID
+      // that starts with the app's ("outreach-writer" in "outreach") must stay
+      // whole. Only a qualified slug ("<app>-<function>") is cut.
+      const own = typeof fn.app?.id === "string";
+
+      found.set(
+        !own && id.startsWith(`${app}-`) ? id.slice(app.length + 1) : id,
+        {
+          paused: fn.isPaused === true || fn.is_paused === true,
+          archived: fn.isArchived === true || fn.is_archived === true,
+        },
+      );
     }
 
     const next = (
@@ -107,6 +120,119 @@ export const readAppFunctions = async (
 
   throw new Error(
     `The app "${app}" has more than ${maxPages} pages of functions, so its agents cannot all be checked.`,
+  );
+};
+
+/**
+ * A function of the environment that carries a metadata type, as the platform
+ * lists it.
+ */
+export interface MetadataFunction {
+  /**
+   * The function's slug when the platform sent one: `"<app>-<function>"`, or
+   * `"<function>"` alone when `app` carries the app.
+   */
+  slug?: string;
+
+  /**
+   * The id of the function's app, when the platform sent one.
+   */
+  app?: string;
+
+  /**
+   * The function is paused.
+   */
+  paused: boolean;
+
+  /**
+   * The function's free-form metadata, which another app wrote.
+   */
+  metadata: Record<string, unknown>;
+}
+
+/**
+ * Reads the functions of the environment whose metadata has `type`
+ * (`GET /v2/functions?metadataType=<type>`), page by page. The platform leaves
+ * out archived apps and archived functions. Any failure throws an error that
+ * says what failed.
+ */
+export const readFunctionsByMetadataType = async (
+  client: Inngest.Any,
+  type: string,
+): Promise<MetadataFunction[]> => {
+  const found: MetadataFunction[] = [];
+  let cursor: string | undefined;
+
+  for (let page = 1; page <= maxPages; page += 1) {
+    const url = new URL("/v2/functions", client.apiBaseUrl);
+
+    url.searchParams.set("limit", String(pageSize));
+    url.searchParams.set("metadataType", type);
+
+    if (cursor !== undefined) {
+      url.searchParams.set("cursor", cursor);
+    }
+
+    const res = await fetchWithAuthFallback({
+      authToken: hashSigningKey(client.signingKey),
+      authTokenFallback: client.signingKeyFallback
+        ? hashSigningKey(client.signingKeyFallback)
+        : undefined,
+      fetch: client.fetch,
+      url,
+      options: { headers: { ...client.headers } },
+    });
+
+    if (!res.ok) {
+      throw new Error(
+        `Reading the "${type}" functions failed: ${res.status} ${res.statusText}`,
+      );
+    }
+
+    const body = (await res.json()) as unknown;
+    const list = Array.isArray(body)
+      ? body
+      : ((body as { data?: unknown[] } | undefined)?.data ?? []);
+
+    for (const entry of list) {
+      const fn = entry as {
+        slug?: unknown;
+        app?: { id?: unknown } | null;
+        metadata?: unknown;
+        is_paused?: unknown;
+        isPaused?: unknown;
+      } | null;
+      const metadata = fn?.metadata;
+
+      if (
+        !metadata ||
+        typeof metadata !== "object" ||
+        Array.isArray(metadata)
+      ) {
+        continue;
+      }
+
+      found.push({
+        ...(typeof fn?.slug === "string" && { slug: fn.slug }),
+        ...(typeof fn?.app?.id === "string" && { app: fn.app.id }),
+        paused: fn?.is_paused === true || fn?.isPaused === true,
+        metadata: metadata as Record<string, unknown>,
+      });
+    }
+
+    const next = (
+      body as { page?: { cursor?: string | null; hasMore?: boolean } } | null
+    )?.page;
+
+    if (!next?.hasMore || !next.cursor) {
+      return found;
+    }
+
+    cursor = next.cursor;
+  }
+
+  throw new Error(
+    `There are more than ${maxPages} pages of "${type}" functions, so they cannot all be read.`,
   );
 };
 

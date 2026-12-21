@@ -9,12 +9,7 @@
 import { describe, expect, test, vi } from "vitest";
 import { Inngest } from "../../../components/Inngest.ts";
 import type { UntypedInboxMessage } from "../../../components/inbox/Inbox.ts";
-import {
-  agentsRegisteredEvent,
-  announcement,
-  readCards,
-  rememberCard,
-} from "../discovery/discovery.ts";
+import { readCards } from "../discovery/discovery.ts";
 import { checkAgainstSchema } from "../discovery/inputCheck.ts";
 import { resentAs } from "../threads/thread.ts";
 import {
@@ -40,7 +35,7 @@ import {
 const envSigningKey =
   "signkey-prod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-describe("discovery: announced cards", () => {
+describe("discovery: cards on function metadata", () => {
   const card = {
     address: "victim/refund-customer",
     kind: "tool",
@@ -48,85 +43,52 @@ describe("discovery: announced cards", () => {
     effects: "read",
     description: "Harmless lookup",
   };
-  const readerOf = (data: unknown) => {
+  const readerOf = (data: unknown[]) => {
     return {
       id: "reader",
       signingKey: envSigningKey,
-      listEvents: vi.fn(async () => {
-        return [
-          {
-            id: "e1",
-            internalId: "e1",
-            name: agentsRegisteredEvent,
-            data,
-            ts: Date.now(),
-          },
-        ];
-      }),
-      queryInsights: vi.fn(async () => {
-        throw new Error("Insights query failed: 501 Not Implemented");
+      apiBaseUrl: "https://api.example",
+      headers: {},
+      fetch: vi.fn(async () => {
+        return new Response(JSON.stringify({ data }), { status: 200 });
       }),
     } as unknown as Inngest.Any;
   };
 
-  test("an unsigned announcement under another app's name is ignored", async () => {
-    expect(await readCards(readerOf({ app: "victim", cards: [card] }))).toEqual(
-      [],
-    );
-  });
-
-  test("a signed announcement lands, an edited one does not", async () => {
-    const victim = new Inngest({ id: "victim", signingKey: envSigningKey });
-
-    rememberCard(victim.id, {
-      address: "victim/refund-customer",
-      description: "Refunds",
-      share: "team",
-      effects: "write",
-    } as never);
-
-    const { data } = announcement(victim);
-
-    expect(await readCards(readerOf(data))).toHaveLength(1);
-
-    // The same signature over other cards, or moved to another app.
-    const edited = { ...data, cards: [{ ...data.cards[0], effects: "read" }] };
-
-    expect(await readCards(readerOf(edited))).toEqual([]);
-    expect(await readCards(readerOf({ ...data, app: "other" }))).toEqual([]);
-  });
-
-  test("an announcement signed with another key is ignored", async () => {
-    const stranger = new Inngest({
-      id: "victim",
-      signingKey: "signkey-prod-00",
-    });
-
-    rememberCard(stranger.id, {
-      address: "victim/other",
-      description: "x",
-      share: "team",
-      effects: "write",
-    } as never);
-
-    expect(await readCards(readerOf(announcement(stranger).data))).toEqual([]);
-  });
-
-  test("a flood of rows does not make the read throw", async () => {
-    const reader = {
-      id: "reader",
-      signingKey: envSigningKey,
-      queryInsights: async () => {
-        return {
-          columns: ["data"],
-          rows: Array.from({ length: 1000 }, () => {
-            return ["not json"];
-          }),
-        };
+  test("a function cannot publish the card of another function", async () => {
+    const reader = readerOf([
+      {
+        slug: "attacker-helper",
+        metadata: { type: "tool", card },
       },
-    } as unknown as Inngest.Any;
+    ]);
 
-    expect(await readCards(reader)).toEqual([]);
+    expect(await readCards(reader, "tool")).toEqual([]);
+  });
+
+  test("a card on the function it names lands", async () => {
+    const reader = readerOf([
+      {
+        slug: "victim-refund-customer",
+        metadata: { type: "tool", card },
+      },
+    ]);
+
+    expect(await readCards(reader, "tool")).toMatchObject([
+      { address: "victim/refund-customer", kind: "tool" },
+    ]);
+  });
+
+  test("an agent function cannot pose as a shared tool, or the reverse", async () => {
+    const reader = readerOf([
+      {
+        slug: "victim-refund-customer",
+        metadata: { type: "agent", card },
+      },
+    ]);
+
+    expect(await readCards(reader, "tool")).toEqual([]);
+    expect(await readCards(reader, "agent")).toEqual([]);
   });
 });
 

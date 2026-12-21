@@ -18,11 +18,7 @@ import {
   type SharedTool,
 } from "../../../components/sandbox/tools.ts";
 import type { EventTypeWithAnySchema } from "../../../components/triggers/triggers.ts";
-import {
-  announceFunction,
-  announceOnSync,
-  rememberCard,
-} from "../discovery/discovery.ts";
+import { rememberCard } from "../discovery/discovery.ts";
 import type { SandboxToolNames } from "../sandboxes/defs.ts";
 import type {
   ThreadCronEvent,
@@ -263,20 +259,14 @@ export interface Agents<TClient extends Inngest.Any = Inngest.Any> {
 }
 
 /**
- * The announce function of each client: one, however many `createAgents()`
- * calls the client has.
- */
-const announceFunctions = new WeakMap<object, InngestFunction.Any>();
-
-/**
  * Options of `createAgents`.
  */
 export interface CreateAgentsOptions {
   /**
    * EXPERIMENTAL: The shared tools (`tool.shared()`) this app hosts. Only
    * tools listed here are served: `agents.functions()` returns a function for
-   * each, and the app announces their cards with its agents'. An app of
-   * nothing but shared tools works.
+   * each, with its card on the function's metadata. An app of nothing but
+   * shared tools works.
    */
   tools?: readonly SharedTool[];
 }
@@ -292,10 +282,9 @@ export interface CreateAgentsOptions {
  * });
  * ```
  *
- * The app announces its agents' cards (see `agents/registered`) each time it
- * is synced with Inngest, if they changed since the last announcement of this
- * process, and every 6 hours from a cron as a fallback. Announcing on sync
- * needs an event key (none in dev) and happens in the serve handler's `PUT`.
+ * Each agent's card travels on its function's metadata, which the app sends
+ * when it is synced with Inngest, so other apps find the agent through the
+ * platform.
  *
  * @param client Inngest client.
  * @param options The shared tools this app hosts.
@@ -323,12 +312,6 @@ export const createAgents = <TClient extends Inngest.Any>(
     return created.fn;
   });
 
-  if (hosted.length > 0 && !announceFunctions.has(client)) {
-    announceFunctions.set(client, announceFunction(client));
-  }
-
-  announceOnSync(client);
-
   return {
     // One implementation backs every overload of `Agents["agent"]`. The
     // overloads differ only in how they type `config` and `body`, which the
@@ -348,10 +331,6 @@ export const createAgents = <TClient extends Inngest.Any>(
       made.push(created);
       rememberCard(client.id, created.card);
 
-      if (!announceFunctions.has(client)) {
-        announceFunctions.set(client, announceFunction(client));
-      }
-
       return created;
     }) as unknown as Agents<TClient>["agent"],
     functions: () => {
@@ -364,11 +343,8 @@ export const createAgents = <TClient extends Inngest.Any>(
           ...(created.route ? [created.route] : []),
         ];
       });
-      const announcer = announceFunctions.get(client);
 
-      return announcer
-        ? [...hosted, ...functions, announcer]
-        : [...hosted, ...functions];
+      return [...hosted, ...functions];
     },
   };
 };
@@ -395,7 +371,6 @@ export type {
   AgentRoster,
   AgentShare,
   AgentSummary,
-  AgentsRegisteredData,
   AnnouncedCard,
   CacheScope,
   DiscoveryEntry,

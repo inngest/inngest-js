@@ -946,7 +946,7 @@ export interface AgentFunction<TOutput = unknown, TInput = Json> {
 
   /**
    * What the agent publishes for discovery, plus the roster inputs
-   * (`share`, `explicit`) `rememberCard` and the announcement need.
+   * (`share`, `explicit`) `rememberCard` and the function metadata need.
    */
   card: AnnouncedCard;
 

@@ -130,4 +130,40 @@ describe("readAppFunctions", () => {
       /more than 50 pages/,
     );
   });
+
+  test("keeps an ID that starts with its app's ID when the entry names its app", async () => {
+    const fetch = async () => {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              app: { id: "outreach" },
+              id: "outreach-writer",
+              slug: "outreach-writer",
+              isPaused: true,
+            },
+            { slug: "outreach-spare", is_paused: false },
+          ],
+          page: { cursor: null, hasMore: false },
+        }),
+        { status: 200 },
+      );
+    };
+    const found = await readAppFunctions(
+      {
+        id: "me",
+        apiBaseUrl: "http://dev.test",
+        signingKey: "signkey-test-12345678",
+        headers: {},
+        fetch,
+      } as unknown as Inngest.Any,
+      "outreach",
+    );
+
+    expect(found.get("outreach-writer")).toEqual({
+      paused: true,
+      archived: false,
+    });
+    expect(found.get("spare")).toEqual({ paused: false, archived: false });
+  });
 });
