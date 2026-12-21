@@ -2,9 +2,45 @@ const path = require("path");
 const { exec: rawExec, getExecOutput } = require("@actions/exec");
 
 const tag = process.env.TAG;
-if (!tag || !tag.startsWith("pr-")) {
+
+// Tags that are real release channels: a prerelease must never move one of
+// them, however it was derived. This list is a belt: the live check below
+// catches any other channel that already exists, and this one still holds if
+// npm cannot be reached.
+const reservedTags = ["latest", "next", "beta", "alpha", "rc", "canary"];
+
+// The only label-derived tags a prerelease may publish. A tag that is not here
+// is refused before its first publish, so a label can never create a tag that
+// the next push then finds live and cannot move. Adding a tag here is a
+// deliberate claim: check `npm dist-tag ls` says what you expect before you
+// do it.
+const claimedTags = ["agents"];
+
+// Set by the workflow only in the branch that derives the tag from a
+// `prerelease-tag/<tag>` label, where the label has already been sanitised
+// (lowercased, non-alphanumerics collapsed to hyphens, semver-shaped values
+// rejected). Without it, only `pr-*` may release.
+const labelDerived = Boolean(process.env.ALLOW_LABEL_TAG);
+
+if (!tag) {
+  throw new Error("Stopping prerelease: no TAG was given");
+}
+
+if (!tag.startsWith("pr-") && !labelDerived) {
   throw new Error(
-    `Stopping prerelease from tag ${tag}; only "pr-*" tags are allowed to release`
+    `Stopping prerelease from tag ${tag}; only "pr-*" tags, or a tag the workflow derived from a prerelease-tag/* label (ALLOW_LABEL_TAG), are allowed to release`
+  );
+}
+
+if (!tag.startsWith("pr-") && !claimedTags.includes(tag)) {
+  throw new Error(
+    `Stopping prerelease from tag ${tag}; a label-derived tag has to be claimed first. Add it to claimedTags in scripts/release/prerelease.js.`
+  );
+}
+
+if (reservedTags.includes(tag)) {
+  throw new Error(
+    `Stopping prerelease from tag ${tag}; it is a release channel (${reservedTags.join(", ")}) and publishing would move it off the released version`
   );
 }
 
@@ -39,10 +75,16 @@ const exec = async (...args) => {
     );
   }
 
-  const latestVersion = latestStdout
-    .split("\n")
-    .find((line) => line.startsWith(`${tag}: `))
-    ?.split(" ")[1];
+  // Every dist-tag the package has right now, as tag -> version.
+  const liveTags = new Map(
+    latestStdout
+      .split("\n")
+      .map((line) => line.trim().split(": "))
+      .filter(([name, version]) => name && version)
+      .map(([name, version]) => [name, version])
+  );
+
+  const latestVersion = liveTags.get(tag);
 
   if (latestVersion) {
     // Set the latest version first; these snapshots are not checked into Git

@@ -234,17 +234,17 @@ export enum internalEvents {
   DeferredSchedule = "inngest/deferred.schedule",
 
   /**
-   * the backend sends this event to start a loop run when the tick interval
-   * of the loop passes.  `data.key` is the loop key.
+   * the backend sends this event to start an object run when the tick interval
+   * of the object passes.  `data.key` is the object key.
    */
-  LoopTick = "inngest/loop.tick",
+  ObjectTick = "inngest/object.tick",
 
   /**
-   * the backend sends this event to start a loop run when a wake from
-   * `loop.wake()` is due.  `data.key` is the loop key and `data.id` is the
+   * the backend sends this event to start an object run when a wake from
+   * `object.wake()` is due.  `data.key` is the object key and `data.id` is the
    * wake id.
    */
-  LoopWake = "inngest/loop.wake",
+  ObjectWake = "inngest/object.wake",
 }
 
 /**

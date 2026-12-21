@@ -19,7 +19,7 @@ import type {
   MetadataWriteOptions,
 } from "../InngestMetadata.ts";
 import type { Middleware } from "../middleware/middleware.ts";
-import type { LoopRequest } from "./loop.ts";
+import type { ObjectRequest } from "./object.ts";
 
 // Re-export ExecutionVersion so it's correctly recognized as an enum and not
 // just a type. This can be lost when bundling if we don't re-export it here.
@@ -128,10 +128,10 @@ export interface InngestExecutionOptions {
   priorDefers?: Record<string, { abortable?: boolean }>;
 
   /**
-   * the `loop` block of the request.  the executor sends it only for a loop
+   * the `object` block of the request.  the executor sends it only for an object
    * function.
    */
-  loop?: LoopRequest;
+  object?: ObjectRequest;
 
   stepCompletionOrder: string[];
   stepMode: StepMode;

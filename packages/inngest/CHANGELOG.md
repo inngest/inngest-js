@@ -1,5 +1,165 @@
 # inngest
 
+## 4.28.1
+
+### Patch Changes
+
+- [#1942](https://github.com/inngest/inngest-js/pull/1942) [`8cb4c61f`](https://github.com/inngest/inngest-js/commit/8cb4c61f7b7303284d7f7c6ac1e24a479c5f3436) Thanks [@tonyhb](https://github.com/tonyhb)! - Return a specialist's result to the parent agent when `message_agent` continues a completed thread. Messages handled in one run produce one reply per parent.
+
+- [#1943](https://github.com/inngest/inngest-js/pull/1943) [`bd763e59`](https://github.com/inngest/inngest-js/commit/bd763e595c8c2c76796f51b5008099434c1d13e6) Thanks [@tonyhb](https://github.com/tonyhb)! - Trim old agent history when thread state exceeds 2 MiB. The thread keeps pending messages, the latest context and existing summaries. Evicted messages cannot be retrieved.
+
+- [#1943](https://github.com/inngest/inngest-js/pull/1943) [`bd763e59`](https://github.com/inngest/inngest-js/commit/bd763e595c8c2c76796f51b5008099434c1d13e6) Thanks [@tonyhb](https://github.com/tonyhb)! - Stop embedding full thread state in `agent/thread.poke` events. Pokes now carry a commit identifier (`pokeId`), and agent runs pull committed thread state on start, waiting briefly for the commit and backing off cleanly via `stateNotReady` if the commit is not yet visible.
+
+- [#1943](https://github.com/inngest/inngest-js/pull/1943) [`bd763e59`](https://github.com/inngest/inngest-js/commit/bd763e595c8c2c76796f51b5008099434c1d13e6) Thanks [@tonyhb](https://github.com/tonyhb)! - Retry a missing final thread append once. If the retry also completes without advancing the read cursor and its final append never arrives, report the failure to waiting callers and allow later messages to run.
+
+## 4.28.0
+
+### Minor Changes
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Add experimental agent primitives. See https://www.inngest.com/docs/labs/agents
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Reading the handler's `inbox` no longer waits. A run handles what is unread and ends; the next message starts a fresh run with the thread's history.
+
+  ```diff
+  -const message = await inbox.next({ timeout: "1h" });
+  +const message = await inbox.next(); // `null` when nothing is unread
+  ```
+
+  This is what lets a thread sit idle for days without holding a run open. `drain()` and `nextBatch()` are now `take()`.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Typed reports are gone; a started agent hands back its final result.
+
+  ```diff
+  -const handle = await agent.start(input, { reports: [{ event: verdict, required: true }] });
+  +const handle = await agent.start(input);
+   const result = await handle.result();
+  ```
+
+  We removed `reports` and `thread.report()` because the final result covers the same ground with far less to learn.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Lending tools and sandboxes to an agent you start is removed.
+
+  ```diff
+  -await agent.start(input, { tools: sandboxes.work.tools });
+  +await agent.start(input);
+  ```
+
+  We removed it because it tied the starter's run to the agents it started. They now run independently and outlive it.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - The built-in tools an agent's model sees are slimmer: `list_agents`, `start_agent`, `message_agent` and `stop_agent`. `wait` is now `stay_quiet`. `describe_agent`, `ask_agent`, `agent_result` and `dismiss_agent` are removed, because messaging an agent already covers them.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - `anthropic()` now takes your own Anthropic client, so retries, timeouts and base URL are exactly what you configured.
+
+  ```diff
+  -anthropic({ model: "claude-sonnet-5-5" })
+  +anthropic({ client: new Anthropic(), model: "claude-sonnet-5-5" })
+  ```
+
+  We removed `apiKey` and `baseURL` because they duplicated the client's own options. Model options are now typed from your installed SDK version.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Each agent now uses its own `discovery` settings; they are no longer inherited from the agent that started it.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Add experimental `createObject` and `createFSM` to `inngest/experimental`. An object is a function with one state record per key. Each input for a key is one run, and the handler changes `state` in place. A run can ask for a later run with `object.wake()`, end the instance with `object.end()`, and an object can subscribe to events with `object.subscribe()`. The SDK now sends the `object` capability at sync.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - `agent/finished` now says when a run is `waiting` on other agents or `needs_input` from you, with the question it asked. The `quiet` and `missing` fields are removed.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - `inbox` can be a function of the thread, so the events a thread listens for can depend on what started it.
+
+  ```ts
+  inbox: ({ event }) => [
+    { event: ciPassed, if: `async.data.pr == ${event.data.pr}` },
+  ];
+  ```
+
+  A source event never opens a thread; it only reaches threads that exist.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - `kv.thread` is removed from the agent handler. A thread now keeps its own state between runs, so there is nothing to store by hand.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - An agent's `thread` is now a function of the event, fully typed, instead of an expression string.
+
+  ```diff
+   agents.agent({
+     triggers: [prOpened],
+  -  thread: "event.data.pr",
+  +  thread: (event) => String(event.data.pr),
+   });
+  ```
+
+  We removed the string form because it couldn't be type-checked against your events. Each agent now serves a small `<id>-route` function that runs it.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Inbox reads are simpler: `take()` replaces both `nextBatch()` and `drain()`.
+
+  ```diff
+  -const batch = await inbox.nextBatch({ max: 10 });
+  -const rest = await inbox.drain();
+  +const batch = await inbox.take({ max: 10 });
+  +const rest = await inbox.take({ timeout: 0 }); // `null` when empty
+  ```
+
+  We removed `drain()` because `timeout: 0` says the same thing.
+
+### Patch Changes
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - An agent no longer wakes up and replies again when an agent it started only pauses.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - `thread` now sees the event after your middleware has run, so encrypted or reshaped events land on the right thread.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Events from `inbox` sources are now checked against their schema before your handler reads them.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Call `thread.end()` in a handler to end a thread once the run finishes. Its history is deleted, its sandboxes are destroyed and any threads it started end with it.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Agents can set themselves reminders with the new `wake` and `cancel_wake` tools, from 1 second to 30 days out. The thread holds the timer, so no run stays open while it waits.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - An event of yours with a `quiet` field in its data now starts a run as it should.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - `wake` now tells the agent when a thread already has 50 timers, instead of silently dropping the new one.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - `thread` can return a tenant alongside the key, so the same key in two tenants is two separate threads.
+
+  ```ts
+  thread: (event) => ({ key: String(event.data.pr), tenant: event.data.orgId });
+  ```
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Fixed agents not showing up in `list_agents` unless they were served beside a shared tool.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Messages are now handed to an agent in the order they arrived, so a late event can no longer jump the queue.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - An agent can now stop and ask for what it needs with `request_input`.
+
+  ```ts
+  try {
+    await handle.result();
+  } catch (err) {
+    if (err instanceof AgentNeedsInputError) {
+      await handle.message(await askUser(err.question));
+    }
+  }
+  ```
+
+  The run ends cleanly as `needs_input`, and your reply starts the next one.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Threads no longer end after a fixed 12 hours. A thread is now cleaned up after 7 days idle by default, counted from the last thing that happened on it and not from when it started. Change it with `limits.idle`.
+
+  ```ts
+  agents.agent({ limits: { idle: "30m" } });
+  ```
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Agent threads now run on objects. A thread keeps its history, sandboxes and timers itself, and a run only lives as long as it has something to do. This fixes a whole family of dropped, duplicated and out-of-order message bugs.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - A handler that reads one message no longer marks every pending message as dealt with.
+
+- [#1930](https://github.com/inngest/inngest-js/pull/1930) [`d9d73527`](https://github.com/inngest/inngest-js/commit/d9d73527246e2cfe86dbf97678664a5fbc3881ad) Thanks [@rhino1998](https://github.com/rhino1998)! - Preserve a configured step `id` when chaining options calls on `sandbox.# inngest unless overridden.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Fixed a run's last reply sometimes going missing from the next run's history.
+
+- [#1929](https://github.com/inngest/inngest-js/pull/1929) [`177e93fd`](https://github.com/inngest/inngest-js/commit/177e93fd38b1b1549f6460cdbc5b83f7128e4f1d) Thanks [@rhino1998](https://github.com/rhino1998)! - Preserve `code` on `StepError` (including nested `cause` errors) when a step fails.
+
+- [#1931](https://github.com/inngest/inngest-js/pull/1931) [`ef8a82a9`](https://github.com/inngest/inngest-js/commit/ef8a82a9b52d108058e1036600226558572541eb) Thanks [@rhino1998](https://github.com/rhino1998)! - Support compound duration strings (like `"1h30m"` and `"1h 30m"`) in `timeStr` (`step.sleep`, `step.waitForEvent`, etc.) and throw on unparseable duration strings instead of silently returning `""`.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - `ReceivedEvent` is now exported from `inngest`, which fixes declaration emit in composite TypeScript projects.
+
+- [#1826](https://github.com/inngest/inngest-js/pull/1826) [`67e35ffa`](https://github.com/inngest/inngest-js/commit/67e35ffa89887816c3fcaf5035404f17575bf158) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Fixed the same message being handed to a handler twice when reads overlapped.
+
 ## 4.27.0
 
 ### Minor Changes

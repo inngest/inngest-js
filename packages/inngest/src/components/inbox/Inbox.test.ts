@@ -122,8 +122,8 @@ describe("closing an inbox", () => {
     await inbox.close();
 
     expect(await inbox.next()).toBeUndefined();
-    expect(await inbox.nextBatch()).toBeUndefined();
-    expect(await inbox.drain()).toEqual([]);
+    expect(await inbox.take()).toBeUndefined();
+    expect(await inbox.take({ timeout: 0 })).toBeUndefined();
 
     const seen: unknown[] = [];
     for await (const message of inbox) {
@@ -149,7 +149,7 @@ describe("closing an inbox", () => {
 
     const closing = inbox.close();
     const late = inbox.next();
-    const lateBatch = inbox.nextBatch();
+    const lateBatch = inbox.take();
 
     finish();
     await closing;
@@ -241,7 +241,7 @@ describe("reads on one inbox", () => {
 });
 
 describe("batch reads", () => {
-  test("drain() takes the messages up to the executor's cut", async () => {
+  test("take({ timeout: 0 }) takes the messages up to the executor's cut", async () => {
     const { deps, batches } = fakeDeps(["m1", "m2", "m3"]);
     deps.batch = async (op, read) => {
       batches.push({ op, ...read });
@@ -249,7 +249,7 @@ describe("batch reads", () => {
       return { cut: "m2" };
     };
 
-    const drained = await new Inbox(deps).drain();
+    const drained = await new Inbox(deps).take({ timeout: 0 });
 
     expect(drained).toMatchObject([message("m1"), message("m2")]);
     expect(batches).toEqual([
@@ -266,7 +266,7 @@ describe("batch reads", () => {
   test("a batch read sends max as it is, and takes at most that many", async () => {
     const { deps, batches } = fakeDeps(["m1", "m2", "m3"]);
 
-    const drained = await new Inbox(deps).drain({ max: 2 });
+    const drained = await new Inbox(deps).take({ max: 2, timeout: 0 });
 
     expect(drained).toMatchObject([message("m1"), message("m2")]);
     expect(batches).toMatchObject([{ max: 2 }]);
@@ -275,19 +275,19 @@ describe("batch reads", () => {
   test("a cut of null is an empty batch", async () => {
     const { deps } = fakeDeps([]);
 
-    expect(await new Inbox(deps).drain()).toEqual([]);
+    expect(await new Inbox(deps).take({ timeout: 0 })).toBeNull();
   });
 
-  test("nextBatch() returns null when the executor answers with the timeout's null", async () => {
+  test("take() returns null when the executor answers with the timeout's null", async () => {
     const { deps } = fakeDeps([]);
     deps.batch = async () => {
       return null;
     };
 
-    expect(await new Inbox(deps).nextBatch({ timeout: "1m" })).toBeNull();
+    expect(await new Inbox(deps).take({ timeout: "1m" })).toBeNull();
   });
 
-  test("nextBatch() asks to wait only when nothing is unread", async () => {
+  test("take() asks to wait only when nothing is unread", async () => {
     const empty = fakeDeps([]);
     empty.deps.batch = async (op, read) => {
       empty.batches.push({ op, ...read });
@@ -298,11 +298,11 @@ describe("batch reads", () => {
       return upTo === undefined || taken > 0 ? [] : ["m1"];
     };
 
-    await new Inbox(empty.deps).nextBatch();
+    await new Inbox(empty.deps).take();
     expect(empty.batches).toMatchObject([{ drain: false, unread: false }]);
 
     const held = fakeDeps(["m1"]);
-    await new Inbox(held.deps).nextBatch();
+    await new Inbox(held.deps).take();
     expect(held.batches).toMatchObject([{ drain: false, unread: true }]);
   });
 
@@ -310,8 +310,13 @@ describe("batch reads", () => {
     const { deps } = fakeDeps(["m1", "m2", "m3"]);
     const inbox = new Inbox(deps);
 
-    expect(await inbox.drain({ max: 1 })).toMatchObject([message("m1")]);
-    expect(await inbox.drain()).toMatchObject([message("m2"), message("m3")]);
+    expect(await inbox.take({ max: 1, timeout: 0 })).toMatchObject([
+      message("m1"),
+    ]);
+    expect(await inbox.take({ timeout: 0 })).toMatchObject([
+      message("m2"),
+      message("m3"),
+    ]);
   });
 });
 
