@@ -1479,6 +1479,28 @@ export function builtInMiddleware(baseLogger: Logger) {
   ] as const;
 }
 
+// Input middleware can restore values from JSON before schema validation. Its
+// contract describes the event the handler receives in that case.
+type InputTransformMiddleware<TMiddleware> =
+  TMiddleware extends readonly (infer TClass)[]
+    ? TClass extends Middleware.Class
+      ? InstanceType<TClass> extends Required<
+          Pick<Middleware.BaseMiddleware, "transformFunctionInput">
+        >
+        ? TClass
+        : never
+      : never
+    : never;
+
+type UsesJsonEventData<TOptions, TFnMiddleware> = [
+  | InputTransformMiddleware<
+      TOptions extends { middleware?: infer T } ? T : never
+    >
+  | InputTransformMiddleware<TFnMiddleware>,
+] extends [never]
+  ? true
+  : false;
+
 /**
  * A client used to interact with the Inngest API by sending or reacting to
  * events.
@@ -1529,7 +1551,7 @@ export namespace Inngest {
     TFailureHandler extends Handler.Any,
   > = Omit<
     InngestFunction.Options<InngestFunction.Trigger<string>[], TFailureHandler>,
-    "triggers"
+    "triggers" | "middleware"
   > & {
     triggers?: TTriggers;
     middleware?: TFnMiddleware;
@@ -1574,7 +1596,8 @@ export namespace Inngest {
               ClientOptionsFromInngest<TClient>["middleware"]
             > &
             ApplyAllMiddlewareGroupExtensions<TFnMiddleware>;
-        }
+        },
+      UsesJsonEventData<ClientOptionsFromInngest<TClient>, TFnMiddleware>
     >,
     TFailureHandler extends Handler.Any = HandlerWithTriggers<
       ReturnType<typeof createStepTools<TClient, TFnMiddleware>>,
@@ -1597,7 +1620,8 @@ export namespace Inngest {
               ClientOptionsFromInngest<TClient>["middleware"]
             > &
             ApplyAllMiddlewareGroupExtensions<TFnMiddleware>;
-        }
+        },
+      UsesJsonEventData<ClientOptionsFromInngest<TClient>, TFnMiddleware>
     >,
   >(
     options: CreateFunctionInput<TFnMiddleware, TTriggers, TFailureHandler>,

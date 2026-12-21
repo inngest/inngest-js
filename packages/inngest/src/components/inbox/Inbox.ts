@@ -47,7 +47,7 @@ export type InboxSources = OneSource | readonly OneSource[];
  * `InboxMessage`, whose `data` is `unknown` because nothing says what it is.
  */
 type TypedMessage<TEvent> = TEvent extends EventTypeWithAnySchema<string>
-  ? EventTypeToShape<TEvent> & EventIs
+  ? EventTypeToShape<TEvent, true> & EventIs
   : InboxMessage;
 
 // An event type has an `event` field of its own (its name), so it is checked
