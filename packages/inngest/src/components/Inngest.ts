@@ -80,6 +80,7 @@ import {
 } from "./InngestScore.ts";
 import type { createStepTools } from "./InngestStepTools.ts";
 import { group, step } from "./InngestStepTools.ts";
+import type { InboxStepExtension } from "./inbox/middleware.ts";
 import { buildWrapSendEventChain, Middleware } from "./middleware/index.ts";
 import {
   getSubscriptionToken as realtimeGetSubscriptionToken,
@@ -1481,25 +1482,45 @@ export function builtInMiddleware(baseLogger: Logger) {
 
 // Input middleware can restore values from JSON before schema validation. Its
 // contract describes the event the handler receives in that case.
-type InputTransformMiddleware<TMiddleware> =
-  TMiddleware extends readonly (infer TClass)[]
-    ? TClass extends Middleware.Class
-      ? InstanceType<TClass> extends Required<
-          Pick<Middleware.BaseMiddleware, "transformFunctionInput">
-        >
-        ? TClass
-        : never
+type MiddlewareWithHook<
+  TMiddleware,
+  THook extends keyof Middleware.BaseMiddleware,
+> = TMiddleware extends readonly (infer TClass)[]
+  ? TClass extends Middleware.Class
+    ? InstanceType<TClass> extends Required<
+        Pick<Middleware.BaseMiddleware, THook>
+      >
+      ? TClass
       : never
-    : never;
+    : never
+  : never;
 
 type UsesJsonEventData<TOptions, TFnMiddleware> = [
-  | InputTransformMiddleware<
-      TOptions extends { middleware?: infer T } ? T : never
-    >
-  | InputTransformMiddleware<TFnMiddleware>,
+  MiddlewareWithHook<
+    (TOptions extends { middleware?: infer T } ? T : never) | TFnMiddleware,
+    "transformFunctionInput"
+  >,
 ] extends [never]
   ? true
   : false;
+
+// Inbox reads pass through wrapStep, which can restore the declared event data.
+type StepToolsWithMiddleware<
+  TClient extends Inngest.Any,
+  TFnMiddleware extends Middleware.Class[] | undefined = undefined,
+  TClientMiddleware = ClientOptionsFromInngest<TClient>["middleware"],
+  TStep = ReturnType<typeof createStepTools<TClient, TFnMiddleware>> &
+    ApplyAllMiddlewareStepExtensions<
+      ClientOptionsFromInngest<TClient>["middleware"]
+    > &
+    ApplyAllMiddlewareStepExtensions<TFnMiddleware>,
+> = [
+  MiddlewareWithHook<TClientMiddleware | TFnMiddleware, "wrapStep">,
+] extends [never]
+  ? TStep
+  : TStep extends InboxStepExtension
+    ? Omit<TStep, "subscribe"> & InboxStepExtension<false>
+    : TStep;
 
 /**
  * A client used to interact with the Inngest API by sending or reacting to
@@ -1586,11 +1607,7 @@ export namespace Inngest {
           ClientOptionsFromInngest<TClient>["middleware"]
         > &
         ApplyAllMiddlewareCtxExtensions<TFnMiddleware> & {
-          step: ReturnType<typeof createStepTools<TClient, TFnMiddleware>> &
-            ApplyAllMiddlewareStepExtensions<
-              ClientOptionsFromInngest<TClient>["middleware"]
-            > &
-            ApplyAllMiddlewareStepExtensions<TFnMiddleware>;
+          step: StepToolsWithMiddleware<TClient, TFnMiddleware>;
           group: GroupTools &
             ApplyAllMiddlewareGroupExtensions<
               ClientOptionsFromInngest<TClient>["middleware"]
@@ -1610,11 +1627,7 @@ export namespace Inngest {
           ClientOptionsFromInngest<TClient>["middleware"]
         > &
         ApplyAllMiddlewareCtxExtensions<TFnMiddleware> & {
-          step: ReturnType<typeof createStepTools<TClient, TFnMiddleware>> &
-            ApplyAllMiddlewareStepExtensions<
-              ClientOptionsFromInngest<TClient>["middleware"]
-            > &
-            ApplyAllMiddlewareStepExtensions<TFnMiddleware>;
+          step: StepToolsWithMiddleware<TClient, TFnMiddleware>;
           group: GroupTools &
             ApplyAllMiddlewareGroupExtensions<
               ClientOptionsFromInngest<TClient>["middleware"]
@@ -1692,10 +1705,7 @@ export type GetFunctionInput<TClient extends Inngest.Any> = Parameters<
       ApplyAllMiddlewareCtxExtensions<
         ClientOptionsFromInngest<TClient>["middleware"]
       > & {
-        step: ReturnType<typeof createStepTools<TClient>> &
-          ApplyAllMiddlewareStepExtensions<
-            ClientOptionsFromInngest<TClient>["middleware"]
-          >;
+        step: StepToolsWithMiddleware<TClient>;
         group: GroupTools &
           ApplyAllMiddlewareGroupExtensions<
             ClientOptionsFromInngest<TClient>["middleware"]

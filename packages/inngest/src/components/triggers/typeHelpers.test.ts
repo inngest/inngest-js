@@ -51,6 +51,27 @@ describe("ToReceivedEvent", () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
+  test("handlers retain unknown arrays from both static and validating schemas", () => {
+    const staticEvent = eventType("static/items", {
+      schema: staticSchema<{ items: unknown[] }>(),
+    });
+    const validatedEvent = eventType("validated/items", {
+      schema: z.object({ items: z.array(z.unknown()) }),
+    });
+
+    new Inngest({ id: "test" }).createFunction(
+      { id: "unknown-items", triggers: [staticEvent, validatedEvent] },
+      ({ event }) => {
+        if (event.is(staticEvent)) {
+          expectTypeOf(event.data.items).toEqualTypeOf<unknown[]>();
+        }
+        if (event.name === "validated/items") {
+          expectTypeOf(event.data.items).toEqualTypeOf<unknown[]>();
+        }
+      },
+    );
+  });
+
   test("input middleware can restore the schema's Date type", () => {
     class RestoreDates extends Middleware.BaseMiddleware {
       readonly id = "test:restore-dates";
