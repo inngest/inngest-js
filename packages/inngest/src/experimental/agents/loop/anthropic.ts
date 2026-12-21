@@ -364,6 +364,8 @@ export interface AnthropicModel<
   /**
    * The model's context size in tokens.
    */
+  /** The model id requests are sent with, e.g. for showing in a UI. */
+  readonly modelName: string;
   readonly contextWindow: number;
 
   /**
@@ -964,6 +966,7 @@ export const anthropic = <const C extends AnthropicClientShape>(
     };
 
     return Object.assign(agentModel(call as unknown as AgentModel), {
+      modelName: current.model,
       contextWindow: current.contextWindow ?? defaultContextWindow,
       placesBriefing: true as const,
       with: (overrides: AnthropicOverrides<C>) => {

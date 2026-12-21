@@ -40,6 +40,7 @@ import { cardToolsOf } from "../discovery/cardTools.ts";
 import {
   cardOf,
   discoveryOptionsOf,
+  publishedCard,
   validateDiscoveryList,
 } from "../discovery/discovery.ts";
 import { sharedToolsFor } from "../discovery/sharedTools.ts";
@@ -1368,21 +1369,40 @@ export function createAgentFunction(
     },
   );
 
+  const card = cardOf(client.id, config.id, fn, {
+    card: config.card,
+    description: config.description,
+    ...(source && { source }),
+    triggers,
+    tools: cardToolsOf(config),
+    skills: definedSkills.map((skill) => {
+      return { name: skill.name, description: skill.description };
+    }),
+  });
+
+  const modelName = (config.model as { modelName?: unknown } | undefined)
+    ?.modelName;
+
+  // The card needs the function's triggers, so the metadata is set once the
+  // function exists; it is read at sync.
+  Object.assign(fn.opts, {
+    metadata: {
+      type: "agent",
+      thread: `${config.id}-thread`,
+      card: publishedCard(client, card),
+      ...(typeof config.system === "string" && { system: config.system }),
+      ...(typeof modelName === "string" && { model: modelName }),
+      ...(config.limits && { limits: config.limits }),
+      ...(config.sandboxes && { sandboxes: Object.keys(config.sandboxes) }),
+    },
+  });
+
   return {
     fn,
     threadObject,
     ...(route && { route }),
     ref,
-    card: cardOf(client.id, config.id, fn, {
-      card: config.card,
-      description: config.description,
-      ...(source && { source }),
-      triggers,
-      tools: cardToolsOf(config),
-      skills: definedSkills.map((skill) => {
-        return { name: skill.name, description: skill.description };
-      }),
-    }),
+    card,
     thread(key) {
       return threadHandle(client, ref, key);
     },
