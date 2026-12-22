@@ -58,7 +58,8 @@ describe("discovery: cards on function metadata", () => {
   test("a function cannot publish the card of another function", async () => {
     const reader = readerOf([
       {
-        slug: "attacker-helper",
+        slug: "helper",
+        app: { id: "attacker" },
         metadata: { type: "tool", card },
       },
     ]);
@@ -69,7 +70,8 @@ describe("discovery: cards on function metadata", () => {
   test("a card on the function it names lands", async () => {
     const reader = readerOf([
       {
-        slug: "victim-refund-customer",
+        slug: "refund-customer",
+        app: { id: "victim" },
         metadata: { type: "tool", card },
       },
     ]);
