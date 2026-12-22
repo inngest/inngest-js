@@ -623,22 +623,16 @@ const isStrings = (value: unknown): value is string[] => {
 };
 
 /**
- * Whether the function is the one `address` names. The platform's identity
- * must match exactly: with an app id, `"<app>/<function id>"` is the address
- * and nothing else passes, not even an ID that reads like `"<app>-<agent>"`.
- * Without an app id, the flattened slug `"<app>-<function>"` must be the
- * address's. A function that gives no identity matches nothing.
+ * Whether the function is the one `address` names: its app and its own ID,
+ * exactly. The flattened slug `"<app>-<function>"` does not count, since an
+ * app can name a function so that it reads as another app's.
  */
 const slugMatches = (fn: MetadataFunction, address: string): boolean => {
   const id = fn.slug ?? fn.id;
 
-  if (id === undefined) {
-    return false;
-  }
-
-  return fn.app !== undefined
-    ? `${fn.app}/${id}` === address
-    : id === address.replace("/", "-");
+  return (
+    id !== undefined && fn.app !== undefined && `${fn.app}/${id}` === address
+  );
 };
 
 /**

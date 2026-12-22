@@ -284,8 +284,12 @@ describe("reading the current cards", () => {
     address: string,
     over: { paused?: boolean; card?: Record<string, unknown> } = {},
   ) => {
+    const [app, id = app] = address.split("/");
+
     return {
-      slug: address.replace("/", "-"),
+      id,
+      slug: id,
+      app: { id: app },
       is_paused: over.paused ?? false,
       metadata: {
         type: "agent",
