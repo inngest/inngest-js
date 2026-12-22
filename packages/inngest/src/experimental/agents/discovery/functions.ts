@@ -135,6 +135,12 @@ export interface MetadataFunction {
   slug?: string;
 
   /**
+   * The function's id when the platform sent one, the same as `slug` when
+   * both are sent. Used when `slug` is absent.
+   */
+  id?: string;
+
+  /**
    * The id of the function's app, when the platform sent one.
    */
   app?: string;
@@ -197,6 +203,7 @@ export const readFunctionsByMetadataType = async (
     for (const entry of list) {
       const fn = entry as {
         slug?: unknown;
+        id?: unknown;
         app?: { id?: unknown } | null;
         metadata?: unknown;
         is_paused?: unknown;
@@ -214,6 +221,7 @@ export const readFunctionsByMetadataType = async (
 
       found.push({
         ...(typeof fn?.slug === "string" && { slug: fn.slug }),
+        ...(typeof fn?.id === "string" && { id: fn.id }),
         ...(typeof fn?.app?.id === "string" && { app: fn.app.id }),
         paused: fn?.is_paused === true || fn?.isPaused === true,
         metadata: metadata as Record<string, unknown>,
