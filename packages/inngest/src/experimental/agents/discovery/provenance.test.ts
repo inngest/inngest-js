@@ -76,3 +76,39 @@ describe("card provenance", () => {
     expect("tools" in summary).toBe(false);
   });
 });
+
+describe("function metadata", () => {
+  // The function's config is what sync, in-band sync and connect send.
+  const metadataOf = (
+    client: Inngest.Any,
+    agent: ReturnType<ReturnType<typeof createAgents>["agent"]>,
+  ) => {
+    const [config] = agent.fn["getConfig"]({
+      baseUrl: new URL("http://localhost:3000/api/inngest"),
+      appPrefix: client.id,
+    });
+
+    return config?.metadata as
+      | { card: { source?: unknown; tools?: { source?: unknown }[] } }
+      | undefined;
+  };
+
+  test("the mode is read when the config is made, not when the agent is defined", () => {
+    const client = new Inngest({ id: "meta-late" });
+    const agent = createAgents(client).agent({ id: "late", tools: { getOrg } });
+
+    // What a platform's request handler does with the first request's env.
+    client.setEnvVars({ INNGEST_DEV: "1" });
+    expect(client.mode).toBe("dev");
+    expect(metadataOf(client, agent)?.card.source).toBeDefined();
+
+    client.setEnvVars({ INNGEST_DEV: "0" });
+    expect(client.mode).toBe("cloud");
+
+    const cloud = metadataOf(client, agent);
+
+    expect(cloud?.card.source).toBeUndefined();
+    expect(cloud?.card.tools?.some((tool) => "source" in tool)).toBe(false);
+    expect(JSON.stringify(cloud)).not.toMatch(/provenance\.test/);
+  });
+});

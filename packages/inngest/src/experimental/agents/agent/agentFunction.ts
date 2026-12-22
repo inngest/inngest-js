@@ -1380,20 +1380,27 @@ export function createAgentFunction(
     }),
   });
 
-  const modelName = (config.model as { modelName?: unknown } | undefined)
-    ?.modelName;
-
   // The card needs the function's triggers, so the metadata is set once the
-  // function exists; it is read at sync.
-  Object.assign(fn.opts, {
-    metadata: {
-      type: "agent",
-      thread: `${config.id}-thread`,
-      card: publishedCard(client, card),
-      ...(typeof config.system === "string" && { system: config.system }),
-      ...(typeof modelName === "string" && { model: modelName }),
-      ...(config.limits && { limits: config.limits }),
-      ...(config.sandboxes && { sandboxes: Object.keys(config.sandboxes) }),
+  // function exists. It is a getter, read when the function's config is made
+  // for sync (in-band, out-of-band and connect alike): the client's mode is
+  // only known by then, on platforms where env vars arrive with the first
+  // request, and the card's source locations are published in dev mode only.
+  Object.defineProperty(fn.opts, "metadata", {
+    enumerable: true,
+    configurable: true,
+    get: () => {
+      const modelName = (config.model as { modelName?: unknown } | undefined)
+        ?.modelName;
+
+      return {
+        type: "agent",
+        thread: `${config.id}-thread`,
+        card: publishedCard(client, card),
+        ...(typeof config.system === "string" && { system: config.system }),
+        ...(typeof modelName === "string" && { model: modelName }),
+        ...(config.limits && { limits: config.limits }),
+        ...(config.sandboxes && { sandboxes: Object.keys(config.sandboxes) }),
+      };
     },
   });
 
