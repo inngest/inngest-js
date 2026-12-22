@@ -79,6 +79,80 @@ describe("discovery: cards on function metadata", () => {
     ]);
   });
 
+  describe("with the app id the platform sends", () => {
+    // The shape of an entry of the real `GET /v2/functions`.
+    const entry = (over: Record<string, unknown> = {}) => {
+      return {
+        id: "support-triage",
+        slug: "support-triage",
+        app: { id: "support" },
+        metadata: {
+          type: "agent",
+          card: {
+            address: "support/support-triage",
+            share: "team",
+            effects: "read",
+          },
+        },
+        ...over,
+      };
+    };
+
+    test("a card on the function it names lands", async () => {
+      expect(await readCards(readerOf([entry()]), "agent")).toMatchObject([
+        { address: "support/support-triage" },
+      ]);
+    });
+
+    test("an entry that gives only its id is matched by it", async () => {
+      const { slug: _slug, ...withoutSlug } = entry();
+
+      expect(await readCards(readerOf([withoutSlug]), "agent")).toMatchObject([
+        { address: "support/support-triage" },
+      ]);
+    });
+
+    test("a card naming another app's agent is refused", async () => {
+      const forged = entry({
+        metadata: {
+          type: "agent",
+          card: {
+            address: "victim/support-triage",
+            share: "team",
+            effects: "read",
+          },
+        },
+      });
+
+      expect(await readCards(readerOf([forged]), "agent")).toEqual([]);
+    });
+
+    test("a function whose id only looks like <otherapp>-<agent> is refused", async () => {
+      // App "attacker" owns a function "victim-refund"; its card names
+      // "victim/refund", which the flattened form would also spell.
+      const forged = {
+        id: "victim-refund",
+        slug: "victim-refund",
+        app: { id: "attacker" },
+        metadata: {
+          type: "agent",
+          card: { address: "victim/refund", share: "team", effects: "read" },
+        },
+      };
+
+      expect(await readCards(readerOf([forged]), "agent")).toEqual([]);
+    });
+
+    test("a function that gives no id or slug passes nothing", async () => {
+      const { id: _id, slug: _slug, ...anonymous } = entry();
+
+      expect(await readCards(readerOf([anonymous]), "agent")).toEqual([]);
+      expect(
+        await readCards(readerOf([{ metadata: entry().metadata }]), "agent"),
+      ).toEqual([]);
+    });
+  });
+
   test("an agent function cannot pose as a shared tool, or the reverse", async () => {
     const reader = readerOf([
       {

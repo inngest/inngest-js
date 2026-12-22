@@ -622,19 +622,31 @@ const isStrings = (value: unknown): value is string[] => {
   );
 };
 
+/**
+ * Whether the function is the one `address` names. The platform's identity
+ * must match exactly: with an app id, `"<app>/<function id>"` is the address
+ * and nothing else passes, not even an ID that reads like `"<app>-<agent>"`.
+ * Without an app id, the flattened slug `"<app>-<function>"` must be the
+ * address's. A function that gives no identity matches nothing.
+ */
 const slugMatches = (fn: MetadataFunction, address: string): boolean => {
-  return (
-    fn.slug === address.replace("/", "-") ||
-    (fn.app !== undefined && `${fn.app}/${fn.slug}` === address)
-  );
+  const id = fn.slug ?? fn.id;
+
+  if (id === undefined) {
+    return false;
+  }
+
+  return fn.app !== undefined
+    ? `${fn.app}/${id}` === address
+    : id === address.replace("/", "-");
 };
 
 /**
  * The card in a function's metadata, or `undefined` when there is none that
  * can be used. The metadata is free-form JSON that another app wrote, so each
  * field is checked and one that is not what it should be is left out. The
- * address must be `"<app>/<agent>"` and, when the platform sent the function's
- * slug, must name that function: a function cannot publish a card for another.
+ * address must be `"<app>/<agent>"` and must name the function the platform
+ * sent: a function cannot publish a card for another.
  */
 const cardFromMetadata = (
   fn: MetadataFunction,
@@ -652,7 +664,7 @@ const cardFromMetadata = (
     !address.includes("/") ||
     appOf(address).length === 0 ||
     agentOf(address).length === 0 ||
-    (fn.slug !== undefined && !slugMatches(fn, address))
+    !slugMatches(fn, address)
   ) {
     return undefined;
   }
