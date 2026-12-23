@@ -1,5 +1,15 @@
 # inngest
 
+## 4.29.0
+
+### Minor Changes
+
+- [#1946](https://github.com/inngest/inngest-js/pull/1946) [`b2aa8280`](https://github.com/inngest/inngest-js/commit/b2aa828008078460edba07e3348a3821509cd1b8) Thanks [@jpwilliams](https://github.com/jpwilliams)! - Functions accept a `metadata` option, a free-form object that is sent to Inngest when the app syncs. Experimental agents and their threads use it to publish their configuration (`type: "agent"` and `type: "thread"`). Thread runs started through an agent route are now tagged with the same session keys as direct ones.
+
+### Patch Changes
+
+- [#1949](https://github.com/inngest/inngest-js/pull/1949) [`7f6f22ea`](https://github.com/inngest/inngest-js/commit/7f6f22ea67918a406055fb770243802986783ae0) Thanks [@jpwilliams](https://github.com/jpwilliams)! - An Inngest function used as an agent tool now gives the model its `description`.
+
 ## 4.28.1
 
 ### Patch Changes
