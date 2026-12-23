@@ -8,7 +8,7 @@ import { Inngest } from "../../../components/Inngest.ts";
 import { tool } from "../../../components/sandbox/tools.ts";
 import { createAgents } from "../agent/agents.ts";
 import { sandbox } from "../sandboxes/defs.ts";
-import { announcement, summaryOf } from "./discovery.ts";
+import { cardsOf, publishedCard, summaryOf } from "./discovery.ts";
 
 const getOrg = tool({
   id: "getOrg",
@@ -34,7 +34,7 @@ describe("card provenance", () => {
       sandboxes: { lab },
     });
 
-    return announcement(client).data.cards[0];
+    return publishedCard(client, cardsOf(client.id)[0] as never);
   };
 
   test("dev mode: source and tool sources point at this file", () => {

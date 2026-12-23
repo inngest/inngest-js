@@ -16,7 +16,11 @@ import {
   type SharedToolContext,
 } from "../../../components/sandbox/tools.ts";
 import { invoke } from "../../../components/triggers/triggers.ts";
-import { type AnnouncedCard, cardOf } from "../discovery/discovery.ts";
+import {
+  type AnnouncedCard,
+  cardOf,
+  publishedCard,
+} from "../discovery/discovery.ts";
 
 /**
  * Makes the function that hosts `shared` in the app of `client`, and its card.
@@ -83,13 +87,18 @@ export const createSharedToolFunction = (
     },
   );
 
-  return {
-    fn,
-    card: cardOf(client.id, shared.id, fn, {
-      card: shared.card,
-      description: toolDescriptionText(shared.description),
-      kind: "tool",
-      ...(toolSourceOf(shared) && { source: toolSourceOf(shared) }),
-    }),
-  };
+  const card = cardOf(client.id, shared.id, fn, {
+    card: shared.card,
+    description: toolDescriptionText(shared.description),
+    kind: "tool",
+    ...(toolSourceOf(shared) && { source: toolSourceOf(shared) }),
+  });
+
+  // The card needs the function's triggers, so the metadata is set once the
+  // function exists; it is read at sync.
+  Object.assign(fn.opts, {
+    metadata: { type: "tool", card: publishedCard(client, card) },
+  });
+
+  return { fn, card };
 };

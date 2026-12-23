@@ -1,21 +1,16 @@
 /**
  * @module
  * EXPERIMENTAL: agent discovery. Every agent has a card that says what it does
- * and what it accepts. An app announces its cards in `agents/registered`
- * events when the app syncs with Inngest and, as a fallback, from a cron
- * function every 6 hours, and `list_agents` reads the newest card of each
- * agent of the last 24 hours back, so agents find each other across apps of one environment without
- * naming each other in code. The agents of the caller's own app are found at
- * once, from their definitions.
+ * and what it accepts. An app puts its cards on its functions' metadata when
+ * it syncs with Inngest, and `list_agents` reads them back with one call to
+ * the platform (`GET /v2/functions?metadataType=agent`), so agents find each
+ * other across apps of one environment without naming each other in code. The
+ * agents of the caller's own app are found at once, from their definitions.
  */
 
 import { z } from "zod/v4";
 import { getAsyncCtxSync } from "../../../components/execution/als.ts";
-import {
-  type Inngest,
-  internalLoggerSymbol,
-  syncHooksSymbol,
-} from "../../../components/Inngest.ts";
+import type { Inngest } from "../../../components/Inngest.ts";
 import type { InngestFunction } from "../../../components/InngestFunction.ts";
 import { step } from "../../../components/InngestStepTools.ts";
 import type { SourceLocation } from "../../../components/sandbox/callSite.ts";
@@ -32,11 +27,14 @@ import {
 } from "../../../components/sandbox/tools.ts";
 import type { Context } from "../../../types.ts";
 import { limitStateOf } from "../agent/limits.ts";
-import { cardsAreSigned, signCards } from "../agent/relations.ts";
 import type { Json, JsonSchema } from "../json.ts";
 import { wakingEvent } from "../threads/thread.ts";
 import type { AgentCardTool } from "./cardTools.ts";
-import { type AppFunctions, readAppFunctions } from "./functions.ts";
+import {
+  type AppFunctions,
+  type MetadataFunction,
+  readFunctionsByMetadataType,
+} from "./functions.ts";
 import {
   type DiscoveryEntry,
   defaultDiscovery,
@@ -56,18 +54,6 @@ export {
   normalizeDiscoveryList,
   validateDiscoveryList,
 } from "./match.ts";
-
-/**
- * The name of the event an app sends with its cards.
- */
-export const agentsRegisteredEvent = "agents/registered";
-
-/**
- * When an app announces its cards regardless of change: every 6 hours, so a
- * card stays inside the 24-hour window discovery reads. This is the fallback;
- * an app also announces whenever it syncs with Inngest (`announceIfChanged`).
- */
-export const announceCron = "0 */6 * * *";
 
 /**
  * Who may find an agent. `"private"`: only agents of its own app. `"team"`:
@@ -185,8 +171,7 @@ export interface AgentCard {
   speed?: "seconds" | "minutes";
 
   /**
-   * Set when a card is read, never announced: the agent's function is paused
-   * or archived.
+   * Set when a card is read, never published: the agent's function is paused.
    */
   paused?: boolean;
 }
@@ -196,8 +181,7 @@ export interface AgentCard {
  * `explicit` from `AgentCardConfig`. These decide who may see the card and
  * through what kind of discovery entry, but they are not part of the card
  * itself — the card is identical for every reader; the roster computed from
- * it is not. This is the shape kept in bookkeeping (`cardsOf`, `currentCards`,
- * `agents/registered`'s `cards`) and consumed by `mayUse`/`matchesDiscovery`;
+ * it is not. This is the shape kept in bookkeeping (`cardsOf`, `currentCards`) and consumed by `mayUse`/`matchesDiscovery`;
  * `list_agents` strips `share`/`explicit` back off before
  * answering, since a reader is never shown why it was let through.
  */
@@ -452,29 +436,6 @@ export type AgentSummary = Pick<
 >;
 
 /**
- * The data of `agents/registered`.
- */
-export interface AgentsRegisteredData {
-  /**
-   * The app that announced.
-   */
-  app: string;
-
-  /**
-   * The cards of the app's agents, with the roster inputs (`share`,
-   * `explicit`) that decide who may see each one.
-   */
-  cards: AnnouncedCard[];
-
-  /**
-   * An HMAC with the environment's signing key over the app ID and the
-   * cards. An announcement without a signature that matches is ignored by
-   * readers, so a sender that only holds an event key cannot publish cards.
-   */
-  sig?: string;
-}
-
-/**
  * The cards of each app's own agents, by app ID then agent ID: what the
  * running process defines.
  */
@@ -488,8 +449,7 @@ export const cardsOf = (appId: string): AnnouncedCard[] => {
 };
 
 /**
- * Remembers the card of an agent of `appId`, for the announce function and for
- * finding same-app agents at once.
+ * Remembers the card of an agent of `appId`, for finding same-app agents at once.
  */
 export const rememberCard = (appId: string, card: AnnouncedCard): void => {
   const cards = ownCardsByApp.get(appId) ?? new Map<string, AnnouncedCard>();
@@ -645,312 +605,167 @@ export const publishedCard = (
 };
 
 /**
- * The event of an app's announcement: its own agents' cards.
+ * The metadata type of the functions that carry cards: `"agent"` for an agent
+ * and `"tool"` for the function that hosts a shared tool.
  */
-export const announcement = (
-  client: Inngest.Any,
-): { name: string; data: AgentsRegisteredData } => {
-  const cards = cardsOf(client.id).map((card) => {
-    return publishedCard(client, card);
-  });
+export type CardType = "agent" | "tool";
+
+const effectsValues: readonly string[] = ["read", "write", "destructive"];
+
+const isRecord = (value: unknown): value is Record<string, unknown> => {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+};
+
+const isStrings = (value: unknown): value is string[] => {
+  return (
+    Array.isArray(value) && value.every((item) => typeof item === "string")
+  );
+};
+
+/**
+ * Whether the function is the one `address` names: its app and its own ID,
+ * exactly. The flattened slug `"<app>-<function>"` does not count, since an
+ * app can name a function so that it reads as another app's.
+ */
+const slugMatches = (fn: MetadataFunction, address: string): boolean => {
+  const id = fn.slug ?? fn.id;
+
+  return (
+    id !== undefined && fn.app !== undefined && `${fn.app}/${id}` === address
+  );
+};
+
+/**
+ * The card in a function's metadata, or `undefined` when there is none that
+ * can be used. The metadata is free-form JSON that another app wrote, so each
+ * field is checked and one that is not what it should be is left out. The
+ * address must be `"<app>/<agent>"` and must name the function the platform
+ * sent: a function cannot publish a card for another.
+ */
+const cardFromMetadata = (
+  fn: MetadataFunction,
+  type: CardType,
+): AnnouncedCard | undefined => {
+  const raw = fn.metadata.card;
+
+  if (!isRecord(raw) || typeof raw.address !== "string") {
+    return undefined;
+  }
+
+  const address = raw.address;
+
+  if (
+    !address.includes("/") ||
+    appOf(address).length === 0 ||
+    agentOf(address).length === 0 ||
+    !slugMatches(fn, address)
+  ) {
+    return undefined;
+  }
+
+  if ((type === "tool") !== (raw.kind === "tool")) {
+    return undefined;
+  }
+
+  const skills = Array.isArray(raw.skills)
+    ? raw.skills.filter((skill): skill is AgentCardSkill => {
+        return (
+          isRecord(skill) &&
+          typeof skill.name === "string" &&
+          typeof skill.description === "string"
+        );
+      })
+    : [];
+  const tools = Array.isArray(raw.tools)
+    ? (raw.tools.filter((item) => {
+        return isRecord(item) && typeof item.name === "string";
+      }) as AgentCardTool[])
+    : [];
 
   return {
-    name: agentsRegisteredEvent,
-    data: { app: client.id, cards, sig: signCards(client, cards) },
+    ...(type === "tool" && { kind: "tool" as const }),
+    address,
+    ...(typeof raw.description === "string" && {
+      description: raw.description,
+    }),
+    ...(isRecord(raw.input) && { input: raw.input as JsonSchema }),
+    ...(skills.length > 0 && { skills }),
+    ...(isStrings(raw.tags) && raw.tags.length > 0 && { tags: raw.tags }),
+    ...(isRecord(raw.source) && {
+      source: raw.source as unknown as SourceLocation,
+    }),
+    ...(tools.length > 0 && { tools }),
+    ...(typeof raw.instructions === "string" && {
+      instructions: raw.instructions,
+    }),
+    ...(typeof raw.owner === "string" && { owner: raw.owner }),
+    ...(raw.explicit === true && { explicit: true }),
+    share: raw.share === "team" ? "team" : "private",
+    effects: effectsValues.includes(raw.effects as string)
+      ? (raw.effects as AgentEffects)
+      : "write",
+    ...((raw.speed === "seconds" || raw.speed === "minutes") && {
+      speed: raw.speed,
+    }),
+    ...(fn.paused && { paused: true }),
   };
 };
 
 /**
- * The signature of the cards each client last announced in this process. The
- * signature is an HMAC over the cards, so it changes exactly when the cards do.
- */
-const lastAnnounced = new WeakMap<object, string>();
-
-/**
- * Announces the app's cards, and remembers what it sent.
- */
-const announce = async (
-  client: Inngest.Any,
-  send: (event: ReturnType<typeof announcement>) => Promise<unknown>,
-): Promise<void> => {
-  const event = announcement(client);
-
-  await send(event);
-  lastAnnounced.set(client, event.data.sig ?? "");
-};
-
-/**
- * EXPERIMENTAL: Announces the app's cards unless the same cards were the last
- * thing this process announced. Runs whenever the app is synced with Inngest,
- * so a newly deployed or reloaded app's agents are discoverable at once. The
- * Dev Server syncs often, so the content check keeps it to one event per
- * change. The cron announces regardless, to keep cards inside the window
- * discovery reads.
- *
- * Never throws: an app without an event key, or a Dev Server that is not up,
- * leaves the cron to announce.
- * @param client The app's client.
- */
-export const announceIfChanged = async (
-  client: Inngest.Any,
-): Promise<"sent" | "unchanged" | "failed"> => {
-  const { data } = announcement(client);
-
-  if (data.cards.length === 0 || lastAnnounced.get(client) === data.sig) {
-    return "unchanged";
-  }
-
-  try {
-    await announce(client, async (event) => {
-      return client.send(event);
-    });
-
-    return "sent";
-  } catch (err) {
-    client[internalLoggerSymbol].debug(
-      { err },
-      "Could not announce agent cards after sync; the cron will",
-    );
-
-    return "failed";
-  }
-};
-
-const syncHooked = new WeakSet<object>();
-
-/**
- * Makes the app announce its cards (see `announceIfChanged`) each time it is
- * synced with Inngest. Once per client.
- */
-export const announceOnSync = (client: Inngest.Any): void => {
-  if (syncHooked.has(client)) {
-    return;
-  }
-
-  syncHooked.add(client);
-  client[syncHooksSymbol].add(async () => {
-    await announceIfChanged(client);
-  });
-};
-
-/**
- * The function that announces an app's cards every 6 hours, as a fallback for
- * the announcement on sync. On the Dev Server it can be invoked by hand.
- */
-export const announceFunction = (client: Inngest.Any): InngestFunction.Any => {
-  return client.createFunction(
-    { id: "agents-announce", triggers: [{ cron: announceCron }] },
-    async ({ step: announceStep }) => {
-      await announce(client, async (event) => {
-        return announceStep.sendEvent("announce", event);
-      });
-    },
-  );
-};
-
-const windowMs = 24 * 60 * 60 * 1000;
-const insightsRows = 1000;
-const pageSize = 50;
-const maxPages = 20;
-
-/**
- * The most cards one announcement is read for, and the most distinct agents
- * one app can have in a read. A signed announcement can still be large, and a
- * read must stay bounded whoever sent it.
- */
-const maxCardsPerAnnouncement = 200;
-const maxCardsPerApp = 500;
-
-/**
- * The cards in `agents/registered` data, each kept only when its address names
- * the app that announced it, and only when the announcement is signed over its
- * app and cards with the environment's signing key. Unsigned or altered ones
- * give nothing.
- */
-const ownCardsOf = (client: Inngest.Any, data: unknown): AnnouncedCard[] => {
-  const announced = data as Partial<AgentsRegisteredData> | undefined;
-
-  if (
-    typeof announced?.app !== "string" ||
-    announced.app === "" ||
-    !Array.isArray(announced.cards) ||
-    !cardsAreSigned(client, announced.app, announced.cards, announced.sig)
-  ) {
-    return [];
-  }
-
-  const app = announced.app;
-
-  return announced.cards.slice(0, maxCardsPerAnnouncement).filter((card) => {
-    return (
-      typeof card?.address === "string" &&
-      card.address.includes("/") &&
-      appOf(card.address) === app &&
-      agentOf(card.address).length > 0
-    );
-  });
-};
-
-/**
- * Keeps the newest card of each agent of one announcement, up to a cap per
- * app, so the first (newest) announcements win and an app cannot take over the
- * list.
- */
-const keepCards = (
-  client: Inngest.Any,
-  latest: Map<string, AnnouncedCard>,
-  perApp: Map<string, number>,
-  data: unknown,
-): void => {
-  for (const card of ownCardsOf(client, data)) {
-    if (latest.has(card.address)) {
-      continue;
-    }
-
-    const app = appOf(card.address);
-    const count = perApp.get(app) ?? 0;
-
-    if (count >= maxCardsPerApp) {
-      continue;
-    }
-
-    perApp.set(app, count + 1);
-    latest.set(card.address, card);
-  }
-};
-
-const is501 = (error: unknown): boolean => {
-  return error instanceof Error && /\b501\b/.test(error.message);
-};
-
-/**
- * Reads the newest card of each agent announced in the last 24 hours, not the
- * newest announcement of each app: a later announcement that lists fewer
- * agents does not hide the others. Cloud answers an Insights query; the Dev
- * Server answers 501 to it, so the read falls back to listing the events.
- * Only announcements signed with the environment's signing key are read. A
- * failed read throws; it never gives an empty list. A flood of announcements
- * cannot make it throw: it reads the newest 1000 and caps the cards per app.
+ * Reads the cards of the environment's functions of `type` from the
+ * platform, one call (paged). A function without a usable card is skipped; a
+ * failed read throws. The platform leaves out archived apps and functions, and
+ * lists paused functions, whose cards are marked `paused`.
  */
 export const readCards = async (
   client: Inngest.Any,
+  type: CardType = "agent",
 ): Promise<AnnouncedCard[]> => {
   const latest = new Map<string, AnnouncedCard>();
-  const perApp = new Map<string, number>();
-  const cutoff = Date.now() - windowMs;
 
-  try {
-    const result = await client.queryInsights(
-      `SELECT data FROM events WHERE name = '${agentsRegisteredEvent}' AND ts > ${cutoff} ORDER BY ts DESC LIMIT ${insightsRows}`,
-    );
-
-    // Anyone with the event key can send announcements, signed or not, so a
-    // full page is no reason to fail the read for every caller: the newest
-    // rows are read and the rest are left, with a warning.
-    if (result.rows.length >= insightsRows) {
-      client[internalLoggerSymbol]?.warn(
-        `Discovery found ${insightsRows} announcements in the last 24 hours, which is the most one read can see, so some agents may be missing.`,
-      );
+  for (const fn of await readFunctionsByMetadataType(client, type)) {
+    if (fn.metadata.type !== type) {
+      continue;
     }
 
-    const column = Math.max(result.columns.indexOf("data"), 0);
+    const card = cardFromMetadata(fn, type);
 
-    for (const row of result.rows) {
-      const raw = row[column];
-      let data: unknown;
-
-      try {
-        data = typeof raw === "string" ? (JSON.parse(raw) as unknown) : raw;
-      } catch {
-        // One malformed row must not fail the read for everyone.
-        continue;
-      }
-
-      keepCards(client, latest, perApp, data);
+    if (card && !latest.has(card.address)) {
+      latest.set(card.address, card);
     }
-
-    return [...latest.values()];
-  } catch (error) {
-    if (!is501(error)) {
-      throw error;
-    }
-  }
-
-  let cursor: string | undefined;
-
-  for (let page = 0; page < maxPages; page++) {
-    const events = await client.listEvents({
-      name: agentsRegisteredEvent,
-      limit: pageSize,
-      cursor,
-    });
-    let reachedEnd = events.length < pageSize;
-
-    for (const event of events) {
-      if (event.ts !== undefined && event.ts < cutoff) {
-        reachedEnd = true;
-        break;
-      }
-
-      keepCards(client, latest, perApp, event.data);
-    }
-
-    if (reachedEnd) {
-      break;
-    }
-
-    cursor = events[events.length - 1]?.internalId;
   }
 
   return [...latest.values()];
 };
 
 /**
- * Where discovery reads the status of the functions of an app. A test seam;
- * the default reads the platform.
+ * Where discovery reads the cards of the environment. A test seam; the
+ * default reads the platform.
+ */
+export type ReadCards = (type: CardType) => Promise<AnnouncedCard[]>;
+
+/**
+ * Where `start_agent` reads the status of the functions of an app. A test
+ * seam; the default reads the platform.
  */
 export type ReadFunctions = (app: string) => Promise<AppFunctions>;
 
 /**
- * The current cards: the caller's own agents from their definitions, merged
- * with the newest announced cards of other apps. A card of another app whose
- * function is paused or archived is marked `paused`; one whose function is not
- * in the app's function list is dropped.
+ * The current cards of `type`: the caller's own agents from their
+ * definitions, with the cards other apps put on their functions' metadata,
+ * read in one call. A card of another app whose function is paused is marked
+ * `paused`.
  */
 export const currentCards = async (
   client: Inngest.Any,
-  options: { functions?: ReadFunctions } = {},
+  options: { cards?: ReadCards; type?: CardType } = {},
 ): Promise<AnnouncedCard[]> => {
-  const announced = (await readCards(client)).filter((card) => {
-    return appOf(card.address) !== client.id;
-  });
-  const apps = [
-    ...new Set(
-      announced.map((card) => {
-        return appOf(card.address);
-      }),
-    ),
-  ];
-  const read = options.functions ?? ((app) => readAppFunctions(client, app));
-  const functions = new Map(
-    await Promise.all(
-      apps.map(async (app) => {
-        return [app, await read(app)] as const;
-      }),
-    ),
-  );
-  const others = announced.flatMap((card) => {
-    const status = functions
-      .get(appOf(card.address))
-      ?.get(agentOf(card.address));
-
-    if (!status) {
-      return [];
-    }
-
-    return [
-      status.paused || status.archived ? { ...card, paused: true } : card,
-    ];
+  const type = options.type ?? "agent";
+  const read = options.cards ?? ((kind) => readCards(client, kind));
+  // Cards another app keeps private never leave this function, so they do not
+  // end up in the journal of the run that asked.
+  const others = (await read(type)).filter((card) => {
+    return appOf(card.address) !== client.id && mayUse(card, client.id);
   });
 
   return [
@@ -1030,7 +845,13 @@ export interface DiscoveryToolSetOptions {
   discovery?: AgentDiscovery;
 
   /**
-   * Reads the functions of an app. For tests; defaults to the platform.
+   * Reads the cards of the environment. For tests; defaults to the platform.
+   */
+  cards?: ReadCards;
+
+  /**
+   * Reads the functions of an app, for `start_agent`'s check. For tests;
+   * defaults to the platform.
    */
   functions?: ReadFunctions;
 }
@@ -1063,7 +884,7 @@ export const discoverCards = async (
 
       return {
         at: Date.now(),
-        cards: await currentCards(client, { functions: options.functions }),
+        cards: await currentCards(client, { cards: options.cards }),
       };
     })) as { reused: true } | { at: number; cards: AnnouncedCard[] };
 

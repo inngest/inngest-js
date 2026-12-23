@@ -1,24 +1,20 @@
 /**
  * @module
- * Tests for agent discovery: the card an agent makes, the cron that announces
- * it, how the current cards are read back and the two discovery tools.
+ * Tests for agent discovery: the card an agent makes, how the cards on
+ * function metadata are read back and the two discovery tools.
  */
 import { z } from "zod/v4";
 import { getAsyncCtxSync } from "../../../components/execution/als.ts";
-import { Inngest, internalLoggerSymbol } from "../../../components/Inngest.ts";
+import { Inngest } from "../../../components/Inngest.ts";
 import { resolveToolCall } from "../../../components/sandbox/tools.ts";
 import { invoke } from "../../../components/triggers/triggers.ts";
 import { createFnRunner, testClientId } from "../../../test/helpers.ts";
 import * as agentsApi from "../agent/agents.ts";
 import { createAgents } from "../agent/agents.ts";
 import { agentToolSet } from "../agent/agentTools.ts";
-import { signCards } from "../agent/relations.ts";
 import {
   type AnnouncedCard,
   addressOf,
-  agentsRegisteredEvent,
-  announceCron,
-  announcement,
   cardsFreshMs,
   currentCards,
   discoveryToolSet,
@@ -27,17 +23,13 @@ import {
   mayUse,
   prepareInput,
   publicCardOf,
+  publishedCard,
   readCards,
   validateDiscoveryList,
 } from "./discovery.ts";
 
 const client = new Inngest({ id: testClientId });
 
-// What an app's announcement carries: its cards and the signature over them.
-// The fake clients below have no signing key, like the real one in this file.
-const signedData = (app: string, cards: AnnouncedCard[]) => {
-  return { app, cards, sig: signCards({ id: app } as Inngest.Any, cards) };
-};
 const agents = createAgents(client);
 
 const docs = agents.agent(
@@ -105,15 +97,13 @@ describe("an agent's card", () => {
     expect(docs.card.description).toBe("Answers questions about the docs");
   });
 
-  test("a description in parts is announced as the rendered string", () => {
+  test("a description in parts is published as the rendered string", () => {
     expect(triage.card.description).toBe(triageText);
 
-    const announced = announcement(client).data.cards.find((c) => {
-      return c.address === `${testClientId}/triage`;
-    });
+    const published = publishedCard(client, triage.card);
 
-    expect(announced?.description).toBe(triageText);
-    expect(announced).not.toHaveProperty("context");
+    expect(published.description).toBe(triageText);
+    expect(published).not.toHaveProperty("context");
   });
 
   test("parts render like a tool's: clauses get their lead, whole sentences stay", () => {
@@ -202,39 +192,30 @@ describe("an agent's card", () => {
   });
 });
 
-describe("announcing", () => {
-  test("a cron every 6 hours is the only announcer", () => {
-    const announcer = agents.functions().find((fn) => {
-      return fn.id(testClientId) === `${testClientId}-agents-announce`;
+describe("publishing", () => {
+  test("the card rides on the agent's function metadata, with no announcer", () => {
+    const fns = agents.functions();
+    const fn = fns.find((f) => {
+      return f.id(testClientId) === `${testClientId}-docs`;
     });
 
-    expect(announceCron).toBe("0 */6 * * *");
-    expect(announcer?.opts.triggers).toEqual([{ cron: announceCron }]);
+    expect(fn?.opts.metadata).toMatchObject({
+      type: "agent",
+      card: { address: `${testClientId}/docs`, share: "team" },
+    });
+    expect(
+      fns.some((f) => {
+        return f.id(testClientId) === `${testClientId}-agents-announce`;
+      }),
+    ).toBe(false);
   });
 
-  test("announce() and the announce event are gone", () => {
+  test("old announce entry points are gone", () => {
     expect("announce" in agents).toBe(false);
     expect("agentsAnnounceEvent" in agentsApi).toBe(false);
     expect("discoveryTools" in agentsApi).toBe(false);
     expect("findAgents" in agentsApi).toBe(false);
     expect("callAgent" in agentsApi).toBe(false);
-  });
-
-  test("the event carries the app's own cards", () => {
-    const event = announcement(client);
-
-    expect(event.name).toBe(agentsRegisteredEvent);
-    expect(event.data.app).toBe(testClientId);
-    expect(
-      event.data.cards.map((c) => {
-        return c.address;
-      }),
-    ).toEqual(
-      expect.arrayContaining([
-        `${testClientId}/docs`,
-        `${testClientId}/secret`,
-      ]),
-    );
   });
 });
 
@@ -266,211 +247,166 @@ describe("sharing and matching", () => {
 });
 
 describe("reading the current cards", () => {
-  const event = (
-    id: string,
-    app: string,
-    cards: AnnouncedCard[],
-    ts?: number,
-  ) => {
-    return {
-      id,
-      internalId: id,
-      name: agentsRegisteredEvent,
-      data: signedData(app, cards),
-      ts: ts ?? Date.now(),
-    };
-  };
-  const fakeClient = (parts: {
-    listEvents?: (options: { cursor?: string }) => Promise<unknown[]>;
-    queryInsights?: () => Promise<{ columns: string[]; rows: unknown[][] }>;
-  }) => {
-    return {
-      id: "reader",
-      listEvents: vi.fn(parts.listEvents ?? (async () => [])),
-      queryInsights: vi.fn(
-        parts.queryInsights ??
-          (async () => {
-            throw new Error("Insights query failed: 501 Not Implemented - no");
-          }),
-      ),
-    } as unknown as Inngest.Any;
+  type Page = {
+    data: unknown[];
+    page?: { cursor?: string; hasMore?: boolean };
   };
 
-  test("keeps the newest card of each agent, so fewer cards do not hide others", async () => {
-    const x = card({ address: "a/x", description: "fresh" });
-    const oldX = card({ address: "a/x", description: "old" });
-    const y = card({ address: "a/y" });
-    const reader = fakeClient({
-      listEvents: async () => {
-        return [event("new", "a", [x]), event("old", "a", [oldX, y])];
-      },
-    });
-    const cards = await readCards(reader);
+  const fakeClient = (pages: Page[] | (() => Response)) => {
+    const urls: URL[] = [];
+    const headers: unknown[] = [];
+    let at = 0;
+    const fetch = vi.fn(async (url: URL | string, init?: RequestInit) => {
+      urls.push(new URL(String(url)));
+      headers.push(init?.headers);
 
-    expect(
-      cards.map((c) => {
-        return `${c.address}:${c.description ?? ""}`;
-      }),
-    ).toEqual(["a/x:fresh", "a/y:"]);
-  });
-
-  test("a card that names another app than its announcement is dropped", async () => {
-    const reader = fakeClient({
-      listEvents: async () => {
-        return [
-          event("e", "attacker", [
-            card({ address: "victim/secret", share: "team" }),
-          ]),
-        ];
-      },
-    });
-
-    expect(await readCards(reader)).toEqual([]);
-  });
-
-  test("pages through events until the 24-hour window ends", async () => {
-    const day = 24 * 60 * 60 * 1000;
-    const listEvents = vi.fn(async ({ cursor }: { cursor?: string }) => {
-      if (!cursor) {
-        return Array.from({ length: 50 }, (_, index) => {
-          return event(`e${index}`, `filler${index}`, []);
-        });
+      if (typeof pages === "function") {
+        return pages();
       }
 
-      return [
-        event("in", "a", [card({ address: "a/x" })]),
-        event("late", "b", [card({ address: "b/y" })], Date.now() - 2 * day),
-      ];
+      return new Response(JSON.stringify(pages[at++]), { status: 200 });
     });
-    const reader = fakeClient({ listEvents });
+
+    return {
+      client: {
+        id: "reader",
+        signingKey: "signkey-prod-0123456789abcdef",
+        apiBaseUrl: "https://api.example",
+        headers: {},
+        fetch,
+      } as unknown as Inngest.Any,
+      urls,
+      headers,
+      fetch,
+    };
+  };
+  const fn = (
+    address: string,
+    over: { paused?: boolean; card?: Record<string, unknown> } = {},
+  ) => {
+    const [app, id = app] = address.split("/");
+
+    return {
+      id,
+      slug: id,
+      app: { id: app },
+      is_paused: over.paused ?? false,
+      metadata: {
+        type: "agent",
+        card: { address, share: "team", effects: "read", ...over.card },
+      },
+    };
+  };
+
+  test("one call asks for the agent functions, with only the three params", async () => {
+    const { client: reader, urls } = fakeClient([
+      { data: [fn("a/x", { card: { description: "hi" } })] },
+    ]);
     const cards = await readCards(reader);
 
-    expect(listEvents.mock.calls[1]?.[0]).toMatchObject({ cursor: "e49" });
+    expect(urls).toHaveLength(1);
+    expect(urls[0]?.pathname).toBe("/v2/functions");
+    expect([...urls[0]!.searchParams.keys()].sort()).toEqual([
+      "limit",
+      "metadataType",
+    ]);
+    expect(urls[0]?.searchParams.get("metadataType")).toBe("agent");
+    expect(cards).toEqual([
+      {
+        address: "a/x",
+        description: "hi",
+        share: "team",
+        effects: "read",
+      },
+    ]);
+  });
+
+  test("follows the cursor until there are no more pages", async () => {
+    const { client: reader, urls } = fakeClient([
+      { data: [fn("a/x")], page: { cursor: "c1", hasMore: true } },
+      { data: [fn("b/y")], page: { hasMore: false } },
+    ]);
+    const cards = await readCards(reader);
+
+    expect(urls[1]?.searchParams.get("cursor")).toBe("c1");
     expect(
       cards.map((c) => {
         return c.address;
       }),
-    ).toEqual(["a/x"]);
+    ).toEqual(["a/x", "b/y"]);
   });
 
-  test("reads with one Insights query when the server answers it", async () => {
-    const x = card({ address: "a/x", description: "from insights" });
-    const reader = fakeClient({
-      queryInsights: async () => {
-        return {
-          columns: ["data"],
-          rows: [[JSON.stringify(signedData("a", [x]))]],
-        };
-      },
-    });
+  test("a paused function's card is marked paused", async () => {
+    const { client: reader } = fakeClient([
+      { data: [fn("a/live"), fn("a/paused", { paused: true })] },
+    ]);
     const cards = await readCards(reader);
 
-    expect(cards).toEqual([x]);
-    expect(reader.listEvents).not.toHaveBeenCalled();
-  });
-
-  test("falls back to listEvents on a 501 and only on a 501", async () => {
-    const fell = fakeClient({
-      listEvents: async () => {
-        return [event("e", "a", [card({ address: "a/x" })])];
-      },
-    });
-
-    expect(await readCards(fell)).toHaveLength(1);
-    expect(fell.queryInsights).toHaveBeenCalledTimes(1);
-
-    const broken = fakeClient({
-      queryInsights: async () => {
-        throw new Error("Insights query failed: 500 Server Error - boom");
-      },
-    });
-
-    await expect(readCards(broken)).rejects.toThrow(/boom/);
-    expect(broken.listEvents).not.toHaveBeenCalled();
-  });
-
-  test("a full 1000-row answer is read, not an error, and warns", async () => {
-    const reader = fakeClient({
-      queryInsights: async () => {
-        return {
-          columns: ["data"],
-          rows: Array.from({ length: 1000 }, () => {
-            return [JSON.stringify({ app: "a", cards: [] })];
-          }),
-        };
-      },
-    });
-
-    await expect(readCards(reader)).resolves.toEqual([]);
-  });
-});
-
-describe("paused and gone agents", () => {
-  const reader = (cards: AnnouncedCard[], app = "other") => {
-    return {
-      id: testClientId,
-      listEvents: vi.fn(async () => {
-        return [
-          {
-            id: "e",
-            internalId: "e",
-            name: agentsRegisteredEvent,
-            data: signedData(app, cards),
-            ts: Date.now(),
-          },
-        ];
-      }),
-      queryInsights: vi.fn(async () => {
-        throw new Error("Insights query failed: 501 Not Implemented - no");
-      }),
-    } as unknown as Inngest.Any;
-  };
-
-  test("a paused function is marked and a missing one is dropped", async () => {
-    const cards = [
-      card({ address: "other/live", share: "team" }),
-      card({ address: "other/paused", share: "team" }),
-      card({ address: "other/gone", share: "team" }),
-      card({ address: "other/archived", share: "team" }),
-    ];
-    const found = await currentCards(reader(cards), {
-      functions: async () => {
-        return new Map([
-          ["live", { paused: false, archived: false }],
-          ["paused", { paused: true, archived: false }],
-          ["archived", { paused: false, archived: true }],
-        ]);
-      },
-    });
-
     expect(
-      found
-        .filter((c) => {
-          return c.address.startsWith("other/");
-        })
-        .map((c) => {
-          return `${c.address}${c.paused ? ":paused" : ""}`;
-        }),
-    ).toEqual(["other/live", "other/paused:paused", "other/archived:paused"]);
+      cards.map((c) => {
+        return `${c.address}${c.paused ? ":paused" : ""}`;
+      }),
+    ).toEqual(["a/live", "a/paused:paused"]);
   });
 
-  test("the app's own agents come from their definitions at once", async () => {
-    const found = await currentCards(reader([]), {
-      functions: async () => {
-        return new Map();
+  test("skips functions without a usable card instead of throwing", async () => {
+    const { client: reader } = fakeClient([
+      {
+        data: [
+          { slug: "a-nometa" },
+          { slug: "a-str", metadata: "nope" },
+          { slug: "a-nocard", metadata: { type: "agent" } },
+          {
+            slug: "a-badaddr",
+            metadata: { type: "agent", card: { address: 4 } },
+          },
+          fn("noslash", { card: { address: "noslash" } }),
+          fn("a/mismatch", { card: { address: "a/other" } }),
+          fn("a/ok", { card: { effects: "nonsense", share: 3, tags: [1] } }),
+        ],
       },
+    ]);
+
+    expect(await readCards(reader)).toEqual([
+      { address: "a/ok", share: "private", effects: "write" },
+    ]);
+  });
+
+  test("a failed read throws and never gives an empty list", async () => {
+    const { client: reader } = fakeClient(() => {
+      return new Response("no", { status: 500, statusText: "Server Error" });
     });
 
+    await expect(readCards(reader)).rejects.toThrow(/500/);
+  });
+
+  test("currentCards merges own agents from definitions with other apps' cards", async () => {
+    const read = vi.fn(async () => {
+      return [
+        card({ address: "other/live", share: "team" }),
+        card({ address: `${testClientId}/docs`, description: "stale copy" }),
+      ];
+    });
+    const found = await currentCards(client, { cards: read });
+
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith("agent");
     expect(
       found.map((c) => {
         return c.address;
       }),
     ).toEqual(
       expect.arrayContaining([
+        "other/live",
         `${testClientId}/docs`,
         `${testClientId}/secret`,
       ]),
     );
+    expect(
+      found.find((c) => {
+        return c.address === `${testClientId}/docs`;
+      })?.description,
+    ).toBe("Answers questions about the docs");
   });
 });
 
@@ -499,7 +435,7 @@ describe("the tools", () => {
     options: Parameters<typeof discoveryToolSet>[0] = {},
     self?: string, // the address of the agent that calls, if it is one
   ) => {
-    const tools = discoveryToolSet(options);
+    const tools = discoveryToolSet({ cards, ...options });
     const fn = client.createFunction(
       { id: "caller", triggers: [{ event: "foo" }] },
       async () => {
@@ -562,21 +498,14 @@ describe("the tools", () => {
     );
   };
 
+  const cards = async () => {
+    reads++;
+
+    return registered;
+  };
+
   beforeEach(() => {
     reads = 0;
-    vi.spyOn(client, "queryInsights").mockImplementation(async () => {
-      reads++;
-      throw new Error("Insights query failed: 501 Not Implemented - no");
-    });
-    vi.spyOn(client, "listEvents").mockResolvedValue([
-      {
-        id: "e1",
-        internalId: "e1",
-        name: agentsRegisteredEvent,
-        data: signedData("other-app", registered),
-        ts: Date.now(),
-      },
-    ]);
   });
 
   afterEach(() => {
@@ -586,11 +515,7 @@ describe("the tools", () => {
   test("list_agents never lists the agent that calls", async () => {
     const result = await runTools(
       [{ name: "list_agents", input: {} }],
-      {
-        functions: async () => {
-          return new Map([["docs", { paused: false, archived: false }]]);
-        },
-      },
+      {},
       `${testClientId}/docs`,
     );
 
@@ -608,11 +533,7 @@ describe("the tools", () => {
   });
 
   test("list_agents' answer carries ttlMs and cacheScope: private", async () => {
-    const result = await runTools([{ name: "list_agents", input: {} }], {
-      functions: async () => {
-        return new Map([["docs", { paused: false, archived: false }]]);
-      },
-    });
+    const result = await runTools([{ name: "list_agents", input: {} }], {});
     const [roster] = (result as { data: unknown[] }).data as [
       { ttlMs: number; cacheScope: string },
     ];
@@ -624,11 +545,7 @@ describe("the tools", () => {
   test("list_agents shows a description in parts as one paragraph", async () => {
     const result = await runTools(
       [{ name: "list_agents", input: {} }],
-      {
-        functions: async () => {
-          return new Map([["triage", { paused: false, archived: false }]]);
-        },
-      },
+      {},
       `${testClientId}/docs`,
     );
     const data = (result as { data: unknown[] }).data;
@@ -644,14 +561,7 @@ describe("the tools", () => {
   });
 
   test("list_agents lists same-app agents and shared ones of other apps", async () => {
-    const result = await runTools([{ name: "list_agents", input: {} }], {
-      functions: async () => {
-        return new Map([
-          ["docs", { paused: false, archived: false }],
-          ["hidden", { paused: false, archived: false }],
-        ]);
-      },
-    });
+    const result = await runTools([{ name: "list_agents", input: {} }], {});
 
     expect(listed(result)).toEqual(
       expect.arrayContaining([
@@ -663,18 +573,8 @@ describe("the tools", () => {
     expect(listed(result)).not.toContain("other-app/hidden");
   });
 
-  const everyone = async () => {
-    return new Map(
-      ["docs", "hidden", "writer", "special"].map((id) => {
-        return [id, { paused: false, archived: false }] as const;
-      }),
-    );
-  };
-
   test("by default other apps show only read-only agents, and never an explicit one", async () => {
-    const result = await runTools([{ name: "list_agents", input: {} }], {
-      functions: everyone,
-    });
+    const result = await runTools([{ name: "list_agents", input: {} }], {});
 
     expect(listed(result)).toContain("other-app/docs");
     expect(listed(result)).not.toContain("other-app/writer");
@@ -683,7 +583,6 @@ describe("the tools", () => {
 
   test("discovery.agents decides what is listed", async () => {
     const result = await runTools([{ name: "list_agents", input: {} }], {
-      functions: everyone,
       discovery: { agents: [{ tags: ["sdk"] }, "other-app/special"] },
     });
 
@@ -694,11 +593,7 @@ describe("the tools", () => {
   });
 
   test("a list entry shows the input a start takes and no roster inputs", async () => {
-    const result = await runTools([{ name: "list_agents", input: {} }], {
-      functions: async () => {
-        return new Map([["docs", { paused: false, archived: false }]]);
-      },
-    });
+    const result = await runTools([{ name: "list_agents", input: {} }], {});
     const [roster] = (result as { data: unknown[] }).data as [
       { agents: { address: string }[] },
     ];
@@ -719,11 +614,12 @@ describe("the tools", () => {
       return clock;
     });
     const options = {
-      functions: async () => {
+      cards: async () => {
+        reads++;
         // Each read takes `advance` of the clock with it.
         clock += advance;
 
-        return new Map([["docs", { paused: false, archived: false }]]);
+        return registered;
       },
     };
 

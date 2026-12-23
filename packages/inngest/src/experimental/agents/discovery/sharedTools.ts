@@ -2,7 +2,7 @@
  * @module
  * EXPERIMENTAL: shared tools in an agent's tool list. At the start of a run the
  * shared tools that the agent's `discovery.tools` allows, from its own app and
- * from the cards other apps announced, become tools of the model's loop. Each
+ * from the cards other apps put on their functions, become tools of the model's loop. Each
  * call invokes the hosted function as a durable step and returns its result
  * in the same turn.
  */
@@ -77,7 +77,7 @@ const nameOf = (text: string): string => {
  * by its ID with other characters turned to `_`, or `<app>_<id>` when that
  * name is taken.
  *
- * Reads the announced cards of other apps once, as a durable step, and only
+ * Reads the cards of other apps' shared tools once, as a durable step, and only
  * when the agent's own list can reach another app. A read that fails leaves
  * the agent with the tools of its own app and logs a warning.
  */
@@ -119,7 +119,7 @@ export const sharedToolsFor = async (
   if (reachesOtherApps(own, appId)) {
     others = (await step.run("discover:tools", async () => {
       try {
-        return (await currentCards(client)).filter((card) => {
+        return (await currentCards(client, { type: "tool" })).filter((card) => {
           return card.kind === "tool" && appOfAddress(card.address) !== appId;
         });
       } catch (error) {

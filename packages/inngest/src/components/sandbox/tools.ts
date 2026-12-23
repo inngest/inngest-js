@@ -612,7 +612,7 @@ const toolMethods = {
    * call, so an app can post to X or charge a card without knowing how.
    * List it in `createAgents(client, { tools })`: `agents.functions()` then
    * serves it as a function with an `invoke()` trigger built from `input`,
-   * and its card is announced with the agents' cards (kind `"tool"`, address
+   * and its card is put on its function's metadata (kind `"tool"`, address
    * `"<app>/<id>"`). Each call is a run of that function in the hosting app,
    * where its secrets are.
    *

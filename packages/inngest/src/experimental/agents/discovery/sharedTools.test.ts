@@ -7,7 +7,7 @@ import { cardsOf } from "./discovery.ts";
 import { matchesDiscovery } from "./match.ts";
 
 describe("shared tools", () => {
-  test("an app of only shared tools serves them and announces their cards", () => {
+  test("an app of only shared tools serves them and puts their cards on the function's metadata", () => {
     const client = new Inngest({ id: "shared-only" });
     const postToX = tool.shared({
       id: "post-to-x",
@@ -18,12 +18,20 @@ describe("shared tools", () => {
       },
     });
     const agents = createAgents(client, { tools: [postToX] });
-    const ids = agents.functions().map((fn) => {
+    const fns = agents.functions();
+    const ids = fns.map((fn) => {
       return fn.id();
     });
+    const created = fns.find((fn) => {
+      return fn.id() === "post-to-x";
+    })?.opts.metadata;
 
     expect(ids).toContain("post-to-x");
-    expect(ids).toContain("agents-announce");
+    expect(ids).not.toContain("agents-announce");
+    expect(created).toMatchObject({
+      type: "tool",
+      card: { kind: "tool", address: "shared-only/post-to-x" },
+    });
     expect(cardsOf("shared-only")).toMatchObject([
       {
         kind: "tool",
