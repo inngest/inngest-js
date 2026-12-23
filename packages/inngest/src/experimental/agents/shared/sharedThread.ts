@@ -227,7 +227,7 @@ export interface SharedThread {
 
   /**
    * Adds members. Adding an agent that is already a member updates its
-   * `brief`. A member that joins a thread with something in it is woken to
+   * `brief` or `thread`, and keeps what is left out. A member that joins a thread with something in it is woken to
    * catch up on the whole log, if the latest entry is one that wakes it.
    *
    * ```ts
@@ -383,9 +383,13 @@ const repliesId = "replies";
 const PASS = "PASS";
 
 const passes = (output: string): boolean => {
-  const said = output.trim().replace(/^[\W_]+|[\W_]+$/g, "");
+  const said = output.trim();
 
-  return said === "" || said.toUpperCase() === PASS;
+  // Only the word itself may be dressed up, as in "**PASS.**": what is left of
+  // another reply says nothing, since \W is every letter outside ASCII.
+  return (
+    said === "" || said.replace(/^[\W_]+|[\W_]+$/g, "").toUpperCase() === PASS
+  );
 };
 
 /**
@@ -393,7 +397,7 @@ const passes = (output: string): boolean => {
  * with. `msg:` has the member's run tell the thread how it ended.
  */
 const replyPrefix = (key: string): string => {
-  return `msg:shared:${key}:`;
+  return `msg:shared:${encodeURIComponent(key)}:`;
 };
 
 const listenId = (event: string, where?: SharedThreadWhere): string => {
@@ -436,7 +440,7 @@ const brief = (
     .map(nameOf);
 
   return [
-    `You are ${nameOf(member.agent)}, a member of the shared thread "${key}".`,
+    `You are ${nameOf(member.agent)}, a member of the shared thread "${threadName(key)}".`,
     others.length > 0
       ? `The other members are: ${others.join(", ")}.`
       : "You are its only member.",
@@ -652,9 +656,15 @@ export const createSharedThreadObject = (
           });
 
           for (const member of request.members) {
+            const known = state.members[member.agent];
+            // Another thread to take part from has read nothing yet.
+            const moved =
+              member.thread !== undefined && member.thread !== known?.thread;
+
             state.members[member.agent] = {
+              ...known,
               ...member,
-              read: state.members[member.agent]?.read ?? 0,
+              read: moved ? 0 : (known?.read ?? 0),
             };
           }
 
@@ -764,6 +774,21 @@ type Op = SharedThreadRequest extends infer R
   : never;
 
 /**
+ * The key a thread is stored under. The threads of a set and those of none
+ * never meet: a set's ID has no `:` and is not empty.
+ */
+const threadKey = (name: string, set = ""): string => {
+  return `${set}:${name}`;
+};
+
+/**
+ * What a thread is called by whoever made it.
+ */
+const threadName = (key: string): string => {
+  return key.slice(key.indexOf(":") + 1);
+};
+
+/**
  * Makes the handle to a shared thread.
  * @param client Inngest client.
  * @param name The thread's key.
@@ -774,7 +799,7 @@ export const sharedThreadHandle = (
   name: string,
   set?: string,
 ): SharedThread => {
-  const key = set ? `${set}:${name}` : name;
+  const key = threadKey(name, set);
   const send = async (op: Op) => {
     const request = {
       app: client.id,
@@ -795,7 +820,7 @@ export const sharedThreadHandle = (
   };
 
   return {
-    key,
+    key: name,
     async add(...members) {
       await send({ op: "add", members: members.map(memberOf) });
     },
@@ -828,10 +853,14 @@ export const sharedThreadHandle = (
         sharedThreadObjectId,
         key,
       );
-      const state = (result.ok ? result.value.state : null) as
-        | SharedThreadState
-        | null
-        | undefined;
+
+      if (!result.ok) {
+        throw new Error(
+          `Could not read the shared thread "${name}": ${result.error?.error}`,
+        );
+      }
+
+      const state = result.value.state as SharedThreadState | null | undefined;
 
       return {
         entries: state?.entries ?? [],

@@ -302,7 +302,7 @@ export interface Agents<TClient extends Inngest.Any = Inngest.Any> {
  */
 export interface SharedThreadsConfig {
   /**
-   * The ID of these threads, unique in the app.
+   * The ID of these threads, unique in the app and without a `:`.
    */
   id: string;
 
@@ -451,6 +451,12 @@ export const createAgents = <TClient extends Inngest.Any>(
       return sharedThreadHandle(client, key);
     },
     threads: ({ id, wakes }) => {
+      if (!/^[^:]+$/.test(id)) {
+        throw new Error(
+          `"${id}" cannot be the ID of shared threads: it must not be empty or have a ":" in it`,
+        );
+      }
+
       if (rules.has(id)) {
         throw new Error(`There are already shared threads with the ID "${id}"`);
       }

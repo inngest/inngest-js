@@ -4,7 +4,7 @@
  * Shared threads: who an entry wakes, what a member reads, how its reply
  * joins the log, and the filters a thread listens with.
  */
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { createClient } from "../../../test/helpers.ts";
 import { createAgents } from "../agent/agents.ts";
 import {
@@ -161,6 +161,38 @@ test("PASS and a run's second report are not posted", async () => {
   expect(thread.state.entries).toHaveLength(2);
 });
 
+test.each(["退款已完成。", "👍", "PASSED the check"])(
+  "%s is a reply, not silence",
+  async (said) => {
+    const thread = harness();
+
+    await thread.ask({ op: "add", members });
+    await thread.ask({ op: "message", content: "hello" });
+    await thread.reply(thread.sent[0]!.id, said);
+
+    expect(thread.state.entries[1]?.content).toBe(said);
+  },
+);
+
+test("adding a member again keeps what is left out", async () => {
+  const thread = harness();
+
+  await thread.ask({ op: "add", members: [{ agent: a, thread: "case-42" }] });
+  await thread.ask({ op: "message", content: "first" });
+  await thread.ask({ op: "add", members: [{ agent: a, brief: "New role" }] });
+  expect(thread.state.members[a]).toEqual({
+    agent: a,
+    thread: "case-42",
+    brief: "New role",
+    read: 1,
+  });
+
+  // From another thread, the member has read nothing.
+  await thread.ask({ op: "add", members: [{ agent: a, thread: "case-43" }] });
+  await thread.ask({ op: "message", content: "second" });
+  expect(thread.sent.at(-1)?.data.content).toContain("first");
+});
+
 test("a removed member is woken by nothing and its reply is dropped", async () => {
   const thread = harness();
 
@@ -205,6 +237,45 @@ test("listen filters on the server, and refuses a path that is not one", async (
       where: { "data.a == 1 || async.data.b": 1 },
     }),
   ).rejects.toThrow("not a path");
+});
+
+test("threads of a set never share a key with another thread", async () => {
+  const client = createClient({ id: "app", isDev: true });
+  const agents = createAgents(client);
+  const send = vi.spyOn(client, "send").mockResolvedValue({ ids: [] });
+  const threads = [
+    agents.thread("incidents:42"),
+    agents.threads({ id: "incidents" }).thread("42"),
+  ];
+
+  for (const thread of threads) {
+    await thread.message("hi");
+  }
+
+  const [plain, ofSet] = send.mock.calls.map(([event]) => {
+    return (event as { data: { thread: string } }).data.thread;
+  });
+
+  expect(plain).not.toBe(ofSet);
+  expect(threads[1]?.key).toBe("42");
+  expect(() => {
+    agents.threads({ id: "a:b" });
+  }).toThrow("must not");
+});
+
+test("a read that fails says so, and an unused thread reads as empty", async () => {
+  const client = createClient({ id: "app", isDev: true });
+  const thread = createAgents(client).thread("incident-42");
+  const read = vi.spyOn(client["inngestApi"], "getObjectState");
+
+  read.mockResolvedValueOnce({
+    ok: false,
+    error: { error: "Unauthorized", status: 401 },
+  });
+  await expect(thread.read()).rejects.toThrow("Unauthorized");
+
+  read.mockResolvedValueOnce({ ok: true, value: { state: null, version: "" } });
+  await expect(thread.read()).resolves.toEqual({ entries: [], members: [] });
 });
 
 test("every createAgents() of a client serves the same threads", () => {
