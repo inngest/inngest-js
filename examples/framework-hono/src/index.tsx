@@ -1,11 +1,11 @@
 import { Hono } from "hono";
+import { jsxRenderer } from "hono/jsx-renderer";
 import { serve } from "inngest/hono";
 import { functions, inngest } from "./inngest";
-import { renderer } from "./renderer";
 
 const app = new Hono();
 
-app.use(renderer);
+app.use(jsxRenderer());
 
 app.get("/", (c) => {
   return c.render(<h1>Hello!</h1>);

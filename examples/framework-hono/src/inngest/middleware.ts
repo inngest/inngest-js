@@ -1,27 +1,22 @@
-import { type Context } from 'hono';
-import { InngestMiddleware } from "inngest";
-import { type Bindings } from '../bindings';
+import type { Context } from "hono";
+import { Middleware } from "inngest";
 
-/**
- * This middleware is used to pass the Cloudflare Workers environment variables
- * to Inngest functions.
- */
-export const bindingsMiddleware = new InngestMiddleware({
-  name: "Cloudflare Workers bindings",
-  init({ client, fn }) {
-    return {
-      onFunctionRun({ ctx, fn, steps, reqArgs }) {
-        return {
-          transformInput({ ctx, fn, steps }) {
-            const [honoCtx] = reqArgs as [Context<{ Bindings: Bindings }>];
-            return {
-              ctx: {
-                env: honoCtx.env,
-              },
-            };
-          },
-        };
-      },
-    };
-  },
-});
+type WorkerBindings = Record<string, unknown>;
+
+export class BindingsMiddleware extends Middleware.BaseMiddleware {
+  readonly id = "cloudflare-worker-bindings";
+  #bindings: WorkerBindings = {};
+
+  override async wrapRequest({ next, requestArgs }: Middleware.WrapRequestArgs) {
+    // The Hono adapter passes the Hono context as the first request argument.
+    const context = requestArgs[0] as Context<{ Bindings: WorkerBindings }>;
+    this.#bindings = context.env;
+    return next();
+  }
+
+  override transformFunctionInput(
+    args: Middleware.TransformFunctionInputArgs,
+  ): Middleware.TransformFunctionInputArgs & { ctx: { env: WorkerBindings } } {
+    return { ...args, ctx: { ...args.ctx, env: this.#bindings } };
+  }
+}
