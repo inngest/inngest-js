@@ -2,6 +2,7 @@ import { openai } from "@inngest/ai";
 import ms from "ms";
 import { Temporal } from "temporal-polyfill";
 import { z } from "zod/v3";
+import { headerKeys } from "../helpers/consts.ts";
 import type { IsEqual } from "../helpers/types.ts";
 import {
   createClient,
@@ -1595,5 +1596,55 @@ describe("the global step with a tool the run does not have", () => {
     );
 
     expect(found).toBe(fake);
+  });
+});
+
+describe("step.sendSignal header forwarding", () => {
+  test("forwards execution headers to the signals API", async () => {
+    const capturedHeaders: Headers[] = [];
+    const fetchMock: typeof fetch = vi.fn(async (_input, init) => {
+      capturedHeaders.push(new Headers(init?.headers));
+      return Response.json({ data: { run_id: "run-789" } }, { status: 200 });
+    });
+
+    const client = createClient({
+      id: testClientId,
+      signingKey: "signkey-test-123",
+      fetch: fetchMock,
+    });
+
+    const execution = {
+      options: {
+        fn: { opts: {} },
+        headers: {
+          [headerKeys.Environment]: "branch-preview",
+          [headerKeys.Framework]: "nextjs",
+          [headerKeys.TraceParent]:
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        },
+      },
+    } as never;
+
+    const step = createStepTools(client, execution, async ({ args, opts }) => {
+      if (!opts?.fn) {
+        throw new Error("Expected tool fn");
+      }
+      return opts.fn({} as never, ...(args as unknown[]));
+    });
+
+    const res = await step.sendSignal("send-approval", {
+      signal: "approval:789",
+      data: { ok: true },
+    });
+
+    expect(res).toEqual({ runId: "run-789" });
+    expect(capturedHeaders).toHaveLength(1);
+    expect(capturedHeaders[0]?.get(headerKeys.Environment)).toBe(
+      "branch-preview",
+    );
+    expect(capturedHeaders[0]?.get(headerKeys.Framework)).toBe("nextjs");
+    expect(capturedHeaders[0]?.get(headerKeys.TraceParent)).toBe(
+      "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    );
   });
 });

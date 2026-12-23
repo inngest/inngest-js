@@ -1686,3 +1686,75 @@ describe("session propagation (bare inngest.send)", () => {
     expect(sentPropagatedSessions()).toEqual({ fromStep: "abc" });
   });
 });
+
+describe("sendSignal", () => {
+  test("sends the explicit env header when passed to sendSignal()", async () => {
+    const capturedHeaders: Headers[] = [];
+    const fetchMock: typeof fetch = vi.fn(async (_input, init) => {
+      capturedHeaders.push(new Headers(init?.headers));
+      return Response.json({ data: { run_id: "run-123" } }, { status: 200 });
+    });
+
+    const inngest = createClient({
+      id: "test",
+      signingKey: "signkey-test-123",
+      fetch: fetchMock,
+    });
+
+    const result = await inngest.sendSignal({
+      signal: "approval:1",
+      data: { approved: true },
+      env: "staging",
+    });
+
+    expect(result).toEqual({ runId: "run-123" });
+    expect(capturedHeaders).toHaveLength(1);
+    expect(capturedHeaders[0]?.get(headerKeys.Environment)).toBe("staging");
+    expect(capturedHeaders[0]?.get("Content-Type")).toBe("application/json");
+    expect(capturedHeaders[0]?.get(headerKeys.SdkVersion)).toMatch(
+      /^inngest-js:v/,
+    );
+  });
+
+  test("overrides the client env with the explicit env passed to sendSignal()", async () => {
+    const capturedHeaders: Headers[] = [];
+    const fetchMock: typeof fetch = vi.fn(async (_input, init) => {
+      capturedHeaders.push(new Headers(init?.headers));
+      return Response.json({ data: { run_id: "run-456" } }, { status: 200 });
+    });
+
+    const inngest = createClient({
+      id: "test",
+      signingKey: "signkey-test-123",
+      env: "production",
+      fetch: fetchMock,
+    });
+
+    await inngest.sendSignal({
+      signal: "approval:2",
+      env: "preview-42",
+    });
+
+    expect(capturedHeaders).toHaveLength(1);
+    expect(capturedHeaders[0]?.get(headerKeys.Environment)).toBe("preview-42");
+  });
+
+  test("surfaces status and response text for non-conforming JSON errors", async () => {
+    const fetchMock: typeof fetch = vi.fn(async () =>
+      Response.json(
+        { message: "forbidden" },
+        { status: 403, statusText: "Forbidden" },
+      ),
+    );
+
+    const inngest = createClient({
+      id: "test",
+      signingKey: "signkey-test-123",
+      fetch: fetchMock,
+    });
+
+    await expect(inngest.sendSignal({ signal: "approval:3" })).rejects.toThrow(
+      /403 Forbidden.*forbidden/,
+    );
+  });
+});
