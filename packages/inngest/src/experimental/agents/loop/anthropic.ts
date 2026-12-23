@@ -362,6 +362,13 @@ export interface AnthropicModel<
   with(overrides: AnthropicOverrides<C>): AnthropicModel<C>;
 
   /**
+   * The model id requests are sent with, such as for showing in a UI. A
+   * `model` in `params` wins over the `model` option, and this is the one that
+   * wins.
+   */
+  readonly modelName: string;
+
+  /**
    * The model's context size in tokens.
    */
   readonly contextWindow: number;
@@ -735,6 +742,16 @@ const buildBody = (
   };
 };
 
+/**
+ * The model a request is sent to. `params` is spread over the body last, so a
+ * `model` in it wins over the `model` option; this is the one that is sent.
+ */
+const modelSent = (options: AnthropicOptions): string => {
+  const given = (options.params as { model?: unknown } | undefined)?.model;
+
+  return typeof given === "string" ? given : options.model;
+};
+
 const usageOf = (reply: AnthropicReply): AgentUsage => {
   const used = reply.usage;
   const read = used.cache_read_input_tokens ?? 0;
@@ -774,7 +791,7 @@ const parse = (options: AnthropicOptions, reply: AnthropicReply) => {
     const { category, explanation } = reply.stop_details ?? {};
 
     throw new NonRetriableError(
-      `${options.model} refused the request${category ? ` (${category})` : ""}${explanation ? `: ${explanation}` : ""}`,
+      `${modelSent(options)} refused the request${category ? ` (${category})` : ""}${explanation ? `: ${explanation}` : ""}`,
     );
   }
 
@@ -782,7 +799,7 @@ const parse = (options: AnthropicOptions, reply: AnthropicReply) => {
   // reply for an answer would end with half of one.
   if (reply.stop_reason === "max_tokens") {
     throw new NonRetriableError(
-      `${options.model} reached maxTokens (${options.maxTokens ?? defaultMaxTokens}) before it finished its reply; raise maxTokens`,
+      `${modelSent(options)} reached maxTokens (${options.maxTokens ?? defaultMaxTokens}) before it finished its reply; raise maxTokens`,
     );
   }
 
@@ -791,7 +808,7 @@ const parse = (options: AnthropicOptions, reply: AnthropicReply) => {
     reply.stop_reason === "pause_turn"
   ) {
     throw new NonRetriableError(
-      `${options.model} stopped with ${reply.stop_reason}, which anthropic() does not handle`,
+      `${modelSent(options)} stopped with ${reply.stop_reason}, which anthropic() does not handle`,
     );
   }
 
@@ -901,6 +918,8 @@ export const anthropic = <const C extends AnthropicClientShape>(
     const streaming =
       current.stream ?? (current.maxTokens ?? defaultMaxTokens) > streamAbove;
 
+    const sent = modelSent(current);
+
     const call = async (given: AnthropicCall): Promise<AgentModelResponse> => {
       let reply: AnthropicReply;
 
@@ -930,12 +949,12 @@ export const anthropic = <const C extends AnthropicClientShape>(
         text,
         toolCalls,
         usage: usageOf(reply),
-        model: current.model,
+        model: sent,
         details: {
           stopReason: reply.stop_reason ?? null,
-          model: current.model,
+          model: sent,
         },
-        ...costOf(current.model, usageOf(reply)),
+        ...costOf(sent, usageOf(reply)),
       };
 
       if (!given.output) {
@@ -948,7 +967,7 @@ export const anthropic = <const C extends AnthropicClientShape>(
 
       if (!used) {
         throw new Error(
-          `${current.model} did not reply by calling the ${outputToolName} tool`,
+          `${sent} did not reply by calling the ${outputToolName} tool`,
         );
       }
 
@@ -956,7 +975,7 @@ export const anthropic = <const C extends AnthropicClientShape>(
 
       if (checked.issues) {
         throw new Error(
-          `${current.model}'s reply does not match the output schema: ${issuesMessage(checked.issues)}`,
+          `${sent}'s reply does not match the output schema: ${issuesMessage(checked.issues)}`,
         );
       }
 
@@ -964,6 +983,7 @@ export const anthropic = <const C extends AnthropicClientShape>(
     };
 
     return Object.assign(agentModel(call as unknown as AgentModel), {
+      modelName: sent,
       contextWindow: current.contextWindow ?? defaultContextWindow,
       placesBriefing: true as const,
       with: (overrides: AnthropicOverrides<C>) => {
