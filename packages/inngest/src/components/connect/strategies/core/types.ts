@@ -92,6 +92,13 @@ export interface StrategyConfig extends BaseConnectionConfig {
    * Connection options from the user.
    */
   options: ConnectHandlerOptions;
+
+  /**
+   * The client's `fetch`, used for the start and flush requests. Functions
+   * can't be sent to a worker thread, so the worker thread strategy can't use
+   * it and uses the global `fetch`.
+   */
+  fetch?: typeof fetch;
 }
 
 /**

@@ -9,17 +9,24 @@ export class MessageBuffer {
   private getApiBaseUrl: () => Promise<string>;
   private logger: Logger;
   private envName: string | undefined;
+  private fetch: typeof fetch | undefined;
 
   constructor({
     envName,
+    fetch,
     getApiBaseUrl,
     logger,
   }: {
     envName: string | undefined;
+    /**
+     * The `fetch` for flush requests. Defaults to the global `fetch`.
+     */
+    fetch?: typeof globalThis.fetch;
     getApiBaseUrl: () => Promise<string>;
     logger: Logger;
   }) {
     this.envName = envName;
+    this.fetch = fetch;
     this.getApiBaseUrl = getApiBaseUrl;
     this.logger = logger;
   }
@@ -70,7 +77,8 @@ export class MessageBuffer {
       throw new Error("Unreachable: response bytes are not an ArrayBuffer");
     }
 
-    const resp = await fetch(
+    const fetchFn = this.fetch ?? fetch;
+    const resp = await fetchFn(
       // refactor this to a more universal spot
       new URL("/v0/connect/flush", await this.getApiBaseUrl()),
       {
