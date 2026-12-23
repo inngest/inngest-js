@@ -59,10 +59,15 @@ export const contactImport = inngest.createFunction(
         .onConflictDoNothing();
     });
 
-    // 4. Send notification
+    // 4. Send an import notification when an admin recipient is configured
     await step.run("send-notification", async () => {
+      const adminEmail = process.env.ADMIN_EMAIL?.trim();
+      if (!adminEmail) {
+        return null;
+      }
+
       return await sendEmail({
-        to: process.env.ADMIN_EMAIL!,
+        to: adminEmail,
         subject: `Contacts import completed!`,
         html: `${contactList.length} has been imported into the following segments: ${segmentation.segments.map((s) => s.name)}`,
       });
