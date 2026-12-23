@@ -538,8 +538,8 @@ export const normalizeSandboxCreateOptions = (
       z
         .object({
           name: sandboxNameSchema,
-          vcpu: z.number().int().positive().max(0xffffffff),
-          memoryMb: z.number().int().positive().max(0xffffffff),
+          vcpu: z.number().int().positive().max(0xffffffff).optional(),
+          memoryMb: z.number().int().positive().max(0xffffffff).optional(),
           image: sandboxImageSchema.optional(),
           from: z
             .custom<SandboxImage>(isSandboxImage, "must be made by `image`")
@@ -560,7 +560,12 @@ export const normalizeSandboxCreateOptions = (
     options,
     "sandbox create options",
   );
-  if ("vcpu" in parsed) {
+  if (!("snapshotId" in parsed)) {
+    if ((parsed.vcpu === undefined) !== (parsed.memoryMb === undefined)) {
+      throw new SandboxValidationError(
+        "set both vcpu and memoryMb, or neither for the plan's default size",
+      );
+    }
     const environment = { ...parsed.environment };
     const selected = new Set<string>();
     for (const name of parsed.secrets ?? []) {
@@ -579,12 +584,19 @@ export const normalizeSandboxCreateOptions = (
     }
     validateSandboxEnvironment(environment);
   }
-  const { runningTimeout, from, ...create } = { from: undefined, ...parsed };
+  const { runningTimeout, from, vcpu, memoryMb, ...create } = {
+    from: undefined,
+    vcpu: undefined,
+    memoryMb: undefined,
+    ...parsed,
+  };
   if (from !== undefined && "image" in create && create.image !== undefined) {
     throw new SandboxValidationError("use either `from` or `image`, not both");
   }
   return {
     ...create,
+    // An omitted size stays out of the request, so the platform picks it.
+    ...(vcpu !== undefined && memoryMb !== undefined && { vcpu, memoryMb }),
     ...(from !== undefined && {
       image: parseWithSchema(sandboxImageSchema, from.ref, "sandbox image"),
     }),

@@ -53,8 +53,8 @@ const createInputSchema = z
     z
       .object({
         name: sandboxNameSchema,
-        vcpu: z.number().int().positive().max(0xffffffff),
-        memoryMb: z.number().int().positive().max(0xffffffff),
+        vcpu: z.number().int().positive().max(0xffffffff).optional(),
+        memoryMb: z.number().int().positive().max(0xffffffff).optional(),
         image: sandboxImageSchema.optional(),
         environment: z.record(z.string()).optional(),
         secrets: z.array(sandboxSecretNameSchema).optional(),

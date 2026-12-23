@@ -63,19 +63,34 @@ export const destroyQuietly = async (
 };
 
 /**
- * The size of a sandbox that names none.
- */
-export const defaultSandboxSize = Object.freeze({ vcpu: 2, memoryMb: 2048 });
-
-/**
  * The options of a sandbox created from just an ID. Each run's sandboxes need
- * names that no other run shares.
+ * names that no other run shares. They name no size, so the platform picks the
+ * largest default the account's plan allows.
  */
 export const sandboxCreateDefaults = (id: string) => {
   return {
     name: `${getAsyncCtxSync()?.execution?.ctx.runId}-${id}`,
-    ...defaultSandboxSize,
   };
+};
+
+/**
+ * The size for a sandbox made through `sandboxCreateDefaults()`. Naming
+ * neither half sends no size, so the platform picks the plan's default. Naming
+ * one half fills the other from 2 vCPUs and 2048 MiB, as these paths always
+ * did.
+ */
+export const fillSandboxSize = ({
+  vcpu,
+  memoryMb,
+}: {
+  vcpu?: number;
+  memoryMb?: number;
+}): { vcpu?: number; memoryMb?: number } => {
+  if (vcpu === undefined && memoryMb === undefined) {
+    return {};
+  }
+
+  return { vcpu: vcpu ?? 2, memoryMb: memoryMb ?? 2048 };
 };
 
 /**

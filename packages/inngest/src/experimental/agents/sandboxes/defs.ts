@@ -17,6 +17,7 @@ import { builtinTools } from "../../../components/sandbox/codeTools.ts";
 import { createDollar } from "../../../components/sandbox/dollar.ts";
 import {
   destroyQuietly,
+  fillSandboxSize,
   sandboxCreateDefaults,
 } from "../../../components/sandbox/group.ts";
 import type { SandboxImage } from "../../../components/sandbox/image.ts";
@@ -79,12 +80,15 @@ export interface SandboxDefinitionOptions<
    */
   image?: SandboxImage;
   /**
-   * Virtual CPUs. Default: the platform's.
+   * Virtual CPUs. Omit both `vcpu` and `memoryMb` for the largest default the
+   * account's plan allows: 2 vCPUs and 2048 MiB on paid plans, 1 vCPU and
+   * 1024 MiB on free accounts. Set only this and memory is 2048 MiB.
    */
   vcpu?: number;
 
   /**
-   * Memory in megabytes. Default: the platform's.
+   * Memory in MiB. Omit both for the plan's default size. Set only this and
+   * the sandbox gets 2 vCPUs.
    */
   memoryMb?: number;
 
@@ -943,8 +947,10 @@ const lazySandbox = (
     const options: SandboxCreateFreshOptions = {
       ...sandboxCreateDefaults(name),
       ...(definition.image && { from: definition.image }),
-      ...(definition.vcpu && { vcpu: definition.vcpu }),
-      ...(definition.memoryMb && { memoryMb: definition.memoryMb }),
+      ...fillSandboxSize({
+        vcpu: definition.vcpu || undefined,
+        memoryMb: definition.memoryMb || undefined,
+      }),
       ...(definition.environment && { environment: definition.environment }),
       ...(definition.secrets && { secrets: definition.secrets }),
     };

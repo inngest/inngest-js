@@ -1988,6 +1988,66 @@ describe("inngest.sandboxes", () => {
     },
   );
 
+  test.each([
+    { name: "no size", size: {} },
+    { name: "a size", size: { vcpu: 1, memoryMb: 1024 } },
+  ])(
+    "sends $name as given, leaving an omitted size to the plan",
+    async ({ size }) => {
+      const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+        Response.json(
+          { data: sandboxRef, metadata: { fetchedAt: now } },
+          { status: 201 },
+        ),
+      );
+      const inngest = new Inngest({ id: "size", isDev: true, fetch });
+      await inngest.sandboxes.create({ name: sandboxRef.name, ...size });
+
+      const body = JSON.parse(fetch.mock.calls[0]?.[1]?.body as string);
+      expect(body).toEqual({ name: sandboxRef.name, ...size });
+    },
+  );
+
+  test.each([{ vcpu: 1 }, { memoryMb: 1024 }])(
+    "rejects a half size %j before transport",
+    async (size) => {
+      const fetch = vi.fn<typeof globalThis.fetch>();
+      const inngest = new Inngest({ id: "half-size", isDev: true, fetch });
+
+      await expect(
+        inngest.sandboxes.create({ name: sandboxRef.name, ...size }),
+      ).rejects.toThrow("set both vcpu and memoryMb");
+      expect(() =>
+        parseSandboxOperation({
+          protocolVersion: 1,
+          action: "create",
+          input: [{ name: sandboxRef.name, ...size }],
+        }),
+      ).toThrow(SandboxValidationError);
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  test("leaves the size out of a durable create that names none", async () => {
+    const rawTool = vi.fn<SandboxRawTool>(async (_id, operation) =>
+      resultForOperation(operation),
+    );
+    await createSandboxTools(() => rawTool).create("create", {
+      name: sandboxRef.name,
+      vcpu: undefined,
+      memoryMb: undefined,
+    });
+
+    const operation = rawTool.mock.calls[0]?.[1];
+    expect(operation).toMatchObject({ input: [{ name: sandboxRef.name }] });
+    const [input] = (operation as { input: object[] }).input;
+    expect(input).not.toHaveProperty("vcpu");
+    expect(input).not.toHaveProperty("memoryMb");
+    expect(parseSandboxOperation(operation)).toMatchObject({
+      input: [{ name: sandboxRef.name }],
+    });
+  });
+
   const listResponse = () =>
     Response.json({
       data: [],

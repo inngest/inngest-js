@@ -13,7 +13,7 @@ import type { StepOptionsOrId } from "../../types.ts";
 import { getStepOptions } from "../InngestStepTools.ts";
 import { NonRetriableError } from "../NonRetriableError.ts";
 import { readParsedFile } from "./durable.ts";
-import { sandboxDefaults, withSandbox } from "./group.ts";
+import { fillSandboxSize, sandboxDefaults, withSandbox } from "./group.ts";
 import {
   buildRunner,
   parseRunnerResult,
@@ -215,7 +215,7 @@ export const createOneShotRunner = (
     return withSandbox(
       sandboxTools,
       { kind: language, name },
-      { ...sandboxDefaults(id), ...create },
+      { ...sandboxDefaults(id), ...create, ...fillSandboxSize(create) },
       (sandbox) => {
         return runPlan(sandbox, language, `${id}:run`, plan, {
           cwd,

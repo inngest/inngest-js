@@ -192,6 +192,44 @@ describe("openSandboxes()", () => {
     expect(env.destroyed).toEqual(["work:destroy"]);
   });
 
+  test.each([
+    { name: "no size", size: {}, expected: {} },
+    {
+      name: "only vcpu",
+      size: { vcpu: 1 },
+      expected: { vcpu: 1, memoryMb: 2048 },
+    },
+    {
+      name: "only memoryMb",
+      size: { memoryMb: 4096 },
+      expected: { vcpu: 2, memoryMb: 4096 },
+    },
+    {
+      name: "a size",
+      size: { vcpu: 1, memoryMb: 1024 },
+      expected: { vcpu: 1, memoryMb: 1024 },
+    },
+  ])(
+    "a definition with $name creates that size",
+    async ({ size, expected }) => {
+      const env = fakeEnvironment();
+      const opened = openSandboxes(
+        { work: sandbox({ id: "sized", ...size }) },
+        env.sandboxes,
+      );
+
+      await opened.work?.get();
+
+      const options = env.created.mock.calls[0]?.[1] as object;
+      expect(options).toMatchObject(expected);
+      // No size at all is left to the platform, which picks the plan's default.
+      expect("vcpu" in options).toBe("vcpu" in expected);
+      expect("memoryMb" in options).toBe("memoryMb" in expected);
+
+      await opened.work?.close();
+    },
+  );
+
   test("an eager create that fails and is never used is raised by close()", async () => {
     const env = fakeEnvironment();
 
