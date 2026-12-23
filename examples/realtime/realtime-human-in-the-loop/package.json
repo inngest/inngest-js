@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "dev": "concurrently -c blue,green \"npm:dev:*\"",
+    "dev": "concurrently -c blue,green --names server,app --handle-input --default-input-target app \"npm:dev:server\" \"npm:dev:app\"",
     "dev:server": "npx inngest-cli@latest dev --sdk-url http://localhost:3000/api/inngest --retry-interval 1",
     "dev:app": "wait-port 8288 && tsx index.ts",
     "typecheck": "tsc --noEmit"
