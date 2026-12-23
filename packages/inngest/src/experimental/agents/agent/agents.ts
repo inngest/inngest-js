@@ -24,6 +24,12 @@ import {
   rememberCard,
 } from "../discovery/discovery.ts";
 import type { SandboxToolNames } from "../sandboxes/defs.ts";
+import {
+  createSharedThreadObject,
+  type SharedThread,
+  type SharedThreadWakes,
+  sharedThreadHandle,
+} from "../shared/sharedThread.ts";
 import type {
   ThreadCronEvent,
   ThreadCronTrigger,
@@ -249,6 +255,35 @@ export interface Agents<TClient extends Inngest.Any = Inngest.Any> {
   >;
 
   /**
+   * EXPERIMENTAL: the handle of a shared thread: one log that several agents
+   * read and write. Every entry wakes every member.
+   *
+   * ```ts
+   * const incident = agents.thread("incident-42");
+   *
+   * await incident.add(refunds, fraud);
+   * await incident.message("Charge failed for cus_123");
+   * ```
+   * @param key The thread's key: any string that names it.
+   */
+  thread(key: string): SharedThread;
+
+  /**
+   * EXPERIMENTAL: shared threads that follow one rule for who each entry
+   * wakes.
+   *
+   * ```ts
+   * const incidents = agents.threads({
+   *   id: "incidents",
+   *   wakes: () => [lead],
+   * });
+   *
+   * const incident = incidents.thread("42");
+   * ```
+   */
+  threads(config: SharedThreadsConfig): SharedThreads;
+
+  /**
    * Every function to pass to `serve()`: each agent's function and its
    * cleanup. Call it after the agents are defined.
    *
@@ -263,10 +298,67 @@ export interface Agents<TClient extends Inngest.Any = Inngest.Any> {
 }
 
 /**
+ * EXPERIMENTAL: the options of `agents.threads()`.
+ */
+export interface SharedThreadsConfig {
+  /**
+   * The ID of these threads, unique in the app and without a `:`.
+   */
+  id: string;
+
+  /**
+   * Which members each new entry wakes. Default: every member.
+   */
+  wakes?: SharedThreadWakes;
+}
+
+/**
+ * EXPERIMENTAL: shared threads that follow one rule, made with
+ * `agents.threads()`.
+ */
+export interface SharedThreads {
+  readonly id: string;
+
+  /**
+   * The handle of one of these threads, by its key.
+   */
+  thread(key: string): SharedThread;
+}
+
+/**
  * The announce function of each client: one, however many `createAgents()`
  * calls the client has.
  */
 const announceFunctions = new WeakMap<object, InngestFunction.Any>();
+
+/**
+ * The shared threads of each client: one object and one set of rules, however
+ * many `createAgents()` calls the client has.
+ */
+const sharedThreadsByClient = new WeakMap<
+  object,
+  { rules: Map<string, SharedThreadWakes | undefined>; fn: InngestFunction.Any }
+>();
+
+const sharedThreadsOf = (client: Inngest.Any) => {
+  const known = sharedThreadsByClient.get(client);
+
+  if (known) {
+    return known;
+  }
+
+  const rules = new Map<string, SharedThreadWakes | undefined>();
+  const made = {
+    rules,
+    fn: createSharedThreadObject(client, (id) => {
+      return rules.get(id);
+    }),
+  };
+
+  sharedThreadsByClient.set(client, made);
+
+  return made;
+};
 
 /**
  * Options of `createAgents`.
@@ -314,6 +406,7 @@ export const createAgents = <TClient extends Inngest.Any>(
   }
 
   const made: AgentFunction[] = [];
+  const { rules, fn: sharedThreads } = sharedThreadsOf(client);
   const hosted = (options.tools ?? []).map((shared) => {
     const created = createSharedToolFunction(client, shared);
 
@@ -354,6 +447,29 @@ export const createAgents = <TClient extends Inngest.Any>(
 
       return created;
     }) as unknown as Agents<TClient>["agent"],
+    thread: (key) => {
+      return sharedThreadHandle(client, key);
+    },
+    threads: ({ id, wakes }) => {
+      if (!/^[^:]+$/.test(id)) {
+        throw new Error(
+          `"${id}" cannot be the ID of shared threads: it must not be empty or have a ":" in it`,
+        );
+      }
+
+      if (rules.has(id)) {
+        throw new Error(`There are already shared threads with the ID "${id}"`);
+      }
+
+      rules.set(id, wakes);
+
+      return {
+        id,
+        thread: (key) => {
+          return sharedThreadHandle(client, key, id);
+        },
+      };
+    },
     functions: () => {
       const functions = made.flatMap((created) => {
         // The thread's object and the routing function are served beside the
@@ -367,8 +483,8 @@ export const createAgents = <TClient extends Inngest.Any>(
       const announcer = announceFunctions.get(client);
 
       return announcer
-        ? [...hosted, ...functions, announcer]
-        : [...hosted, ...functions];
+        ? [...hosted, ...functions, sharedThreads, announcer]
+        : [...hosted, ...functions, sharedThreads];
     },
   };
 };
@@ -422,6 +538,18 @@ export {
 } from "../inbox/events.ts";
 export type { Sender } from "../inbox/sender.ts";
 export type { AgentScoreName } from "../loop/scores.ts";
+export type {
+  AgentRef,
+  SharedThread,
+  SharedThreadAuthor,
+  SharedThreadEntry,
+  SharedThreadMember,
+  SharedThreadMemberInput,
+  SharedThreadSnapshot,
+  SharedThreadWakes,
+  SharedThreadWakesContext,
+  SharedThreadWhere,
+} from "../shared/sharedThread.ts";
 export type {
   AskOptions,
   RunHandle,
