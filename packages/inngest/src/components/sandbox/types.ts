@@ -83,8 +83,20 @@ interface SandboxCreateBaseOptions {
 }
 
 export interface SandboxCreateFreshOptions extends SandboxCreateBaseOptions {
-  vcpu: number;
-  memoryMb: number;
+  /**
+   * Virtual CPUs. Set both `vcpu` and `memoryMb`, or neither. Omitting both
+   * gives the largest default the account's plan allows: 2 vCPUs and 2048 MiB
+   * on paid plans, 1 vCPU and 1024 MiB on the free plan, which is also the
+   * free plan's limit. A larger size than the plan allows is refused with
+   * `sandbox_size_limit_exceeded`.
+   */
+  vcpu?: number;
+
+  /**
+   * Memory in MiB. Set together with `vcpu`, or omit both for the plan's
+   * default size.
+   */
+  memoryMb?: number;
 
   /**
    * An already-published image accessible to this workspace, such as

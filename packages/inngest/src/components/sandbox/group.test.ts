@@ -56,7 +56,7 @@ describe("group.sandbox", () => {
     {
       name: "an ID",
       idOrOptions: "box",
-      expected: { name: "run-box", vcpu: 2, memoryMb: 2048 },
+      expected: { name: "run-box" },
     },
     {
       name: "create options",
@@ -78,6 +78,14 @@ describe("group.sandbox", () => {
     expect(steps[0]?.opts?.input).toMatchObject([
       { action: "create", input: [expected] },
     ]);
+    // An ID alone sends no size, so the platform picks the plan's default.
+    const [
+      {
+        input: [create],
+      },
+    ] = steps[0]?.opts?.input as [{ input: [object] }];
+    expect("vcpu" in create).toBe("vcpu" in expected);
+    expect("memoryMb" in create).toBe("memoryMb" in expected);
   });
 
   test.each([
