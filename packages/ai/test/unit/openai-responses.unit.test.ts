@@ -147,15 +147,15 @@ describe("OpenAI Responses Adapter Unit Tests", () => {
       expect(body.model).toBe("gpt-5");
     });
 
-    test("default parameters override existing body fields (shallow)", () => {
+    test("call-time body fields override default parameters (shallow)", () => {
       const model = openaiResponses({
         model: "gpt-5",
         apiKey: "test-key",
         defaultParameters: {
-          temperature: 0.8, // should override
+          temperature: 0.8, // should be overridden by the call-time value
           top_p: 0.9, // should add
           text: {
-            // should override whole nested object (shallow assign)
+            // should be overridden as a whole nested object (shallow assign)
             format: {
               type: "json_schema",
               strict: true,
@@ -174,14 +174,11 @@ describe("OpenAI Responses Adapter Unit Tests", () => {
 
       model.onCall!(model, body);
 
-      // defaultParameters override body (Object.assign semantics)
-      expect(body.temperature).toBe(0.8);
+      // Call-time values win over defaultParameters; defaults only fill
+      // in fields the call did not set.
+      expect(body.temperature).toBe(0.2);
       expect(body.top_p).toBe(0.9);
-      expect(body.text?.format).toEqual({
-        type: "json_schema",
-        strict: true,
-        schema: { a: { type: "string" } },
-      });
+      expect(body.text?.format).toEqual({ type: "text" });
 
       // body.model is preserved if present (||= semantics)
       expect(body.model).toBe("gpt-4o");
