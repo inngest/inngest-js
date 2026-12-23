@@ -105,17 +105,31 @@ test("a message wakes every member, and a reply wakes the others", async () => {
   });
 });
 
-test("a wakes rule picks, but never the author or a non-member", async () => {
-  const thread = harness(() => {
+test("a wakes rule picks, the author too, but never a non-member", async () => {
+  const seen: string[][] = [];
+  const thread = harness(({ others }) => {
+    seen.push(
+      others.map((member) => {
+        return member.agent;
+      }),
+    );
+
     return [a, "app/stranger"];
   });
 
   await thread.ask({ op: "add", members });
   await thread.ask({ op: "message", content: "hello" });
-  expect(thread.state.entries[0]?.woke).toEqual([a]);
-
   await thread.reply(thread.sent[0]!.id, "hi");
-  expect(thread.state.entries[1]?.woke).toEqual([]);
+
+  expect(
+    thread.state.entries.map((entry) => {
+      return entry.woke;
+    }),
+  ).toEqual([[a], [a]]);
+  expect(seen).toEqual([
+    [a, b, c],
+    [b, c],
+  ]);
 });
 
 test("a member is brought only what it has not read", async () => {

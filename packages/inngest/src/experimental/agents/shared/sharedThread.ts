@@ -188,6 +188,12 @@ export interface SharedThreadWakesContext {
   members: SharedThreadMember[];
 
   /**
+   * The members but the entry's author. Waking the author too is allowed, but
+   * a rule that always does so never lets the thread go quiet.
+   */
+  others: SharedThreadMember[];
+
+  /**
    * The log before this entry, oldest first.
    */
   entries: readonly SharedThreadEntry[];
@@ -195,9 +201,8 @@ export interface SharedThreadWakesContext {
 
 /**
  * EXPERIMENTAL: which members a new entry wakes. It runs once for each entry,
- * where the thread lives, so keep it quick and free of side effects. Nobody is
- * woken by what they wrote themselves, and agents that are not members are
- * ignored.
+ * where the thread lives, so keep it quick and free of side effects. Agents that
+ * are not members are ignored.
  */
 export type SharedThreadWakes = (
   context: SharedThreadWakesContext,
@@ -496,32 +501,37 @@ export const createSharedThreadObject = (
 
       type Member = SharedThreadState["members"][string];
 
-      // The members an entry wakes: all of them, or the ones thread's
-      // own rule picks. Nobody is woken by what they wrote themselves.
+      // The members an entry wakes: all but its author, or the ones the
+      // thread's own rule picks.
       const wokenBy = async (
         entry: SharedThreadEntry,
         earlier: readonly SharedThreadEntry[],
       ): Promise<Member[]> => {
-        const wakes = state.set ? wakesOf(state.set) : undefined;
-        const picked = wakes
-          ? new Set(
-              (
-                await wakes({
-                  entry,
-                  members: Object.values(state.members).map(publicMember),
-                  entries: earlier,
-                })
-              ).map(addressOfRef),
-            )
-          : undefined;
-
-        return Object.values(state.members).filter((member) => {
-          return (
-            !(
-              entry.from.kind === "agent" && entry.from.agent === member.agent
-            ) &&
-            (picked?.has(member.agent) ?? true)
+        const members = Object.values(state.members);
+        const others = members.filter((member) => {
+          return !(
+            entry.from.kind === "agent" && entry.from.agent === member.agent
           );
+        });
+        const wakes = state.set ? wakesOf(state.set) : undefined;
+
+        if (!wakes) {
+          return others;
+        }
+
+        const picked = new Set(
+          (
+            await wakes({
+              entry,
+              members: members.map(publicMember),
+              others: others.map(publicMember),
+              entries: earlier,
+            })
+          ).map(addressOfRef),
+        );
+
+        return members.filter((member) => {
+          return picked.has(member.agent);
         });
       };
 
