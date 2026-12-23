@@ -238,6 +238,21 @@ describe("prepareConnectionConfig", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  test("takes one function listed twice as one", () => {
+    const client = createClient({ id: "test", isDev: true });
+    const fn = client.createFunction(
+      { id: "job", triggers: [{ event: "demo/first" }] },
+      () => "first",
+    );
+    const configOf = (functions: (typeof fn)[]) => {
+      return JSON.stringify(
+        prepareConnectionConfig([{ client, functions }], client),
+      );
+    };
+
+    expect(configOf([fn, fn])).toBe(configOf([fn]));
+  });
+
   test("throws on duplicate ids in an explicit functions list", () => {
     const client = createClient({ id: "test" });
     const first = client.createFunction(

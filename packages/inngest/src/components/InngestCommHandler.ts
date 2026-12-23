@@ -320,6 +320,10 @@ const registerResSchema = z.object({
  * `fns` already has them. A client without middleware that provides any gets
  * `fns` back unchanged.
  *
+ * A function listed twice is kept once: lists made apart, such as those of two
+ * `createAgents()`, can share one. Two functions with one ID are still both
+ * here, for the caller to refuse.
+ *
  * @experimental
  */
 export const withMiddlewareFunctions = (
@@ -332,7 +336,7 @@ export const withMiddlewareFunctions = (
   });
 
   return [
-    ...fns,
+    ...new Set(fns),
     ...added.filter((fn) => {
       const id = fn.id(client.id);
 
