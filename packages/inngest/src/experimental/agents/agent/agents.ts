@@ -332,6 +332,35 @@ export interface SharedThreads {
 const announceFunctions = new WeakMap<object, InngestFunction.Any>();
 
 /**
+ * The shared threads of each client: one object and one set of rules, however
+ * many `createAgents()` calls the client has.
+ */
+const sharedThreadsByClient = new WeakMap<
+  object,
+  { rules: Map<string, SharedThreadWakes | undefined>; fn: InngestFunction.Any }
+>();
+
+const sharedThreadsOf = (client: Inngest.Any) => {
+  const known = sharedThreadsByClient.get(client);
+
+  if (known) {
+    return known;
+  }
+
+  const rules = new Map<string, SharedThreadWakes | undefined>();
+  const made = {
+    rules,
+    fn: createSharedThreadObject(client, (id) => {
+      return rules.get(id);
+    }),
+  };
+
+  sharedThreadsByClient.set(client, made);
+
+  return made;
+};
+
+/**
  * Options of `createAgents`.
  */
 export interface CreateAgentsOptions {
@@ -377,10 +406,7 @@ export const createAgents = <TClient extends Inngest.Any>(
   }
 
   const made: AgentFunction[] = [];
-  const rules = new Map<string, SharedThreadWakes | undefined>();
-  const sharedThreads = createSharedThreadObject(client, (id) => {
-    return rules.get(id);
-  });
+  const { rules, fn: sharedThreads } = sharedThreadsOf(client);
   const hosted = (options.tools ?? []).map((shared) => {
     const created = createSharedToolFunction(client, shared);
 

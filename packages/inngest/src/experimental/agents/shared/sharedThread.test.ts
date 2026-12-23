@@ -6,6 +6,7 @@
  */
 import { expect, test } from "vitest";
 import { createClient } from "../../../test/helpers.ts";
+import { createAgents } from "../agent/agents.ts";
 import {
   createSharedThreadObject,
   type SharedThreadEntry,
@@ -204,4 +205,16 @@ test("listen filters on the server, and refuses a path that is not one", async (
       where: { "data.a == 1 || async.data.b": 1 },
     }),
   ).rejects.toThrow("not a path");
+});
+
+test("every createAgents() of a client serves the same threads", () => {
+  const client = createClient({ id: "app", isDev: true });
+  const [one, two] = [createAgents(client), createAgents(client)];
+
+  one.threads({ id: "incidents" });
+
+  expect(one.functions().at(0)).toBe(two.functions().at(0));
+  expect(() => {
+    two.threads({ id: "incidents" });
+  }).toThrow("already");
 });
