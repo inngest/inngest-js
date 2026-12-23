@@ -187,22 +187,20 @@ export namespace InngestTestEngine {
 }
 
 interface InternalMemoizedOp extends InngestExecution.MemoizedOp {
-  __lazyMockHandler?: (state: { data?: any; error?: any }) => Promise<void>;
-  __mockResult?: Promise<any>;
+  handler: InngestTestEngine.MockedStep["handler"];
+  __lazyMockHandler: (state: { data?: any; error?: any }) => Promise<void>;
 }
 
 /**
  * A cache for storing mock handler execution results across multiple executions.
  * This ensures handlers are only called once per test run.
  */
-interface MockHandlerCache {
-  [stepId: string]: {
-    executed: boolean;
-    promise?: Promise<void>;
-    data?: any;
-    error?: any;
-    lazyHandlers: Array<(state: { data?: any; error?: any }) => Promise<void>>;
-  };
+interface MockHandlerCacheEntry {
+  executed: boolean;
+  promise?: Promise<void>;
+  data?: any;
+  error?: any;
+  lazyHandlers: Array<(state: { data?: any; error?: any }) => Promise<void>>;
 }
 
 /**
@@ -212,10 +210,31 @@ interface MockHandlerCache {
  */
 export class InngestTestEngine {
   protected options: InngestTestEngine.Options;
-  protected mockHandlerCache: MockHandlerCache = {};
+  protected mockHandlerCache = new WeakMap<
+    InngestTestEngine.MockedStep["handler"],
+    Map<string, MockHandlerCacheEntry>
+  >();
 
   constructor(options: InngestTestEngine.Options) {
     this.options = options;
+  }
+
+  private getMockHandlerCacheEntry({
+    id,
+    handler,
+  }: InngestTestEngine.MockedStep): MockHandlerCacheEntry {
+    let cacheByStep = this.mockHandlerCache.get(handler);
+    if (!cacheByStep) {
+      cacheByStep = new Map();
+      this.mockHandlerCache.set(handler, cacheByStep);
+    }
+
+    let entry = cacheByStep.get(id);
+    if (!entry) {
+      entry = { executed: false, lazyHandlers: [] };
+      cacheByStep.set(id, entry);
+    }
+    return entry;
   }
 
   /**
@@ -467,9 +486,8 @@ export class InngestTestEngine {
     steps.forEach((step) => {
       const { promise: data, resolve: resolveData } = createDeferredPromise();
       const { promise: error, resolve: resolveError } = createDeferredPromise();
-
       const mockHandler = {
-        ...(step as InngestExecution.MemoizedOp),
+        ...step,
         data,
         error,
         __lazyMockHandler: async (state) => {
@@ -481,36 +499,20 @@ export class InngestTestEngine {
       stepState[step.id] = mockHandler;
 
       // Register this lazy handler so it gets called when the mock executes
-      let cacheEntry = this.mockHandlerCache[step.id];
-      if (!cacheEntry) {
-        cacheEntry = {
-          executed: false,
-          lazyHandlers: [],
-        };
-        this.mockHandlerCache[step.id] = cacheEntry;
-      }
-      cacheEntry.lazyHandlers.push(mockHandler.__lazyMockHandler!);
+      const cacheEntry = this.getMockHandlerCacheEntry(step);
+      cacheEntry.lazyHandlers.push(mockHandler.__lazyMockHandler);
     });
 
     // Helper to execute the mock handler, with memoization across executions
     const executeMockHandler = async (
-      mockStep: InternalMemoizedOp,
-      stepId: string
+      mockStep: InternalMemoizedOp
     ): Promise<void> => {
-      // Ensure cache entry exists (should always exist from the forEach above)
-      if (!this.mockHandlerCache[stepId]) {
-        this.mockHandlerCache[stepId] = {
-          executed: false,
-          lazyHandlers: [],
-        };
-      }
-
-      const cacheEntry = this.mockHandlerCache[stepId];
+      const cacheEntry = this.getMockHandlerCacheEntry(mockStep);
 
       // If already executed or executing, wait for it and notify this execution's handler
       if (cacheEntry.executed || cacheEntry.promise) {
         await cacheEntry.promise;
-        await mockStep.__lazyMockHandler?.({
+        await mockStep.__lazyMockHandler({
           data: cacheEntry.data,
           error: cacheEntry.error,
         });
@@ -523,9 +525,7 @@ export class InngestTestEngine {
       // Execute the handler only once
       cacheEntry.promise = new Promise<void>(async (resolve) => {
         try {
-          const data = await (
-            mockStep as InngestTestEngine.MockedStep
-          ).handler();
+          const data = await mockStep.handler();
           cacheEntry.data = data;
 
           // Notify all registered lazy handlers (from all executions)
@@ -551,8 +551,7 @@ export class InngestTestEngine {
     // Helper to wrap a promise so it executes the handler when awaited (via .then)
     const wrapLazyPromise = <T>(
       promise: Promise<T>,
-      mockStep: InternalMemoizedOp,
-      stepId: string
+      mockStep: InternalMemoizedOp
     ): Promise<T> => {
       return new Proxy(promise, {
         get(target, prop) {
@@ -561,7 +560,7 @@ export class InngestTestEngine {
               this: Promise<T>,
               ...args: Parameters<Promise<T>["then"]>
             ) {
-              return executeMockHandler(mockStep, stepId).then(() =>
+              return executeMockHandler(mockStep).then(() =>
                 target.then(...args)
               );
             };
@@ -583,7 +582,6 @@ export class InngestTestEngine {
           return undefined;
         }
 
-        const stepId = prop as string;
         const mockStep = target[
           prop as keyof typeof target
         ] as InternalMemoizedOp;
@@ -598,7 +596,7 @@ export class InngestTestEngine {
               (stepProp === "data" || stepProp === "error") &&
               value instanceof Promise
             ) {
-              return wrapLazyPromise(value, stepTarget, stepId);
+              return wrapLazyPromise(value, stepTarget);
             }
 
             return value;
