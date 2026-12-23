@@ -462,7 +462,8 @@ export namespace InngestFunction {
     name?: string;
 
     /**
-     * A description of the function.
+     * A description of the function. When the function is listed as an agent's
+     * tool, the model reads this to decide when to call it.
      */
     description?: string;
 
