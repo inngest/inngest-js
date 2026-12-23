@@ -17,8 +17,8 @@ export interface ParallelOptions {
   /**
    * The parallel mode to apply to all steps created within the callback.
    *
-   * - `"race"`: Steps will be executed with race semantics, meaning the first
-   *   step to complete will "win" and remaining steps may be cancelled.
+   * In `"race"` mode, the executor resumes the function as soon as one step
+   * settles. The other steps remain active.
    */
   mode?: "race";
 }
@@ -175,6 +175,11 @@ export interface GroupTools {
    * Run a callback where all steps automatically receive a `parallelMode`
    * option, removing the need to tag each step individually. Defaults to
    * `"race"` mode.
+   *
+   * The function can continue after the first step settles, while the run
+   * stays active until all outstanding steps settle. A pending
+   * `step.waitForEvent()` can keep the run active until the matching event
+   * arrives or the wait times out.
    *
    * @example
    * ```ts
