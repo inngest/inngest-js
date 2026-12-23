@@ -76,6 +76,7 @@ export const arrived = (
   const makes = state.first === undefined;
   const from = starterOf(event.data);
   const idle = idleWindowOf(event.data);
+  const session = event.meta?.sessions?.agent_session;
 
   return {
     ...appended(state, {
@@ -92,6 +93,7 @@ export const arrived = (
 
     // The idle window its starter narrowed holds from the start.
     ...(makes && idle !== undefined && { window: idle }),
+    ...(makes && session != null && { session: String(session) }),
     first: state.first ?? { name: event.name, data: event.data },
   };
 };

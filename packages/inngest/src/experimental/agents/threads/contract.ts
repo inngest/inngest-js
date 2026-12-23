@@ -19,6 +19,7 @@ import {
   staticSchema,
 } from "../../../components/triggers/triggers.ts";
 import { internalEvents } from "../../../helpers/consts.ts";
+import type { TriggeringEventWithSessions } from "../../../helpers/sessions.ts";
 import { idleOfLine } from "../agent/grant.ts";
 import type { EffectiveLimits } from "../agent/limits.ts";
 import {
@@ -556,7 +557,7 @@ export const appendEventOf = (
 /**
  * An event as it reaches a thread's object.
  */
-export type ThreadEvent = {
+export type ThreadEvent = TriggeringEventWithSessions & {
   id?: string;
   name: string;
   data?: unknown;
@@ -935,6 +936,13 @@ export type ThreadState = {
    * when an agent sent it.
    */
   parent?: { agent: string; thread: string };
+
+  /**
+   * The `agent_session` of the event that made the thread: the top-level
+   * thread it belongs to. Every run of the thread is in it, whoever sends
+   * later. Unset: the thread is its own.
+   */
+  session?: string;
 
   /**
    * The threads this one started that have not ended, as key to agent. A

@@ -345,6 +345,13 @@ export const createThreadObject = (
                   pokeId: held.pokeId ?? runId,
                   seq: held.lastSeq ?? held.log.at(-1)?.seq ?? 0,
                 },
+                // The run takes these, not those of whatever woke the thread.
+                meta: {
+                  sessions: {
+                    agent_session: held.session ?? self.key,
+                    agent_thread: self.key,
+                  },
+                },
               });
               break;
             }

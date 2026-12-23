@@ -385,3 +385,50 @@ test("createThreadWriter sends stateNotReady end payload", async () => {
     }),
   );
 });
+
+test("a thread's runs stay in the session that made it", async () => {
+  const client = new Inngest({ id: "app" });
+  const thread = createThreadObject(client, { agentId: "test", triggers: [] });
+  const state: ThreadState = { ...empty };
+
+  // The sessions of the poke that `agentSession`'s message leads to.
+  const poked = async (id: string, agentSession?: string) => {
+    delete state.live;
+    const sendEvent = vi.fn().mockResolvedValue(undefined);
+
+    await thread["fn"]({
+      runId: id,
+      event: {
+        name: "agent/message",
+        id,
+        ts: 1,
+        data: { agent: "app/test", thread: "job", content: id },
+        ...(agentSession && {
+          meta: {
+            sessions: { agent_session: agentSession, agent_thread: "job" },
+          },
+        }),
+      },
+      input: { kind: "event", key: "job" },
+      state,
+      step: { sendEvent },
+      object: { wake: vi.fn() },
+    });
+
+    return sendEvent.mock.calls[0]?.[1].meta.sessions;
+  };
+
+  const inTree = { agent_session: "top", agent_thread: "job" };
+  expect(await poked("start", "top")).toEqual(inTree);
+  expect(await poked("follow-up", "job")).toEqual(inTree);
+  expect(await poked("stranger", "other")).toEqual(inTree);
+
+  for (const key of Object.keys(state)) {
+    delete (state as Record<string, unknown>)[key];
+  }
+  Object.assign(state, empty);
+
+  const own = { agent_session: "job", agent_thread: "job" };
+  expect(await poked("unsessioned")).toEqual(own);
+  expect(await poked("later", "other")).toEqual(own);
+});
