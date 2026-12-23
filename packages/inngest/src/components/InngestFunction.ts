@@ -212,6 +212,10 @@ export class InngestFunction<
       fn.object = object;
     }
 
+    if (this.opts.metadata) {
+      fn.metadata = this.opts.metadata;
+    }
+
     if (cancelOn) {
       fn.cancel = cancelOn.map(({ event, timeout, if: ifStr, match }) => {
         let eventName: string;
@@ -461,6 +465,12 @@ export namespace InngestFunction {
      * A description of the function.
      */
     description?: string;
+
+    /**
+     * Free-form JSON stored with the function and returned wherever the
+     * function is listed.
+     */
+    metadata?: Record<string, unknown>;
 
     /**
      * Concurrency specifies a limit on the total number of concurrent steps that
