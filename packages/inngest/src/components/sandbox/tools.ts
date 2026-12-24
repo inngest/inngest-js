@@ -896,15 +896,20 @@ export const schemaOfTriggers = (
 
 /**
  * An Inngest function as a tool: a group whose only step invokes it with the
- * call's named arguments. The input is checked against the function's trigger
- * when that has a schema; otherwise it's any record, and a tool that wants
- * more declares it with `tool.group()`.
+ * call's named arguments. The model reads the function's own `description`; a
+ * reference has none. The input is checked against the function's trigger when
+ * that has a schema; otherwise it's any record, and a tool that wants more
+ * declares it with `tool.group()`.
  */
 const functionTool = (
   fn: InngestFunction.Any | InngestFunctionReference.Any,
 ): SandboxTool => {
+  const description =
+    fn instanceof InngestFunction ? fn.description : undefined;
+
   return {
     group: true,
+    ...(description && { description }),
     input:
       (fn instanceof InngestFunction ? triggerSchema(fn) : undefined) ??
       z4.record(z4.string(), z4.unknown()),

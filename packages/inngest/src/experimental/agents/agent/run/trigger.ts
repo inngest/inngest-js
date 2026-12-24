@@ -23,6 +23,7 @@ import {
   ownEvents,
   quote,
   sendMessage,
+  threadSessions,
 } from "../../threads/thread.ts";
 import { createThreadObject } from "../../threads/threadObject.ts";
 import {
@@ -211,20 +212,25 @@ export const createAgentThread = (
 
             await step.sendEvent(
               "route",
-              threadRouted.create({
-                agent: ref,
-                thread: key,
-                routed: {
-                  ...(placed?.tenant && { tenant: placed.tenant }),
-                  event: {
-                    ...(event.id && { id: event.id }),
-                    name: event.name,
-                    data: event.data,
-                    ...(event.ts !== undefined && { ts: event.ts }),
+              threadRouted.create(
+                {
+                  agent: ref,
+                  thread: key,
+                  routed: {
+                    ...(placed?.tenant && { tenant: placed.tenant }),
+                    event: {
+                      ...(event.id && { id: event.id }),
+                      name: event.name,
+                      data: event.data,
+                      ...(event.ts !== undefined && { ts: event.ts }),
+                    },
+                    ...(found.live && { live: true as const }),
                   },
-                  ...(found.live && { live: true as const }),
                 },
-              }),
+                // Every run of the thread carries its key, so they can be listed
+                // as one session.
+                { meta: { sessions: threadSessions(key) } },
+              ),
             );
 
             return { routed: true, thread: key };

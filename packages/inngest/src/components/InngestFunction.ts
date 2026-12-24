@@ -212,6 +212,10 @@ export class InngestFunction<
       fn.object = object;
     }
 
+    if (this.opts.metadata) {
+      fn.metadata = this.opts.metadata;
+    }
+
     if (cancelOn) {
       fn.cancel = cancelOn.map(({ event, timeout, if: ifStr, match }) => {
         let eventName: string;
@@ -458,9 +462,16 @@ export namespace InngestFunction {
     name?: string;
 
     /**
-     * A description of the function.
+     * A description of the function. When the function is listed as an agent's
+     * tool, the model reads this to decide when to call it.
      */
     description?: string;
+
+    /**
+     * Free-form JSON stored with the function and returned wherever the
+     * function is listed.
+     */
+    metadata?: Record<string, unknown>;
 
     /**
      * Concurrency specifies a limit on the total number of concurrent steps that
