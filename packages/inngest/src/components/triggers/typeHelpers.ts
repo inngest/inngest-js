@@ -1,6 +1,7 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: it's fine
 
 import type { StandardSchemaV1 } from "@standard-schema/spec";
+import type { Jsonify } from "../../helpers/jsonify.ts";
 import type { AsTuple } from "../../helpers/types.ts";
 import type { DeferFn, ReceivedEventMeta } from "../../types.ts";
 import type { createGroupTools } from "../InngestGroupTools.ts";
@@ -13,6 +14,12 @@ import type {
 export type AnySchema = StandardSchemaV1<any>;
 type BasicDataUnknown = Record<string, unknown>;
 type BasicDataAny = Record<string, any>;
+
+// Event data passes through JSON before the SDK hands it to a handler.
+type ReceivedEventData<TData extends BasicDataUnknown> =
+  Jsonify<TData> extends infer TSerialized extends BasicDataUnknown
+    ? TSerialized
+    : BasicDataUnknown;
 
 type InvokeEventName = "inngest/function.invoked";
 type CronEventName = "inngest/scheduled.timer";
@@ -87,14 +94,14 @@ export type EventShape<TName, TData extends BasicDataUnknown> = {
  * Narrows an event to the event types it was asked about. One type or many.
  * Exported mainly so declaration files can name inbox types.
  */
-export type EventIs = {
+export type EventIs<TReceived extends boolean = true> = {
   is<
     const T extends
       | EventTypeWithAnySchema<string>
       | readonly EventTypeWithAnySchema<string>[],
   >(
     types: T & ExactEventTypes<T>, // event types without a wildcard name
-  ): this is EventTypesToShape<T>;
+  ): this is EventTypesToShape<T, TReceived>;
 };
 
 /**
@@ -105,29 +112,39 @@ export type EventIs = {
  * @template TName - The event name as a string literal type
  * @template TData - The event data object type
  */
-export type ReceivedEvent<TName, TData extends BasicDataUnknown> = EventShape<
+export type ReceivedEvent<
   TName,
-  TData
+  TData extends BasicDataUnknown,
+  TReceived extends boolean = false,
+> = EventShape<
+  TName,
+  TReceived extends true ? ReceivedEventData<TData> : TData
 > &
-  EventIs;
+  EventIs<TReceived>;
 
 /**
  * Converts one event type, or a list of them, to the union of their shapes.
  */
-export type EventTypesToShape<T> = T extends readonly (infer TItem)[]
-  ? EventTypeToShape<TItem>
-  : EventTypeToShape<T>;
+export type EventTypesToShape<
+  T,
+  TReceived extends boolean = true,
+> = T extends readonly (infer TItem)[]
+  ? EventTypeToShape<TItem, TReceived>
+  : EventTypeToShape<T, TReceived>;
 
 /**
  * Converts an EventType instance to the shape of the events it describes.
  * Exported mainly so declaration files can name inbox types.
  */
-export type EventTypeToShape<TEventType> = TEventType extends EventType<
-  infer TName,
-  infer TSchema
->
+export type EventTypeToShape<
+  TEventType,
+  TReceived extends boolean = false,
+> = TEventType extends EventType<infer TName, infer TSchema>
   ? TSchema extends StandardSchemaV1<infer TData extends BasicDataUnknown>
-    ? EventShape<WildcardToUnknown<TName>, TData>
+    ? EventShape<
+        WildcardToUnknown<TName>,
+        TReceived extends true ? ReceivedEventData<TData> : TData
+      >
     : EventShape<WildcardToUnknown<TName>, BasicDataAny>
   : never;
 
@@ -158,13 +175,13 @@ type HasInvokeTrigger<T extends readonly any[]> = T extends readonly [
  * @template TEventType - The EventType instance to convert
  * @returns ReceivedEvent type with extracted name and data
  */
-type EventTypeToEvent<TEventType> = TEventType extends EventType<
-  infer TName,
-  infer TSchema
->
+type EventTypeToEvent<
+  TEventType,
+  TReceived extends boolean,
+> = TEventType extends EventType<infer TName, infer TSchema>
   ? TSchema extends StandardSchemaV1<infer TData extends BasicDataUnknown>
-    ? ReceivedEvent<WildcardToUnknown<TName>, TData>
-    : ReceivedEvent<WildcardToUnknown<TName>, BasicDataAny>
+    ? ReceivedEvent<WildcardToUnknown<TName>, TData, TReceived>
+    : ReceivedEvent<WildcardToUnknown<TName>, BasicDataAny, TReceived>
   : never;
 
 /**
@@ -179,9 +196,10 @@ type EventTypeToEvent<TEventType> = TEventType extends EventType<
 type PlainEventToReceivedEvent<
   TName extends string,
   TSchema,
+  TReceived extends boolean,
 > = TSchema extends StandardSchemaV1<infer TData extends BasicDataUnknown>
-  ? ReceivedEvent<WildcardToUnknown<TName>, TData>
-  : ReceivedEvent<WildcardToUnknown<TName>, BasicDataAny>;
+  ? ReceivedEvent<WildcardToUnknown<TName>, TData, TReceived>
+  : ReceivedEvent<WildcardToUnknown<TName>, BasicDataAny, TReceived>;
 
 /**
  * Processes a single trigger and converts it to ReceivedEvent(s).
@@ -193,14 +211,15 @@ type PlainEventToReceivedEvent<
 type ProcessSingleTrigger<
   TTrigger,
   TSeenCron extends boolean,
+  TReceived extends boolean,
 > = TTrigger extends EventTypeWithAnySchema<InvokeEventName> // Is this an invoke trigger?
   ? [] // Skip invoke triggers (handled separately by ToReceivedEvent)
   : TTrigger extends EventTypeWithAnySchema<string> // Is this an event type trigger?
-    ? [EventTypeToEvent<TTrigger>]
+    ? [EventTypeToEvent<TTrigger, TReceived>]
     : TTrigger extends { cron: string } // Is this a cron trigger?
       ? TSeenCron extends true
         ? [] // Skip additional cron triggers (they're merged into one)
-        : [ReceivedEvent<CronEventName, CronEventData>]
+        : [ReceivedEvent<CronEventName, CronEventData, TReceived>]
       : // Is this an event trigger using an EventType?
         TTrigger extends {
             event: EventType<infer TName, infer TSchema>;
@@ -210,15 +229,19 @@ type ProcessSingleTrigger<
             TSchema extends StandardSchemaV1<
               infer TData extends BasicDataUnknown
             >
-              ? ReceivedEvent<WildcardToUnknown<TName>, TData>
-              : ReceivedEvent<WildcardToUnknown<TName>, BasicDataAny>,
+              ? ReceivedEvent<WildcardToUnknown<TName>, TData, TReceived>
+              : ReceivedEvent<
+                  WildcardToUnknown<TName>,
+                  BasicDataAny,
+                  TReceived
+                >,
           ]
         : // Is this an event trigger using a string name (i.e. not an EventType)?
           TTrigger extends {
               event: infer TName extends string;
               schema?: infer TSchema;
             }
-          ? [PlainEventToReceivedEvent<TName, TSchema>]
+          ? [PlainEventToReceivedEvent<TName, TSchema, TReceived>]
           : []; // Unknown trigger type, skip it
 
 /**
@@ -240,12 +263,14 @@ type ProcessSingleTrigger<
  */
 type TriggersToEventsWithCron<
   T extends readonly any[],
+  TReceived extends boolean,
   SeenCron extends boolean = false,
 > = T extends readonly [infer First, ...infer Rest]
   ? [
-      ...ProcessSingleTrigger<First, SeenCron>,
+      ...ProcessSingleTrigger<First, SeenCron, TReceived>,
       ...TriggersToEventsWithCron<
         Rest,
+        TReceived,
         First extends { cron: string } ? true : SeenCron
       >,
     ]
@@ -262,8 +287,10 @@ type TriggersToEventsWithCron<
  *
  * @template T - Array of trigger definitions to process
  */
-type FilterNonInvokeTriggers<T extends readonly any[]> =
-  TriggersToEventsWithCron<T>;
+type FilterNonInvokeTriggers<
+  T extends readonly any[],
+  TReceived extends boolean,
+> = TriggersToEventsWithCron<T, TReceived>;
 
 /**
  * Extracts and builds a union of schema output types from invoke triggers.
@@ -343,25 +370,26 @@ type NeverToEmpty<T> = [T] extends [never] ? {} : T;
  *
  * @template T - Array of trigger definitions to process
  */
-export type ToReceivedEvent<T extends readonly any[]> =
-  HasInvokeTrigger<T> extends true
-    ? [
-        ...FilterNonInvokeTriggers<T>,
-        ReceivedEvent<InvokeEventName, NeverToEmpty<ExtractInvokeSchemas<T>>>,
-      ]
-    : [
-        ...TriggersToEventsWithCron<T>,
-        ReceivedEvent<
-          InvokeEventName,
-          NeverToEmpty<ExtractAllSchemaOutputs<T>>
-        >,
-      ];
-
-/**
- * Converts a tuple of ReceivedEvent types to a union.
- * @internal
- */
-type ReceivedEventTupleToUnion<T extends readonly any[]> = T[number];
+export type ToReceivedEvent<
+  T extends readonly any[],
+  TReceived extends boolean = false,
+> = HasInvokeTrigger<T> extends true
+  ? [
+      ...FilterNonInvokeTriggers<T, TReceived>,
+      ReceivedEvent<
+        InvokeEventName,
+        NeverToEmpty<ExtractInvokeSchemas<T>>,
+        TReceived
+      >,
+    ]
+  : [
+      ...TriggersToEventsWithCron<T, TReceived>,
+      ReceivedEvent<
+        InvokeEventName,
+        NeverToEmpty<ExtractAllSchemaOutputs<T>>,
+        TReceived
+      >,
+    ];
 
 /**
  * Base context object for handlers using the new trigger-based event typing.
@@ -375,14 +403,15 @@ type ReceivedEventTupleToUnion<T extends readonly any[]> = T[number];
 export type BaseContextWithTriggers<
   TStepTools,
   TTriggers extends readonly any[],
+  TReceived extends boolean = true,
 > = {
   defer: DeferFn;
 
   /**
    * The event data present in the payload.
    */
-  event: ReceivedEventTupleToUnion<ToReceivedEvent<TTriggers>>;
-  events: AsTuple<ReceivedEventTupleToUnion<ToReceivedEvent<TTriggers>>>;
+  event: ToReceivedEvent<TTriggers, TReceived>[number];
+  events: AsTuple<ToReceivedEvent<TTriggers, TReceived>[number]>;
 
   /**
    * The run's effective sessions, aggregated from its triggering event(s).
@@ -442,7 +471,11 @@ export type ContextWithTriggers<
   TStepTools,
   TTriggers extends readonly any[],
   TOverrides extends BasicDataUnknown = Record<never, never>,
-> = Omit<BaseContextWithTriggers<TStepTools, TTriggers>, keyof TOverrides> &
+  TReceived extends boolean = true,
+> = Omit<
+  BaseContextWithTriggers<TStepTools, TTriggers, TReceived>,
+  keyof TOverrides
+> &
   TOverrides;
 
 /**
@@ -458,12 +491,13 @@ export type HandlerWithTriggers<
   TStepTools,
   TTriggers extends readonly any[],
   TOverrides extends BasicDataUnknown = Record<never, never>,
+  TReceived extends boolean = true,
 > = (
   /**
    * The context argument provides access to all data and tooling available to
    * the function.
    */
-  ctx: ContextWithTriggers<TStepTools, TTriggers, TOverrides>,
+  ctx: ContextWithTriggers<TStepTools, TTriggers, TOverrides, TReceived>,
 ) => unknown;
 
 /**

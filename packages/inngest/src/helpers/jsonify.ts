@@ -30,9 +30,7 @@ type JsonifyList<T extends UnknownArray> = T extends readonly []
   ? []
   : T extends readonly [infer F, ...infer R]
     ? [NeverToNull<Jsonify<F>>, ...JsonifyList<R>]
-    : IsUnknown<T[number]> extends true
-      ? []
-      : Array<T[number] extends NotJsonable ? null : Jsonify<T[number]>>;
+    : Array<T[number] extends NotJsonable ? null : Jsonify<T[number]>>;
 
 /**
 Diverges from `type-fest`: optional properties leak `undefined` into the key

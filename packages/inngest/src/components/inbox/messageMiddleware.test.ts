@@ -11,9 +11,13 @@ import { runFnWithStack, testClientId } from "../../test/helpers.ts";
 import { hashedStepId } from "../execution/inboxState.ts";
 import { Inngest } from "../Inngest.ts";
 import { Middleware } from "../middleware/index.ts";
+import { eventType, staticSchema } from "../triggers/triggers.ts";
 import { inboxMiddleware } from "./middleware.ts";
 
 const open = hashedStepId("inbox");
+const paid = eventType("msg", {
+  schema: staticSchema<{ n: number; paidAt: Date }>(),
+});
 
 // What a serialising middleware leaves in state in place of a Date.
 const encoded = { __date: "2026-01-01T00:00:00.000Z" };
@@ -62,7 +66,7 @@ const fn = (read: "next" | "drain") => {
   }).createFunction(
     { id: "decoded", triggers: [{ event: "decoded/run" }] },
     async ({ step }) => {
-      const inbox = step.subscribe("inbox", "msg");
+      const inbox = step.subscribe("inbox", paid);
 
       const messages =
         read === "next"
@@ -71,9 +75,11 @@ const fn = (read: "next" | "drain") => {
 
       return {
         dates: messages.map((m) => {
-          return (
-            (m as { data?: { paidAt?: unknown } })?.data?.paidAt instanceof Date
-          );
+          if (!m) {
+            return false;
+          }
+          expectTypeOf(m.data.paidAt).toEqualTypeOf<Date>();
+          return m.data.paidAt instanceof Date;
         }),
       };
     },
@@ -92,6 +98,30 @@ const returned = (result: unknown): unknown => {
 };
 
 describe("a message read from state", () => {
+  test("types inbox reads from the registered middleware", () => {
+    const client = new Inngest({
+      id: testClientId,
+      middleware: [inboxMiddleware()],
+    });
+
+    client.createFunction({ id: "wire", triggers: [] }, async ({ step }) => {
+      const message = await step.subscribe("inbox", paid).next();
+      if (message?.is(paid)) {
+        expectTypeOf(message.data.paidAt).toEqualTypeOf<string>();
+      }
+    });
+
+    client.createFunction(
+      { id: "decoded", triggers: [], middleware: [Decode] },
+      async ({ step }) => {
+        const message = await step.subscribe("inbox", paid).next();
+        if (message?.is(paid)) {
+          expectTypeOf(message.data.paidAt).toEqualTypeOf<Date>();
+        }
+      },
+    );
+  });
+
   test("next() hands back a message the middleware decoded", async () => {
     const result = await runFnWithStack(fn("next"), {
       [open]: { id: open, data: { pauses: [] } },

@@ -46,26 +46,35 @@ export type InboxSources = OneSource | readonly OneSource[];
  * object with only a name, has no schema, so its messages are the default
  * `InboxMessage`, whose `data` is `unknown` because nothing says what it is.
  */
-type TypedMessage<TEvent> = TEvent extends EventTypeWithAnySchema<string>
-  ? EventTypeToShape<TEvent> & EventIs
+type TypedMessage<
+  TEvent,
+  TReceived extends boolean,
+> = TEvent extends EventTypeWithAnySchema<string>
+  ? EventTypeToShape<TEvent, TReceived> & EventIs<TReceived>
   : InboxMessage;
 
 // An event type has an `event` field of its own (its name), so it is checked
 // before the `{ event, if }` form.
-type SourceMessage<TSource> = TSource extends EventTypeWithAnySchema<string>
-  ? TypedMessage<TSource>
+type SourceMessage<
+  TSource,
+  TReceived extends boolean,
+> = TSource extends EventTypeWithAnySchema<string>
+  ? TypedMessage<TSource, TReceived>
   : TSource extends { event: infer TEvent }
-    ? TypedMessage<TEvent>
-    : TypedMessage<TSource>;
+    ? TypedMessage<TEvent, TReceived>
+    : TypedMessage<TSource, TReceived>;
 
 /**
  * The messages the sources of an inbox produce: the union of the shapes of the
  * event types among them. A source written as a name contributes the untyped
  * message. Exported mainly so declaration files can name inbox types.
  */
-export type InboxMessageOf<TSources> = TSources extends readonly (infer TItem)[]
-  ? SourceMessage<TItem>
-  : SourceMessage<TSources>;
+export type InboxMessageOf<
+  TSources,
+  TReceived extends boolean = true,
+> = TSources extends readonly (infer TItem)[]
+  ? SourceMessage<TItem, TReceived>
+  : SourceMessage<TSources, TReceived>;
 
 /**
  * What the executor is told about a source.

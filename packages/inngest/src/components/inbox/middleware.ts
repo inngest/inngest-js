@@ -31,7 +31,7 @@ export const inboxTag = "\u2709\uFE0F";
 /**
  * What the middleware adds to `step`.
  */
-type InboxStepExtension = {
+export type InboxStepExtension<TReceived extends boolean = true> = {
   /**
    * EXPERIMENTAL: opens an inbox inside the run. Every event that matches
    * one of the sources and arrives afterwards becomes a message, saved once
@@ -58,7 +58,7 @@ type InboxStepExtension = {
      * What the inbox receives.
      */
     sources: S,
-  ) => Inbox<InboxMessageOf<S>>;
+  ) => Inbox<InboxMessageOf<S, TReceived>>;
 };
 
 /**
