@@ -1931,6 +1931,7 @@ export const functionConfigSchema = z.strictObject({
       idle_ttl: z.string().optional(),
     })
     .optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 /**

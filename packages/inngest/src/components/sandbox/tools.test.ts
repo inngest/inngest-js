@@ -8,6 +8,7 @@ import * as z4 from "zod/v4";
 
 import { testClientId } from "../../test/helpers.ts";
 import { Inngest } from "../Inngest.ts";
+import { referenceFunction } from "../InngestFunctionReference.ts";
 import { tool, toolDefinitions } from "./tools.ts";
 
 const input = z4.object({ id: z4.string().describe("Customer ID") });
@@ -75,6 +76,34 @@ describe("toolDefinitions", () => {
       type: "object",
       additionalProperties: {},
     });
+  });
+
+  test("a function gives its own description; one without, or a reference, gives none", () => {
+    const client = new Inngest({ id: testClientId });
+    const described = client.createFunction(
+      {
+        id: "described",
+        description: "Refunds an order. Use only after approval.",
+        triggers: [{ event: "app/described" }],
+      },
+      async () => {},
+    );
+    const bare = client.createFunction(
+      { id: "bare", triggers: [{ event: "app/bare" }] },
+      async () => {},
+    );
+
+    const [first, second, third] = toolDefinitions({
+      described,
+      bare,
+      reference: referenceFunction({ functionId: "described" }),
+    });
+
+    expect(first?.description).toBe(
+      "Refunds an order. Use only after approval.",
+    );
+    expect(second).not.toHaveProperty("description");
+    expect(third).not.toHaveProperty("description");
   });
 
   test("uses Standard JSON Schema when the library provides it", () => {

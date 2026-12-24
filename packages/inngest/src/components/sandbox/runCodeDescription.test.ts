@@ -5,7 +5,9 @@
  * and which languages it takes.
  */
 import { z } from "zod/v4";
+import { testClientId } from "../../test/helpers.ts";
 import { getAsyncLocalStorage, runWithAsyncCtx } from "../execution/als.ts";
+import { Inngest } from "../Inngest.ts";
 import { builtinTools } from "./codeTools.ts";
 import {
   bindSandbox,
@@ -77,6 +79,22 @@ describe("the runCode description", () => {
     expect(text).toContain(
       "- tools.lookup({ id: string, full?: boolean }): Looks up a customer.",
     );
+  });
+
+  test("lists an Inngest function with its own description", async () => {
+    const refund = new Inngest({ id: testClientId }).createFunction(
+      {
+        id: "refund",
+        description: "Refunds an order. Use only after approval.",
+        triggers: [
+          { event: "app/refund", schema: z.object({ id: z.string() }) },
+        ],
+      },
+      async () => {},
+    );
+    const text = await describeIn({ refund }, { runCode });
+
+    expect(text).toContain("- tools.refund({ id: string }): Refunds an order.");
   });
 
   test("the list survives binding the tool to a sandbox", async () => {

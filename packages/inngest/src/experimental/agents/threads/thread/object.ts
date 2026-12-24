@@ -232,6 +232,7 @@ export const createThreadObject = (
     client,
     {
       id: threadObjectId(options.agentId),
+      metadata: { type: "thread", agent: options.agentId },
       retries: 3,
       triggers: [
         ...options.triggers,

@@ -911,3 +911,51 @@ describe("anthropic briefing", () => {
     expect(marks).toHaveLength(4);
   });
 });
+
+describe("anthropic modelName", () => {
+  test("is the model option when params leave it alone", () => {
+    const fake = fakeClient();
+
+    expect(make(fake).modelName).toBe("claude-sonnet-5-5");
+  });
+
+  test("is the model sent when params carry another", async () => {
+    const fake = fakeClient();
+    const claude = make(fake, { params: { model: "claude-haiku-4-5" } });
+
+    await claude(request());
+
+    expect(sent(fake, 0).model).toBe("claude-haiku-4-5");
+    expect(claude.modelName).toBe("claude-haiku-4-5");
+  });
+
+  test("follows .with() in both directions", async () => {
+    const fake = fakeClient();
+    const claude = make(fake);
+
+    expect(claude.with({ model: "claude-opus-4-5" }).modelName).toBe(
+      "claude-opus-4-5",
+    );
+
+    const overridden = claude.with({ params: { model: "claude-haiku-4-5" } });
+
+    await overridden(request());
+
+    expect(sent(fake, 0).model).toBe("claude-haiku-4-5");
+    expect(overridden.modelName).toBe("claude-haiku-4-5");
+
+    // The params model still wins over a later model option.
+    expect(overridden.with({ model: "claude-opus-4-5" }).modelName).toBe(
+      "claude-haiku-4-5",
+    );
+  });
+
+  test("the response reports the model sent", async () => {
+    const fake = fakeClient();
+    const response = await make(fake, {
+      params: { model: "claude-haiku-4-5" },
+    })(request());
+
+    expect(response.model).toBe("claude-haiku-4-5");
+  });
+});
