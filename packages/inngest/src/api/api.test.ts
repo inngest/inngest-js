@@ -1,5 +1,7 @@
+import { fromPartial } from "@total-typescript/shoehorn";
 import { Inngest } from "../components/Inngest.ts";
 import { envKeys } from "../helpers/consts.ts";
+import type { OutgoingOp } from "../types.ts";
 import { version } from "../version.ts";
 import { InngestApi } from "./api.ts";
 
@@ -122,6 +124,49 @@ describe("InngestApi.cancelRun", () => {
     expect(!gone.ok && gone.error?.status).toBe(404);
     expect(!failed.ok && failed.error?.status).toBe(500);
     expect(!noAnswer.ok && noAnswer.error?.status).toBe(0);
+  });
+});
+
+describe("InngestApi checkpoint bodies", () => {
+  test.each([
+    "checkpointNewRun",
+    "checkpointSteps",
+    "checkpointStepsAsync",
+  ] as const)("%s sends values JSON can't represent", async (method) => {
+    const bodies: { steps: OutgoingOp[] }[] = [];
+    const fetchMock: typeof fetch = vi.fn(async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({
+        data: {
+          fn_id: "fn-id",
+          app_id: "app-id",
+          run_id: "run-id",
+          realtime_token: "realtime-token",
+        },
+      });
+    });
+    const api = new InngestApi({
+      baseUrl: () => "https://api.example.test",
+      signingKey: () => "signkey-test",
+      signingKeyFallback: () => undefined,
+      environment: () => null,
+      fetch: () => fetchMock,
+    });
+    const circular: Record<string, unknown> = { ok: true };
+    circular.self = circular;
+
+    await api[method](
+      fromPartial({
+        runId: "run-id",
+        steps: [{ data: { ok: true, count: 1n } }, { data: circular }],
+      }),
+    );
+
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.steps).toEqual([
+      { data: { ok: true } },
+      { data: { ok: true, self: expect.stringContaining("[Circular") } },
+    ]);
   });
 });
 

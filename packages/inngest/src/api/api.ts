@@ -4,7 +4,7 @@ import { type ExecutionVersion, headerKeys } from "../helpers/consts.ts";
 import { getErrorMessage } from "../helpers/errors.ts";
 import { type Marker, markerKey } from "../helpers/marker.ts";
 import { fetchWithAuthFallback } from "../helpers/net.ts";
-import { hashSigningKey } from "../helpers/strings.ts";
+import { hashSigningKey, stringify } from "../helpers/strings.ts";
 import {
   type APIStepPayload,
   err,
@@ -717,7 +717,7 @@ export class InngestApi {
     retries: number;
     steps?: OutgoingOp[];
   }): Promise<z.output<typeof checkpointNewRunResponseSchema>> {
-    const body = JSON.stringify({
+    const body = stringify({
       run_id: args.runId,
       event: args.event,
       steps: args.steps,
@@ -762,7 +762,7 @@ export class InngestApi {
     appId: string;
     steps: OutgoingOp[];
   }): Promise<void> {
-    const body = JSON.stringify({
+    const body = stringify({
       fn_id: args.fnId,
       app_id: args.appId,
       run_id: args.runId,
@@ -807,7 +807,7 @@ export class InngestApi {
     requestStartedAt: number | undefined;
     steps: OutgoingOp[];
   }): Promise<void> {
-    const body = JSON.stringify({
+    const body = stringify({
       run_id: args.runId,
       fn_id: args.fnId,
       qi_id: args.queueItemId,

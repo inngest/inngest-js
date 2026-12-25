@@ -885,6 +885,80 @@ describe("Execution engine checkpoint retry behavior", () => {
     });
   });
 
+  describe("StepMode.Sync with values JSON can't represent", () => {
+    const circular: Record<string, unknown> = { ok: true };
+    circular.self = circular;
+
+    const objects = [
+      {
+        name: "an object with a BigInt",
+        value: { ok: true, count: 1n },
+        json: { ok: true },
+      },
+      {
+        name: "a circular object",
+        value: circular,
+        json: { ok: true, self: "[Circular ~]" },
+      },
+    ];
+
+    const makeCheckpointNewRun = () => {
+      return vi.fn<InngestApi["checkpointNewRun"]>().mockResolvedValue({
+        data: {
+          app_id: "app-123",
+          fn_id: "fn-456",
+          run_id: "run-789",
+          realtime_token: "token-789",
+        },
+      });
+    };
+
+    test.each(objects)(
+      "checkpoints $name that the endpoint returned",
+      async ({ value, json }) => {
+        const checkpointNewRun = makeCheckpointNewRun();
+        const { result } = await runExecution({
+          mockApi: { checkpointNewRun },
+          handler: async () => value,
+          stepMode: StepMode.Sync,
+          extraPartialOptions: {
+            createResponse: async (res: Response) => ({
+              body: await res.text(),
+            }),
+          },
+        });
+
+        expect(result.type).toBe("function-resolved");
+        expect(checkpointNewRun.mock.lastCall?.[0].steps).toEqual([
+          expect.objectContaining({
+            op: StepOpCode.RunComplete,
+            data: { body: JSON.stringify(json) },
+          }),
+        ]);
+      },
+    );
+
+    test.each([{ name: "a BigInt", value: 1n, json: null }, ...objects])(
+      "checkpoints what the endpoint sees when a step returns $name",
+      async ({ value, json }) => {
+        const checkpointNewRun = makeCheckpointNewRun();
+        const seen: unknown[] = [];
+        await runExecution({
+          mockApi: { checkpointNewRun, checkpointSteps: vi.fn() },
+          handler: async ({ step }) => {
+            seen.push(await step.run("a", () => value));
+          },
+          stepMode: StepMode.Sync,
+        });
+
+        expect(seen).toEqual([json]);
+        expect(checkpointNewRun.mock.lastCall?.[0].steps).toEqual([
+          expect.objectContaining({ op: StepOpCode.StepRun, data: json }),
+        ]);
+      },
+    );
+  });
+
   describe("StepMode.Sync (SSE streaming)", () => {
     const makeSseApi = (
       overrides?: Partial<InngestApi>,

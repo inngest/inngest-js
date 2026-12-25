@@ -75,10 +75,14 @@ export const waterfall = <TFns extends ((arg?: any) => any)[]>(
 
 /**
  * Given a value `v`, return `v` if it's not undefined, otherwise return `null`.
+ *
+ * A `BigInt` counts as undefined, because `stringify()` removes it, unless the
+ * user has given it a `toJSON()`.
  */
 export const undefinedToNull = (v: unknown) => {
   const isUndefined = typeof v === "undefined";
-  return isUndefined ? null : v;
+  const isRemoved = typeof v === "bigint" && !("toJSON" in BigInt.prototype);
+  return isUndefined || isRemoved ? null : v;
 };
 
 export const createVersionSchema = (internalLogger: Logger) =>

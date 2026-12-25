@@ -177,14 +177,14 @@ function extractSseResponse(response: Response, body: string): SseResponse {
 
 function defaultSseResponse(data: unknown): SseResponse {
   return {
-    body: JSON.stringify(data),
+    body: stringify(data),
     statusCode: 200,
     headers: { "content-type": "application/json" },
   };
 }
 
 function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
+  return new Response(stringify(data), {
     status,
     headers: { "Content-Type": "application/json" },
   });
@@ -1315,10 +1315,10 @@ class InngestExecutionEngine
         // emit a false positive NESTING_STEPS warning.
         delete this.state.executingStep;
 
-        // Checkpoint with transformed data from middleware
+        // Checkpoint the same JSON that the step resumes with
         const stepForCheckpoint = {
           ...stepToResume,
-          data: transformed.step.data,
+          data: stepToResume.data,
         };
 
         return void (await this.checkpoint([stepForCheckpoint]));
