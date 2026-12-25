@@ -108,7 +108,7 @@ src/
 │   ├── InngestFunction.ts # Function wrapper with execution logic
 │   ├── InngestStepTools.ts # Step utilities (step.run, step.sleep, etc.)
 │   ├── InngestCommHandler.ts # HTTP request handler
-│   ├── InngestMiddleware.ts # Middleware system
+│   ├── middleware/      # Middleware system
 │   ├── EventSchemas.ts  # Event type system
 │   ├── execution/       # Execution engines
 │   │   ├── v0.ts       # Legacy execution (pre-steps)
@@ -204,16 +204,22 @@ step.ai.wrap(model)        // AI model integration
 - Response formatting and streaming
 - Error handling and reporting
 
-#### 5. Middleware System (`src/components/InngestMiddleware.ts`)
+#### 5. Middleware System (`src/components/middleware/middleware.ts`)
 **Purpose**: Extensible pipeline for cross-cutting concerns.
 
 **Middleware Hooks:**
 ```typescript
-onSendEvent()        // Before/after sending events
-onFunctionRun()      // Before/after function execution  
-onStepRun()         // Before/after individual steps
-transformInput()     // Modify function inputs
-transformOutput()    // Modify function outputs
+transformFunctionInput()  // Modify function inputs
+transformSendEvent()      // Modify events before sending
+transformStepInput()      // Modify step options and inputs
+wrapRequest()             // Wrap the whole request
+wrapFunctionHandler()     // Wrap function execution
+wrapSendEvent()           // Wrap sending events
+wrapStep()                // Wrap every step, including memoized ones
+wrapStepHandler()         // Wrap each step.run / step.sendEvent attempt
+onRunStart() / onRunComplete() / onRunError()
+onStepStart() / onStepComplete() / onStepError()
+onMemoizationEnd()
 ```
 
 ### Framework Adapter System
