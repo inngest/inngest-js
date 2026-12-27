@@ -14,6 +14,7 @@ import { NonRetriableError } from "../NonRetriableError.ts";
 import { _internals } from "./engine.ts";
 import type { ExecutionResults } from "./InngestExecution.ts";
 import { metadataSpanProcessor } from "./otel/metadataProcessor.ts";
+import { iterSse, parseSseEvent, type SseEvent } from "./streaming.ts";
 
 describe("Execution engine checkpoint retry behavior", () => {
   const mockEvent = { name: "test/event", data: { foo: "bar" } };
@@ -1029,6 +1030,52 @@ describe("Execution engine checkpoint retry behavior", () => {
         name: "NonRetriableError",
         message: "permanent",
       });
+    });
+
+    test.each([
+      { name: "a BigInt", value: 1n },
+      { name: "undefined", value: undefined },
+    ])("sends null when the endpoint returns $name", async ({ value }) => {
+      const checkpointNewRun = vi
+        .fn<InngestApi["checkpointNewRun"]>()
+        .mockResolvedValue({
+          data: {
+            app_id: "app-123",
+            fn_id: "fn-456",
+            run_id: "run-789",
+            realtime_token: "token-789",
+          },
+        });
+      const { result } = await runExecution({
+        mockApi: makeSseApi({ checkpointNewRun }),
+        handler: async () => value,
+        stepMode: StepMode.Sync,
+        extraPartialOptions: {
+          acceptsSse: true,
+          data: fromPartial({ runId: "run-789", event: mockEvent }),
+          createResponse: async (res: Response) => ({
+            body: await res.text(),
+          }),
+        },
+      });
+
+      const response = (result as ExecutionResults["function-resolved"])
+        .data as Response;
+      const events: (SseEvent | undefined)[] = [];
+      for await (const raw of iterSse(response.body!)) {
+        events.push(parseSseEvent(raw));
+      }
+
+      expect(events.at(-1)).toMatchObject({
+        type: "inngest.response",
+        response: { body: "null", statusCode: 200 },
+      });
+      expect(checkpointNewRun.mock.lastCall?.[0].steps).toEqual([
+        expect.objectContaining({
+          op: StepOpCode.RunComplete,
+          data: { body: "null" },
+        }),
+      ]);
     });
 
     test("keeps AI metadata scope open after sync SSE early response until core loop completes", async () => {

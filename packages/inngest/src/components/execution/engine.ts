@@ -177,14 +177,14 @@ function extractSseResponse(response: Response, body: string): SseResponse {
 
 function defaultSseResponse(data: unknown): SseResponse {
   return {
-    body: stringify(data),
+    body: stringify(undefinedToNull(data)),
     statusCode: 200,
     headers: { "content-type": "application/json" },
   };
 }
 
 function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(stringify(data), {
+  return new Response(stringify(undefinedToNull(data)), {
     status,
     headers: { "Content-Type": "application/json" },
   });
