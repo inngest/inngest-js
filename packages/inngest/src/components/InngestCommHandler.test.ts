@@ -14,6 +14,7 @@ import {
   OTelSetupPath,
 } from "../proto/src/components/sdkFeatureObservations/protobuf/feature_observations.ts";
 import { createClient } from "../test/helpers.ts";
+import { StepOpCode } from "../types.ts";
 import { internalLoggerSymbol } from "./Inngest.ts";
 import { InngestCommHandler, RequestSignature } from "./InngestCommHandler.ts";
 import { sdkFeatureObservations } from "./sdkFeatureObservations.ts";
@@ -621,6 +622,40 @@ describe("response version header", () => {
     });
     expect(seenIds).toEqual({ requestId: "", jobId: "" });
     expect(childLogger.info).toHaveBeenCalledWith("hello");
+  });
+});
+
+describe("return values JSON can't represent", () => {
+  const circular: Record<string, unknown> = { ok: true };
+  circular.self = circular;
+
+  test.each([
+    { name: "a BigInt", value: 1n, data: null },
+    {
+      name: "an object with a BigInt",
+      value: { ok: true, count: 1n },
+      data: { ok: true },
+    },
+    {
+      name: "a circular object",
+      value: circular,
+      data: { ok: true, self: expect.stringContaining("[Circular") },
+    },
+  ])("$name doesn't fail a finished run", async ({ value, data }) => {
+    const inngest = createClient({ id: "test", isDev: true });
+    const fn = inngest.createFunction(
+      { id: "test", triggers: [{ event: "demo/event.sent" }] },
+      () => value,
+    );
+
+    const result = await runHandler(
+      serve({ client: inngest, functions: [fn] }),
+    );
+
+    expect(result.status).toBe(206);
+    expect(JSON.parse(result.body)).toEqual([
+      expect.objectContaining({ op: StepOpCode.RunComplete, data }),
+    ]);
   });
 });
 

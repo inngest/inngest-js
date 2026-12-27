@@ -1,7 +1,7 @@
 import { ConsoleLogger } from "../middleware/logger.ts";
 import type { EventPayload } from "../types.ts";
 import { ExecutionVersion } from "./consts.ts";
-import { type FnData, parseFnData } from "./functions.ts";
+import { type FnData, parseFnData, undefinedToNull } from "./functions.ts";
 
 const testLogger = new ConsoleLogger();
 
@@ -86,5 +86,21 @@ describe("#parseFnData", () => {
         ).toThrow();
       }
     });
+  });
+});
+
+describe("undefinedToNull", () => {
+  afterEach(() => {
+    Reflect.deleteProperty(BigInt.prototype, "toJSON");
+  });
+
+  test.each([undefined, 1n])("returns null for %s", (value) => {
+    expect(undefinedToNull(value)).toBeNull();
+  });
+
+  test("keeps a BigInt when the user has given it a toJSON()", () => {
+    Object.assign(BigInt.prototype, { toJSON: () => "1" });
+
+    expect(undefinedToNull(1n)).toBe(1n);
   });
 });
