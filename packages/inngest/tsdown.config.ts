@@ -50,7 +50,13 @@ export default defineConfig({
   minify: false, // let bundlers handle minification if they want it
   report: true,
   unbundle: true, // let bundlers handle bundling
-  copy: ["package.json", "LICENSE.md", "README.md", "CHANGELOG.md"],
+  copy: [
+    "package.json",
+    "LICENSE.md",
+    "README.md",
+    "CHANGELOG.md",
+    "readme-banner.jpg",
+  ],
   skipNodeModulesBundle: true,
   outputOptions: {
     banner: (chunk) => {
