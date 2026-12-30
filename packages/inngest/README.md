@@ -22,6 +22,14 @@ This package is the official TypeScript SDK (`inngest` v4). Define functions in 
 - [TypeScript quick start](https://www.inngest.com/docs/durable-execution/quick-start/typescript-quick-start)
 - [TypeScript SDK reference](https://www.inngest.com/docs/reference/typescript/intro)
 
+## Dev Server and Cloud
+
+Your Inngest functions need an orchestrator. The SDK runs the function code in your app, and the orchestrator receives events, schedules each run, stores step state, retries failed work, resumes waits, and records traces.
+
+Use the [Dev Server](https://www.inngest.com/docs/local-development) for local development. SDK v4 sends events to Inngest Cloud unless you set `INNGEST_DEV=1`.
+
+In production, connect the same app to [Inngest Cloud](https://app.inngest.com/sign-up) or a [self-hosted Inngest server](https://www.inngest.com/docs/self-hosting). Cloud keeps the orchestrator running after deploys, stores run state outside your app, and invokes your functions on your own infrastructure. Your app still runs the function code. Inngest Cloud is [free to start](https://www.inngest.com/pricing), and no credit card is required.
+
 ## Features
 
 - **Durable steps:** Put retriable work in `step.run()`. Inngest saves each result, retries only the failed step, and resumes after a crash or deploy.
@@ -148,6 +156,8 @@ Open **Runs**, select the new run, and inspect `handle-task` and the function ou
 If Next.js is not on port 3000, change the `-u` URL to match. More local setup options are in [Local development](https://www.inngest.com/docs/local-development).
 
 ## Deployment
+
+In production, use Inngest Cloud or a self-hosted Inngest server as the orchestrator. Inngest Cloud is free to start. For Cloud, set `INNGEST_SIGNING_KEY`. Set `INNGEST_EVENT_KEY` when the app sends events. Sync a `serve()` app after function definitions change.
 
 Inngest functions can run on existing supported infrastructure, including serverless platforms, containers, and long-running servers. Your app hosts the function code. Inngest invokes that code, stores step state, and records traces.
 
