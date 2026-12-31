@@ -102,10 +102,14 @@ export async function fetchWithStream(
         break;
       }
       case "inngest.response": {
-        resp = new Response(sseEvent.response.body, {
-          status: sseEvent.response.statusCode,
-          headers: sseEvent.response.headers,
-        });
+        const { body, statusCode, headers } = sseEvent.response;
+        resp = new Response(
+          [204, 205, 304].includes(statusCode) ? null : body,
+          {
+            status: statusCode,
+            headers,
+          },
+        );
 
         break outer;
       }
