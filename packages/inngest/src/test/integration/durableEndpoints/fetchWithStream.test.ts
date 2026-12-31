@@ -63,6 +63,34 @@ test("sync mode with stream", async () => {
   await state.waitForRunComplete();
 });
 
+test("sync mode with stream and a bodyless response", async () => {
+  const state = createState({});
+  const { port, waitForRunId } = await setupEndpoint(testFileName, async () => {
+    await step.run("a", async () => {
+      stream.push("chunk");
+    });
+    return new Response(null, {
+      status: 204,
+      headers: { "X-My-Header": "my-value" },
+    });
+  });
+
+  const chunks: unknown[] = [];
+  const resp = await fetchWithStream(
+    urlWithTestName(`http://localhost:${port}`),
+    {
+      onData: ({ data }) => chunks.push(data),
+    },
+  );
+  expect(chunks).toEqual(["chunk"]);
+  expect(resp.status).toBe(204);
+  expect(resp.headers.get("X-My-Header")).toBe("my-value");
+  expect(resp.body).toBeNull();
+
+  state.runId = await waitForRunId();
+  await state.waitForRunComplete();
+});
+
 test("async mode without stream", async () => {
   const state = createState({});
   const { port, waitForRunId } = await setupEndpoint(testFileName, async () => {
