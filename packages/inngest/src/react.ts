@@ -330,11 +330,6 @@ export const useRealtime = <
   const [result, setResult] = useState<unknown>(undefined);
   const [isVisible, setIsVisible] = useState(() => isDocumentVisible());
 
-  const subscriptionRef = useRef<Realtime.Subscribe.StreamSubscription | null>(
-    null,
-  );
-  const readerRef =
-    useRef<ReadableStreamDefaultReader<Realtime.Message> | null>(null);
   const messageBufferRef = useRef<Realtime.Message[]>([]);
   const bufferIntervalRef = useRef(bufferInterval);
   const messageLimitRef = useRef(historyLimit);
@@ -450,30 +445,20 @@ export const useRealtime = <
     setPauseReason(null);
 
     let cancelled = false;
+    let subscription: Realtime.Subscribe.StreamSubscription | null = null;
+    let reader: ReadableStreamDefaultReader<Realtime.Message> | null = null;
 
-    const cleanupConnection = async (reason = "useRealtime cleanup") => {
-      flushBufferedMessages();
+    const cleanupConnection = (reason = "useRealtime cleanup") => {
+      const currentReader = reader;
+      const currentSubscription = subscription;
+      reader = null;
+      subscription = null;
 
-      const reader = readerRef.current;
-      const sub = subscriptionRef.current;
-
-      readerRef.current = null;
-      subscriptionRef.current = null;
-
-      try {
-        await reader?.cancel();
-      } catch {
-        // no-op
+      if (currentReader) {
+        void currentReader.cancel().catch(() => {});
       }
-
       try {
-        reader?.releaseLock();
-      } catch {
-        // no-op
-      }
-
-      try {
-        sub?.unsubscribe(reason);
+        currentSubscription?.unsubscribe(reason);
       } catch {
         // no-op
       }
@@ -584,6 +569,7 @@ export const useRealtime = <
       let reconnectAttempt = 0;
 
       while (!cancelled) {
+        let cleanupReason = "reconnect cycle cleanup";
         try {
           setError(null);
           setConnectionStatus("connecting");
@@ -605,7 +591,7 @@ export const useRealtime = <
           }
 
           reconnectAttempt = 0;
-          subscriptionRef.current = stream;
+          subscription = stream;
           setConnectionStatus("open");
 
           if (runStatusRef.current === "unknown") {
@@ -613,12 +599,12 @@ export const useRealtime = <
             setRunStatus("running");
           }
 
-          const reader = stream.getReader();
-          readerRef.current = reader;
+          const streamReader = stream.getReader();
+          reader = streamReader;
 
           try {
             while (!cancelled) {
-              const { done, value } = await reader.read();
+              const { done, value } = await streamReader.read();
               if (done || cancelled) {
                 break;
               }
@@ -629,18 +615,18 @@ export const useRealtime = <
                 autoCloseOnTerminal &&
                 terminalRunStatuses.has(runStatusRef.current)
               ) {
-                stream.unsubscribe("Run reached terminal status");
+                cleanupReason = "Run reached terminal status";
                 break;
               }
             }
           } finally {
             try {
-              reader.releaseLock();
+              streamReader.releaseLock();
             } catch {
               // no-op
             }
-            if (readerRef.current === reader) {
-              readerRef.current = null;
+            if (reader === streamReader) {
+              reader = null;
             }
           }
 
@@ -672,7 +658,10 @@ export const useRealtime = <
             break;
           }
         } finally {
-          await cleanupConnection("reconnect cycle cleanup");
+          if (!cancelled) {
+            flushBufferedMessages();
+          }
+          cleanupConnection(cleanupReason);
         }
 
         if (cancelled || !reconnect) {
@@ -697,7 +686,8 @@ export const useRealtime = <
 
     return () => {
       cancelled = true;
-      void cleanupConnection("useRealtime unmount");
+      flushBufferedMessages();
+      cleanupConnection("useRealtime unmount");
       setConnectionStatus((prev) => (prev === "open" ? "closed" : prev));
     };
   }, [
