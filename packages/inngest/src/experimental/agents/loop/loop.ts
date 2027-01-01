@@ -1532,6 +1532,7 @@ const runLoop = async <TTools extends SandboxTools>(
         let answer: AgentModelResponse;
         let made: AgentCompaction | undefined;
         let summaryUsage: AgentUsage | undefined;
+        let summaryCost: number | undefined;
         let sent = messages;
 
         // A 4xx no retry can fix (a rejected request, a bad key) ends the run
@@ -1551,6 +1552,7 @@ const runLoop = async <TTools extends SandboxTools>(
                   maxTurns,
                 });
 
+                summaryCost = storedCost(summary.usd);
                 return { text: summary.text ?? "", usage: summary.usage };
               },
             });
@@ -1600,7 +1602,10 @@ const runLoop = async <TTools extends SandboxTools>(
           answer = { ...answer, usage: addUsage(answer.usage, summaryUsage) };
         }
 
-        const priced: AgentModelResponse = answer;
+        const priced: AgentModelResponse =
+          summaryCost === undefined
+            ? answer
+            : { ...answer, usd: (storedCost(answer.usd) ?? 0) + summaryCost };
 
         const recorded = await wiring?.recordTurn?.({
           turn,
