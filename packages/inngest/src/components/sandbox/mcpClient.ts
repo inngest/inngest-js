@@ -144,6 +144,7 @@ export interface McpRequestOptions {
 interface Session {
   id?: string;
   version: string;
+  lastId: number;
 }
 
 interface JsonRpcMessage {
@@ -305,7 +306,6 @@ const withTimeout = (options: McpRequestOptions) => {
 
 export class McpClient {
   readonly #options: McpClientOptions;
-  #lastId = 0;
 
   constructor(options: McpClientOptions) {
     this.#options = options;
@@ -356,12 +356,6 @@ export class McpClient {
       },
       options,
     )) as McpCallResult;
-  }
-
-  #newId(): number {
-    this.#lastId += 1;
-
-    return this.#lastId;
   }
 
   async #call(
@@ -435,8 +429,9 @@ export class McpClient {
     );
 
     for (let attempt = 0; ; attempt += 1) {
-      const session = await this.#session(key, auth, timeout);
-      const id = this.#newId();
+      const held = this.#session(key, auth, timeout);
+      const session = await held;
+      const id = ++session.lastId;
       const response = await this.#post(
         { jsonrpc: "2.0", id, method, params },
         auth,
@@ -446,7 +441,9 @@ export class McpClient {
 
       // The server dropped the session. Nothing ran, so start a new one.
       if (response.status === 404 && session.id && attempt === 0) {
-        sessions.delete(key);
+        if (sessions.get(key) === held) {
+          sessions.delete(key);
+        }
         await response.body?.cancel().catch(() => {});
 
         continue;
@@ -479,7 +476,7 @@ export class McpClient {
       return held;
     }
 
-    const initId = this.#newId();
+    const initId = 1;
     const created = (async () => {
       const response = await this.#post(
         {
@@ -509,6 +506,7 @@ export class McpClient {
 
       const session: Session = {
         id: response.headers.get("mcp-session-id") ?? undefined,
+        lastId: initId,
         version:
           (initialized.result as { protocolVersion?: string } | undefined)
             ?.protocolVersion ?? mcpProtocolVersion,
