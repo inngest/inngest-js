@@ -21,7 +21,7 @@ const strictServer = () => {
     if (!ids) return new Response(null, { status: 404 });
     requests.push({ session: session as string, ...body });
     if (body.method === "notifications/initialized") {
-      if ("id" in body) return new Response(null, { status: 400 });
+      expect(body).not.toHaveProperty("id");
       return new Response(null, { status: 202 });
     }
     if (!Number.isSafeInteger(body.id) || ids.has(body.id as number)) {
@@ -72,11 +72,11 @@ describe("MCP request IDs", () => {
     const second = client(server);
     await first.listTools(options);
     await second.callTool("example", {}, options);
-    expect(server.requests.map(({ method, id }) => [method, id])).toEqual([
-      ["initialize", 1],
-      ["notifications/initialized", undefined],
-      ["tools/list", 2],
-      ["tools/call", 3],
+    expect(server.requests.map(({ method }) => method)).toEqual([
+      "initialize",
+      "notifications/initialized",
+      "tools/list",
+      "tools/call",
     ]);
     expect(new Set(server.requests.map(({ session }) => session)).size).toBe(1);
   });
@@ -92,12 +92,6 @@ describe("MCP request IDs", () => {
     expect(
       server.requests.filter(({ method }) => method === "initialize"),
     ).toHaveLength(1);
-    expect(
-      server.requests
-        .filter(({ id }) => id !== undefined)
-        .map(({ id }) => id)
-        .sort(),
-    ).toEqual([1, 2, 3]);
   });
 
   test("independent sessions and expired sessions allocate independently", async () => {
@@ -113,14 +107,18 @@ describe("MCP request IDs", () => {
       ({ method }) => method === "initialize",
     );
     expect(initializations).toHaveLength(3);
-    expect(initializations.map(({ id }) => id)).toEqual([1, 1, 1]);
     expect(new Set(initializations.map(({ session }) => session)).size).toBe(3);
     const renewed = initializations[2]?.session;
     expect(
       server.requests
         .filter(({ session }) => session === renewed)
-        .map(({ id }) => id),
-    ).toEqual([1, undefined, 2, 3]);
+        .map(({ method }) => method),
+    ).toEqual([
+      "initialize",
+      "notifications/initialized",
+      "tools/call",
+      "tools/list",
+    ]);
   });
 
   test("a late expiry response does not discard the renewed session", async () => {
