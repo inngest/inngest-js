@@ -151,15 +151,27 @@ const byteLength = (text: string): number => {
  * Keeps the start and end of `text` and says how much is missing.
  */
 const clip = (text: string): string => {
-  const total = byteLength(text);
+  const bytes = encoder.encode(text);
+  const total = bytes.length;
 
   if (total <= maxMcpResultBytes) {
     return text;
   }
 
   const keep = Math.floor(maxMcpResultBytes / 4);
+  let headEnd = keep;
+  let tailStart = total - keep;
 
-  return `${text.slice(0, keep)}\n[truncated ${total - 2 * keep} bytes]\n${text.slice(-keep)}`;
+  // Exclude partial UTF-8 sequences at either boundary.
+  while (((bytes[headEnd] ?? 0) & 0xc0) === 0x80) headEnd--;
+  while (((bytes[tailStart] ?? 0) & 0xc0) === 0x80) tailStart++;
+
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  // Use the decoded lengths to slice the original, preserving lone surrogates.
+  const head = text.slice(0, decoder.decode(bytes.subarray(0, headEnd)).length);
+  const tail = text.slice(-decoder.decode(bytes.subarray(tailStart)).length);
+
+  return `${head}\n[truncated ${tailStart - headEnd} bytes]\n${tail}`;
 };
 
 // Blocks a server sent that are not objects are ignored.
