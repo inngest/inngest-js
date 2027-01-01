@@ -448,7 +448,7 @@ export const useRealtime = <
     let subscription: Realtime.Subscribe.StreamSubscription | null = null;
     let reader: ReadableStreamDefaultReader<Realtime.Message> | null = null;
 
-    const cleanupConnection = (reason = "useRealtime cleanup") => {
+    const cleanupConnection = (reason: string) => {
       const currentReader = reader;
       const currentSubscription = subscription;
       reader = null;
