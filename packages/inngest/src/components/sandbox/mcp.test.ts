@@ -230,28 +230,48 @@ describe("tool.mcp", () => {
     expect(await call(tools.hex_get_thread, {})).toBe("running");
   });
 
-  test("a long result keeps its start and end", async () => {
-    const { hex } = connect(
-      {},
-      fakeMcpFetch({
-        tools: {
-          big: {
-            run: () => {
-              return `start${"x".repeat(400_000)}end`;
+  test.each(["plain", "structured", "error", "ascii", "unicode edges"])(
+    "clips a long %s result by UTF-8 bytes",
+    async (kind) => {
+      const text =
+        kind === "ascii" ? "x".repeat(400_000) : "界😀".repeat(100_000);
+      const input =
+        kind === "unicode edges" ? `\uFEFF\uD800${text}\uFEFF\uDFFF` : text;
+      const original =
+        kind === "structured" ? JSON.stringify({ text: input }) : input;
+      const { hex } = connect(
+        {},
+        fakeMcpFetch({
+          tools: {
+            big: {
+              run: () => {
+                if (kind === "error") throw new Error(input);
+                return kind === "structured" ? { text: input } : input;
+              },
             },
           },
-        },
-        token,
-      }),
-    );
-    const tools = await build(hex);
-    const output = (await call(tools.hex_big, {})) as string;
-
-    expect(output.startsWith("start")).toBe(true);
-    expect(output.endsWith("end")).toBe(true);
-    expect(output).toContain("[truncated ");
-    expect(output.length).toBeLessThan(300_000);
-  });
+          token,
+        }),
+      );
+      const tools = await build(hex);
+      const result = await call(tools.hex_big, {});
+      const output = (
+        kind === "error" ? (result as { "~error": string })["~error"] : result
+      ) as string;
+      const parts = /^(.*)\n\[truncated (\d+) bytes\]\n(.*)$/s.exec(output);
+      const bytes = (value: string) => new TextEncoder().encode(value).length;
+      expect(parts).not.toBeNull();
+      const [, head = "", omitted, tail = ""] = parts as RegExpExecArray;
+      expect(bytes(output)).toBeLessThanOrEqual(256 * 1024);
+      expect(original.startsWith(head)).toBe(true);
+      expect(original.endsWith(tail)).toBe(true);
+      expect(bytes(head)).toBeLessThanOrEqual(65536);
+      expect(bytes(tail)).toBeLessThanOrEqual(65536);
+      expect(bytes(head)).toBeGreaterThan(65532);
+      expect(bytes(tail)).toBeGreaterThan(65532);
+      expect(Number(omitted)).toBe(bytes(original) - bytes(head) - bytes(tail));
+    },
+  );
 
   test("a dropped connection after sending is an unknown outcome, not a retry", async () => {
     const { hex, server } = connect();
