@@ -25,6 +25,16 @@ const makeDataMessage = (topic: string, data: unknown): DataMessage => {
   };
 };
 
+const createGate = () => {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
+
 const createControlledSubscription = () => {
   const stream = new TransformStream<Realtime.Message, Realtime.Message>();
   const writer = stream.writable.getWriter();
@@ -162,6 +172,151 @@ describe("useRealtime runtime behavior", () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
   });
+
+  test.each([
+    "token success",
+    "token failure",
+    "subscribe success",
+    "subscribe failure",
+  ])(
+    "keeps the replacement stream and buffer when an obsolete %s settles",
+    async (scenario) => {
+      const gate = createGate();
+      const old = createControlledSubscription();
+      const current = createControlledSubscription();
+      const tokenGate = scenario.startsWith("token");
+      if (tokenGate) {
+        mockedSubscribe.mockResolvedValue(current.subscription);
+      } else {
+        mockedSubscribe
+          .mockImplementationOnce(async () => {
+            await gate.promise;
+            return old.subscription;
+          })
+          .mockResolvedValueOnce(current.subscription);
+      }
+      const options = {
+        channel: "first",
+        topics: ["status"],
+        token: async () => {
+          if (tokenGate) await gate.promise;
+          return "key";
+        },
+        bufferInterval: 60_000,
+        reconnect: false,
+      } satisfies UseRealtimeOptions;
+      const hook = await renderUseRealtime(options);
+      if (!tokenGate) {
+        await vi.waitFor(() =>
+          expect(mockedSubscribe).toHaveBeenCalledTimes(1),
+        );
+      }
+      await hook.update({
+        ...options,
+        channel: "second",
+        token: async () => "key",
+      });
+      await vi.waitFor(() =>
+        expect(hook.getLatest()?.connectionStatus).toBe("open"),
+      );
+      const message = makeDataMessage("status", { message: "new" });
+      await act(async () => {
+        await current.push(message);
+      });
+      await vi.waitFor(() =>
+        expect(hook.getLatest()?.messages.byTopic.status).toEqual(message),
+      );
+      expect(hook.getLatest()?.messages.all).toHaveLength(0);
+      await act(async () => {
+        if (scenario.endsWith("failure")) gate.reject(new Error("obsolete"));
+        else gate.resolve();
+        await gate.promise.catch(() => {});
+      });
+      expect(current.unsubscribe).not.toHaveBeenCalled();
+      expect(hook.getLatest()?.connectionStatus).toBe("open");
+      expect(hook.getLatest()?.error).toBeNull();
+      expect(hook.getLatest()?.messages.all).toHaveLength(0);
+      if (scenario === "subscribe success")
+        expect(old.unsubscribe).toHaveBeenCalledTimes(1);
+      const next = makeDataMessage("status", { message: "still open" });
+      await act(async () => {
+        await current.push(next);
+      });
+      await vi.waitFor(() =>
+        expect(hook.getLatest()?.messages.byTopic.status).toEqual(next),
+      );
+      await hook.unmount();
+      expect(current.unsubscribe).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test("releases the previous reader once when disabled and keeps the re-enabled stream alive", async () => {
+    const first = createControlledSubscription();
+    const second = createControlledSubscription();
+    const firstReader = first.subscription.getReader();
+    const cancel = vi.spyOn(firstReader, "cancel");
+    const release = vi.spyOn(firstReader, "releaseLock");
+    vi.spyOn(first.subscription, "getReader").mockReturnValue(firstReader);
+    mockedSubscribe
+      .mockResolvedValueOnce(first.subscription)
+      .mockResolvedValueOnce(second.subscription);
+    const options = {
+      channel: "first",
+      topics: ["status"],
+      token: async () => "key",
+      reconnect: false,
+    } satisfies UseRealtimeOptions;
+    const hook = await renderUseRealtime(options);
+    await vi.waitFor(() =>
+      expect(hook.getLatest()?.connectionStatus).toBe("open"),
+    );
+    await hook.update({ ...options, enabled: false });
+    expect(hook.getLatest()?.pauseReason).toBe("disabled");
+    await hook.update({ ...options, enabled: true });
+    await vi.waitFor(() =>
+      expect(hook.getLatest()?.connectionStatus).toBe("open"),
+    );
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(first.unsubscribe).toHaveBeenCalledTimes(1);
+    const message = makeDataMessage("status", "active");
+    await act(async () => {
+      await second.push(message);
+    });
+    await vi.waitFor(() =>
+      expect(hook.getLatest()?.messages.last).toEqual(message),
+    );
+    await hook.unmount();
+    expect(second.unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["success", "failure"])(
+    "cleans up a pending subscription after unmount on %s",
+    async (outcome) => {
+      const gate = createGate();
+      const sub = createControlledSubscription();
+      mockedSubscribe.mockImplementationOnce(async () => {
+        await gate.promise;
+        return sub.subscription;
+      });
+      const hook = await renderUseRealtime({
+        channel: "first",
+        topics: ["status"],
+        token: async () => "key",
+        reconnect: false,
+      });
+      await vi.waitFor(() => expect(mockedSubscribe).toHaveBeenCalledTimes(1));
+      await hook.unmount();
+      await act(async () => {
+        if (outcome === "success") gate.resolve();
+        else gate.reject(new Error("obsolete"));
+        await gate.promise.catch(() => {});
+      });
+      expect(sub.unsubscribe).toHaveBeenCalledTimes(
+        outcome === "success" ? 1 : 0,
+      );
+    },
+  );
 
   test("flushes buffered messages when bufferInterval changes to zero", async () => {
     const sub = createControlledSubscription();
