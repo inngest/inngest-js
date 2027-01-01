@@ -30,6 +30,7 @@ import {
   type AgentModelRequest,
   type AgentModelResponse,
   type AgentToolRun,
+  type AgentTurn,
   agent,
   defaultMaxTurns,
   formatEvent,
@@ -954,8 +955,66 @@ describe("agent.loop", () => {
       expect(result?.usage).toMatchObject({ input: 60, output: 30 });
     });
 
+    test.each([
+      { summary: 0.25, answer: 0.5, expected: 0.75 },
+      { summary: 0.25, answer: undefined, expected: 0.25 },
+      { summary: undefined, answer: 0.5, expected: 0.5 },
+      { summary: 0, answer: undefined, expected: 0 },
+      { summary: -1, answer: undefined, expected: undefined },
+      { summary: Number.POSITIVE_INFINITY, answer: 0.5, expected: 0.5 },
+      { summary: undefined, answer: undefined, expected: undefined },
+    ])(
+      "accounts for summary cost $summary and answer cost $answer",
+      async ({ summary, answer, expected }) => {
+        const records: AgentTurn[] = [];
+        const observed = new Map<number, AgentTurn>();
+        const turns = new Map<number, AgentTurn>();
+        const { requests, result } = await run(
+          [
+            call("big", {}),
+            call("big", {}),
+            call("big", {}),
+            { ...say("SUMMARY"), usd: summary },
+            { ...call("big", {}), usd: answer },
+            say("ok"),
+          ],
+          {
+            tools: { big },
+            compaction: { maxTokens: 4_000, keep: 2 },
+            wiring: {
+              recordTurn: async (turn) => {
+                records.push(turn);
+                return turn;
+              },
+              observeTurn: async (turn) => {
+                observed.set(turn.turn, turn);
+              },
+            },
+            onTurn: (turn) => {
+              turns.set(turn.turn, turn);
+            },
+          },
+        );
+
+        expect(requests).toHaveLength(6);
+        expect(records).toHaveLength(5);
+        expect(records[3]?.usage).toEqual({
+          input: 20,
+          output: 10,
+          ...(expected !== undefined && { usd: expected }),
+        });
+        expect(observed.get(4)?.usage).toEqual(records[3]?.usage);
+        expect(turns.get(4)?.usage).toEqual(records[3]?.usage);
+        expect(result?.usage).toEqual({
+          input: 60,
+          output: 30,
+          ...(expected !== undefined && { usd: expected }),
+        });
+      },
+    );
+
     test("uses your own summariser", async () => {
-      const { requests } = await run(
+      const { requests, result } = await run(
         [
           call("big", {}),
           call("big", {}),
@@ -976,18 +1035,61 @@ describe("agent.loop", () => {
       );
 
       expect(requests).toHaveLength(5);
+      expect(result?.usage).toEqual({ input: 50, output: 25 });
       expect(requests[3]?.messages[0]).toMatchObject({
         content: expect.stringContaining("mine of 5"),
       });
     });
 
+    test("a budget consumer sees the recorded summary cost before the next turn", async () => {
+      const records = new Map<number, AgentTurn>();
+      const { requests, result } = await run(
+        [
+          call("big", {}),
+          call("big", {}),
+          call("big", {}),
+          { ...say("SUMMARY"), usd: 0.75 },
+          call("big", {}),
+        ],
+        {
+          tools: { big },
+          compaction: { maxTokens: 4_000, keep: 2 },
+          wiring: {
+            recordTurn: async (turn) => {
+              records.set(turn.turn, turn);
+            },
+          },
+          budget: (turn) =>
+            (records.get(turn - 1)?.usage.usd ?? 0) >= 0.75
+              ? "spent"
+              : undefined,
+        },
+      );
+
+      expect(requests).toHaveLength(5);
+      expect(result).toMatchObject({
+        end: "budget",
+        reason: "spent",
+        turns: 4,
+        usage: { input: 50, output: 25, usd: 0.75 },
+      });
+    });
+
     test("keeps the conversation whole when the summary comes back empty", async () => {
-      const { requests } = await run(
-        [call("big", {}), call("big", {}), call("big", {}), say(""), say("ok")],
+      const { requests, result } = await run(
+        [
+          call("big", {}),
+          call("big", {}),
+          call("big", {}),
+          { ...say(""), usd: 0.25 },
+          say("ok"),
+        ],
         { tools: { big }, compaction: { maxTokens: 4_000, keep: 2 } },
       );
 
       expect(requests[4]?.messages).toHaveLength(7);
+      expect(requests).toHaveLength(5);
+      expect(result?.usage).toEqual({ input: 50, output: 25, usd: 0.25 });
     });
 
     test("never cuts between a reply and its tool results", async () => {
